@@ -194,6 +194,16 @@ def cmd_search(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_promote(args: argparse.Namespace) -> int:
+    from bench import promote
+
+    result = promote.promote(_store(args), args.search_id, Path.cwd(), args.dry_run)
+    if result.get("body") is not None:
+        print(result.pop("body"))
+    print(json.dumps(result, indent=2))
+    return 0
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(prog="bench")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -219,8 +229,13 @@ def main() -> None:
     search = sub.add_parser("search", help="Search a config space: run each candidate paired against the incumbent.")
     search.add_argument("search", help="Path to configs/searches/<name>.yaml")
     search.add_argument("--dry-run", action="store_true", help="Print the search and its first pair. Run nothing.")
+    promote = sub.add_parser("promote", help="Write a search's incumbent to the configs and open a PR with the evidence.")
+    promote.add_argument("search_id")
+    promote.add_argument("--local", metavar="DIR", help="Read the search from DIR instead of S3.")
+    promote.add_argument("--dry-run", action="store_true", help="Print the PR body. Change nothing.")
     args = parser.parse_args()
-    commands = {"run": cmd_run, "report": cmd_report, "compare": cmd_compare, "search": cmd_search}
+    commands = {"run": cmd_run, "report": cmd_report, "compare": cmd_compare, "search": cmd_search,
+                "promote": cmd_promote}
     sys.exit(commands[args.command](args))
 
 

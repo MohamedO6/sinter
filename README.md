@@ -32,6 +32,7 @@ bench/
   runtime.py      # /metrics counters and server log facts
   analysis.py     # load runs from S3, statistics per level, bench compare
   search.py       # bench search: proposers and the search loop
+  promote.py      # bench promote: write a search's winner to the configs and open a PR
   evals.py        # quality checks against the live server
   gsm8k_data.py   # fixed GSM8K subset for evals
 configs/
@@ -139,6 +140,8 @@ bench search configs/searches/<name>.yaml
 - The proposer only chooses a point in `space`. It cannot change the workloads, the evaluator, the baseline, or the code, and each verdict is recomputed by `bench compare` from the raw run files. The LLM sees each tried point with its verdict and score, but not the rejection reasons.
 - `screen` (optional, with `random` or `tpe`) ranks candidates with an external predictor before they use GPUs: `screen: {command: [python3, my_predictor.py], pool: 20, keep: 5}`. The command reads `{"candidates": [{"point", "config"}]}` (each `config` is the resolved run config) as JSON on stdin and prints one predicted score per candidate, higher is better, or `null` for unknown. Each round runs the best `keep` of `pool` drawn points, plus the unknown ones. `summary.json` lists every prediction. Use a predictor only as a filter: its accuracy for vLLM on H100 is not known until you check it against paired runs.
 - Each candidate's runs have the tags `search` and the search name, its `search_id`, and an `outcome.json`. The search writes `s3://$BENCH_S3_BUCKET/searches/<search_id>/ledger.json` (one entry per candidate) and `summary.json` (the incumbent and the GPU-hours) after each candidate.
+
+`bench promote <search_id>` writes the incumbent of a finished search to the configs and opens a PR. It makes a branch `promote/<search_id>` from `origin/main`, writes the `vllm_args.*` keys to the model file and the `experiment.*` keys to the experiment file (comments stay), and adds each rejected candidate to the dead ends of the `serving-tuning-lessons` skill. The PR body has one row per accepted change: the change, its hypothesis, the delta and 95% interval per level, the holdout verdicts, the eval scores, and the run IDs. It lists any key that it cannot write. `--dry-run` prints the PR body and changes nothing. The working tree must be clean.
 
 ### Run outputs
 
