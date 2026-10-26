@@ -247,11 +247,15 @@ def run_bench(cmd: list[str], log: IO[str]) -> None:
         raise BenchFailure(f"vllm bench serve exited with {proc.returncode}")
 
 
-def benchmark(job: dict[str, Any], out: Path) -> None:
-    """Start the server and run each trial at each concurrency level."""
+def benchmark(job: dict[str, Any], out: Path, trials: list[int]) -> dict[int, dict[str, float]]:
+    """Start the server and run the given trials at each concurrency level.
+
+    Returns the /metrics counter deltas per level. The logs are appended to, so a paired run keeps one log per arm.
+    """
     config = job["config"]
     base = bench_cmd(config, metadata(job))
-    with open(out / "server.log", "w") as server_log, open(out / "bench.log", "w") as bench_log:
+    deltas: dict[int, dict[str, float]] = {}
+    with open(out / "server.log", "a") as server_log, open(out / "bench.log", "a") as bench_log:
         with Server(serve_cmd(config), server_log):
             workload = config["workload"]
             for level, concurrency in enumerate(workload["concurrency"]):
@@ -260,40 +264,89 @@ def benchmark(job: dict[str, Any], out: Path) -> None:
                     run_bench(level_cmd(base, concurrency, seed, num_prompts=workload["warmup_prompts"]), bench_log)
                 result_dir = out / "results" / f"c{concurrency}"
                 before = runtime.scrape(PORT)
-                for trial in range(config["trials"]):
+                for trial in trials:
                     seed = seed_for(workload["seed"], level, trial)
                     run_bench(level_cmd(base, concurrency, seed, (result_dir, f"run={trial}.json")), bench_log)
-                metrics = runtime.level_metrics(before, runtime.scrape(PORT))
-                (result_dir / "metrics.json").write_text(json.dumps(metrics, indent=2))
+                deltas[concurrency] = runtime.delta(before, runtime.scrape(PORT))
+    return deltas
+
+
+class Arm:
+    """The outputs and the manifest of one run while it executes."""
+
+    def __init__(self, job: dict[str, Any], env: dict[str, Any], clocks: dict[str, Any]):
+        self.job = job
+        self.out = OUT_ROOT / job["run_id"]
+        self.out.mkdir(parents=True, exist_ok=True)
+        self.start = time.monotonic()
+        self.deltas: dict[int, dict[str, float]] = {}
+        self.manifest = {k: v for k, v in job.items() if k != "bucket"}
+        self.manifest.update(status="running", error=None, started_at=datetime.now(timezone.utc).isoformat(),
+                             env=env, clocks=clocks)
+
+    def run_trials(self, trials: list[int]) -> None:
+        if self.manifest["status"] == "failed":
+            return
+        try:
+            for c, d in benchmark(self.job, self.out, trials).items():
+                self.deltas[c] = runtime.add(self.deltas.get(c, {}), d)
+        except Exception as e:
+            self.fail(e)
+
+    def fail(self, e: BaseException) -> None:
+        log = self.out / "server.log"
+        self.manifest.update(status="failed", error="".join(traceback.format_exception(e)),
+                             failure=classify_failure(e, log.read_text(errors="replace") if log.exists() else ""))
+
+    def finish(self) -> int:
+        manifest = self.manifest
+        if manifest["status"] == "running":
+            manifest["status"] = "succeeded"
+            manifest["runtime"] = runtime.parse_server_log((self.out / "server.log").read_text(errors="replace"))
+            for c, d in self.deltas.items():
+                (self.out / "results" / f"c{c}" / "metrics.json").write_text(json.dumps(runtime.derive(d), indent=2))
+        manifest["finished_at"] = datetime.now(timezone.utc).isoformat()
+        manifest["duration_s"] = round(time.monotonic() - self.start, 1)
+        (self.out / "manifest.json").write_text(json.dumps(manifest, indent=2))
+        upload_dir(self.out, self.job["bucket"], f"runs/{self.job['run_id']}/")
+        print(json.dumps({"run_id": self.job["run_id"], "status": manifest["status"], "error": manifest["error"]}))
+        return 0 if manifest["status"] == "succeeded" else 1
+
+
+def run_arms(jobs: list[dict[str, Any]], rounds: int | None) -> int:
+    """Run one job, or a pair of jobs on this host.
+
+    A single job runs all its trials on one server. A pair alternates in rounds, one trial per arm per round, in the
+    order AB, BA, AB, ..., so drift on the host affects both arms alike. Each arm starts its own server each round.
+    """
+    env, clocks = {}, {"locked": False}
+    arms: list[Arm] = []
+    try:
+        env = fingerprint()
+        clocks = lock_clocks(env.get("gpus", []))
+        arms = [Arm(job, env, clocks) for job in jobs]
+        if rounds is None:
+            arms[0].run_trials(list(range(jobs[0]["config"]["trials"])))
+        else:
+            for r in range(rounds):
+                for arm in arms if r % 2 == 0 else arms[::-1]:
+                    arm.run_trials([r])
+    except Exception as e:
+        arms = arms or [Arm(job, env, clocks) for job in jobs]
+        for arm in arms:
+            if arm.manifest["status"] == "running":
+                arm.fail(e)
+    finally:
+        if clocks.get("locked"):
+            unlock_clocks()
+    return max(arm.finish() for arm in arms)
 
 
 def run(job: dict[str, Any]) -> int:
-    out = OUT_ROOT / job["run_id"]
-    out.mkdir(parents=True, exist_ok=True)
-    start = time.monotonic()
-    manifest = {k: v for k, v in job.items() if k != "bucket"}
-    manifest.update(status="failed", error=None, started_at=datetime.now(timezone.utc).isoformat())
-    try:
-        manifest["env"] = fingerprint()
-        manifest["clocks"] = lock_clocks(manifest["env"].get("gpus", []))
-        try:
-            benchmark(job, out)
-        finally:
-            if manifest["clocks"]["locked"]:
-                unlock_clocks()
-        manifest["status"] = "succeeded"
-        manifest["runtime"] = runtime.parse_server_log((out / "server.log").read_text(errors="replace"))
-    except Exception as e:
-        manifest["error"] = traceback.format_exc()
-        log = out / "server.log"
-        manifest["failure"] = classify_failure(e, log.read_text(errors="replace") if log.exists() else "")
-    finally:
-        manifest["finished_at"] = datetime.now(timezone.utc).isoformat()
-        manifest["duration_s"] = round(time.monotonic() - start, 1)
-        (out / "manifest.json").write_text(json.dumps(manifest, indent=2))
-        upload_dir(out, job["bucket"], f"runs/{job['run_id']}/")
-    print(json.dumps({"run_id": job["run_id"], "status": manifest["status"], "error": manifest["error"]}))
-    return 0 if manifest["status"] == "succeeded" else 1
+    """Run a job: one run, or a pair `{"pair_id", "rounds", "runs": [baseline, candidate]}`."""
+    if "runs" in job:
+        return run_arms([{**j, "bucket": job["bucket"]} for j in job["runs"]], job["rounds"])
+    return run_arms([job], None)
 
 
 if __name__ == "__main__":

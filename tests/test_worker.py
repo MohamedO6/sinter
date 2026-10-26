@@ -1,6 +1,9 @@
 import argparse
 import json
+from datetime import datetime, timezone
 from pathlib import Path
+
+import pytest
 
 from bench import cli, worker
 
@@ -79,3 +82,45 @@ def test_runtime_truth_is_recorded(fake_vllm):
     metrics = json.loads((run / "results/c8/metrics.json").read_text())
     assert metrics["prefix_cache_queries"] == 100.0
     assert metrics["prefix_cache_hit_rate"] == 0.05
+
+
+def make_pair(sets=("vllm_args.max_num_seqs=64",)) -> dict:
+    now = datetime(2026, 10, 26, tzinfo=timezone.utc)
+    args = argparse.Namespace(experiment=str(EXPERIMENT), set=list(sets), tag=[])
+    base = cli.build_job(argparse.Namespace(**{**vars(args), "set": []}), now)
+    return {**cli.build_pair(base, cli.build_job(args, now)), "bucket": "bucket"}
+
+
+def test_pair_alternates_arms_on_one_host(fake_vllm):
+    pair = make_pair()
+    base_id, cand_id = (j["run_id"] for j in pair["runs"])
+    assert base_id.endswith("-base") and cand_id.endswith("-cand")
+    assert worker.run(pair) == 0
+    serves = [c for c in fake_vllm.calls() if c[0] == "serve"]
+    order = ["--max-num-seqs" in c for c in serves]
+    assert order == [False, True, True, False]  # rounds AB, BA
+    for run_id in (base_id, cand_id):
+        run = fake_vllm.run_dir(run_id)
+        manifest = json.loads((run / "manifest.json").read_text())
+        assert manifest["status"] == "succeeded" and manifest["pair_id"] == pair["pair_id"]
+        assert sorted(p.name for p in (run / "results/c8").glob("run=*.json")) == ["run=0.json", "run=1.json"]
+        metrics = json.loads((run / "results/c8/metrics.json").read_text())
+        assert metrics["prefix_cache_queries"] == 200.0  # summed over both rounds
+
+
+def test_pair_needs_same_image():
+    pair = make_pair()
+    base, cand = pair["runs"]
+    cand["config"]["image"] = "other"
+    with pytest.raises(ValueError, match="same image"):
+        cli.build_pair(base, cand)
+
+
+def test_failed_arm_does_not_stop_the_other(fake_vllm):
+    fake_vllm.mode("oom:--max-num-seqs")
+    pair = make_pair()
+    assert worker.run(pair) == 1
+    base, cand = (json.loads((fake_vllm.run_dir(j["run_id"]) / "manifest.json").read_text()) for j in pair["runs"])
+    assert base["status"] == "succeeded"
+    assert cand["status"] == "failed" and cand["failure"]["kind"] == "oom"
+    assert len([c for c in fake_vllm.calls() if c[0] == "serve" and "--max-num-seqs" in c]) == 1

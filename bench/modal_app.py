@@ -18,8 +18,8 @@ SECRETS = ["inference-testing-hf", "inference-testing-aws"]
 
 
 def launch(job: dict[str, Any]) -> int:
-    """Run the job to completion and return the worker exit code."""
-    config = job["config"]
+    """Run the job to completion and return the worker exit code. A pair runs on one sandbox."""
+    config = (job["runs"][0] if "runs" in job else job)["config"]
     hardware = config["hardware"]
     image = (
         modal.Image.from_registry(config["image"])

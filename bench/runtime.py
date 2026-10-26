@@ -54,18 +54,25 @@ def scrape(port: int) -> dict[str, float]:
         return parse_metrics(resp.read().decode())
 
 
-def level_metrics(before: dict[str, float], after: dict[str, float]) -> dict[str, Any]:
-    """Counter deltas over one concurrency level, gauges at the end, and the derived rates."""
-    out: dict[str, Any] = {k: after[k] - before.get(k, 0.0) for k in after if k not in GAUGES}
-    out.update({k: after[k] for k in GAUGES if k in after})
+def delta(before: dict[str, float], after: dict[str, float]) -> dict[str, float]:
+    """Counter deltas between two scrapes. Gauges keep their value at the end."""
+    return {k: after[k] if k in GAUGES else after[k] - before.get(k, 0.0) for k in after}
+
+
+def add(a: dict[str, float], b: dict[str, float]) -> dict[str, float]:
+    """Sum the deltas of two calls. Gauges keep the latest value."""
+    return {k: b[k] if k in GAUGES else a.get(k, 0.0) + b.get(k, 0.0) for k in {*a, *b}}
+
+
+def derive(d: dict[str, float]) -> dict[str, Any]:
+    """Add the rates: prefix-cache hit rate, and speculative-decoding acceptance per position and length."""
+    out: dict[str, Any] = dict(sorted(d.items()))
     if out.get("prefix_cache_queries"):
         out["prefix_cache_hit_rate"] = out.get("prefix_cache_hits", 0.0) / out["prefix_cache_queries"]
     drafts = out.get("spec_decode_num_drafts")
     if drafts:
-        out["spec_decode_acceptance_per_pos"] = [
-            out[f"spec_decode_accepted_pos_{i}"] / drafts
-            for i in range(64) if f"spec_decode_accepted_pos_{i}" in out
-        ]
+        positions = sorted(int(k.rsplit("_", 1)[1]) for k in d if k.startswith("spec_decode_accepted_pos_"))
+        out["spec_decode_acceptance_per_pos"] = [out[f"spec_decode_accepted_pos_{i}"] / drafts for i in positions]
         out["spec_decode_acceptance_length"] = 1 + out.get("spec_decode_num_accepted_tokens", 0.0) / drafts
     return out
 

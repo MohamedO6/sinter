@@ -24,10 +24,10 @@ def _git() -> dict[str, Any]:
     return {"commit": git("rev-parse", "HEAD"), "dirty": bool(git("status", "--porcelain"))}
 
 
-def build_job(args: argparse.Namespace) -> dict[str, Any]:
+def build_job(args: argparse.Namespace, now: datetime | None = None) -> dict[str, Any]:
     config, experiment, cli_overrides = cfg.resolve(Path(args.experiment), args.set)
     return {
-        "run_id": cfg.make_run_id(config),
+        "run_id": cfg.make_run_id(config, now),
         "spec_hash": config.spec_hash(),
         "experiment": str(args.experiment),
         "config": config.model_dump(),
@@ -36,6 +36,22 @@ def build_job(args: argparse.Namespace) -> dict[str, Any]:
         "objective": experiment.objective.model_dump(),
         "git": _git(),
     }
+
+
+def build_pair(baseline: dict[str, Any], candidate: dict[str, Any]) -> dict[str, Any]:
+    """Two jobs that run on one host in alternating rounds. Both arms run the candidate's number of trials."""
+    for key in ("image", "hardware"):
+        if baseline["config"][key] != candidate["config"][key]:
+            raise ValueError(f"a pair must use the same {key} for both arms")
+    baseline = {**baseline, "config": {**baseline["config"], "trials": candidate["config"]["trials"]}}
+    pair_id = candidate["run_id"].rsplit("-", 1)[0] + "-pair"
+    runs = [{**job, "run_id": f"{job['run_id']}-{arm}", "pair_id": pair_id, "arm": arm}
+            for job, arm in ((baseline, "base"), (candidate, "cand"))]
+    return {"pair_id": pair_id, "rounds": candidate["config"]["trials"], "runs": runs}
+
+
+def _jobs(job: dict[str, Any]) -> list[dict[str, Any]]:
+    return job["runs"] if "runs" in job else [job]
 
 
 def _write_failed_manifest(job: dict[str, Any], error: str) -> None:
@@ -51,19 +67,28 @@ def _write_failed_manifest(job: dict[str, Any], error: str) -> None:
     s3.put_object(Bucket=job["bucket"], Key=key, Body=json.dumps(manifest, indent=2).encode())
 
 
+def plan(job: dict[str, Any]) -> dict[str, Any]:
+    """The job with its vLLM commands, for --dry-run."""
+    base = worker.bench_cmd(job["config"], worker.metadata(job))
+    return {
+        **job,
+        "serve_cmd": worker.serve_cmd(job["config"]),
+        "bench_cmds": [
+            worker.level_cmd(base, c, worker.seed_for(job["config"]["workload"]["seed"], level, 0),
+                             (Path("results") / f"c{c}", "run=0.json"))
+            for level, c in enumerate(job["config"]["workload"]["concurrency"])
+        ],
+    }
+
+
 def cmd_run(args: argparse.Namespace) -> int:
-    job = build_job(args)
+    now = datetime.now(timezone.utc)
+    job = build_job(args, now)
+    if args.paired:
+        job = build_pair(build_job(argparse.Namespace(**{**vars(args), "set": []}), now), job)
     if args.dry_run:
-        base = worker.bench_cmd(job["config"], worker.metadata(job))
-        print(json.dumps({
-            **job,
-            "serve_cmd": worker.serve_cmd(job["config"]),
-            "bench_cmds": [
-                worker.level_cmd(base, c, worker.seed_for(job["config"]["workload"]["seed"], level, 0),
-                                 (Path("results") / f"c{c}", "run=0.json"))
-                for level, c in enumerate(job["config"]["workload"]["concurrency"])
-            ],
-        }, indent=2))
+        out = {**job, "runs": [plan(j) for j in job["runs"]]} if "runs" in job else plan(job)
+        print(json.dumps(out, indent=2))
         return 0
 
     bucket = os.environ.get("BENCH_S3_BUCKET")
@@ -78,10 +103,12 @@ def cmd_run(args: argparse.Namespace) -> int:
         code = modal_app.launch(job)
     except Exception:
         error = traceback.format_exc()
-        _write_failed_manifest(job, error)
+        for j in _jobs(job):
+            _write_failed_manifest({**j, "bucket": bucket}, error)
         print(error, file=sys.stderr)
         code = 1
-    print(json.dumps({"run_id": job["run_id"], "exit_code": code, "s3": f"s3://{bucket}/runs/{job['run_id']}/"}))
+    for j in _jobs(job):
+        print(json.dumps({"run_id": j["run_id"], "exit_code": code, "s3": f"s3://{bucket}/runs/{j['run_id']}/"}))
     return code
 
 
@@ -136,6 +163,8 @@ def main() -> None:
                      help="Override a resolved value, for example vllm_args.max_num_seqs=256. Repeatable.")
     run.add_argument("--tag", action="append", default=[], help="Label for queries. Repeatable.")
     run.add_argument("--dry-run", action="store_true", help="Print the resolved job and commands. Run nothing.")
+    run.add_argument("--paired", action="store_true",
+                     help="Also run the experiment without --set as a baseline on the same host, in alternating rounds.")
     report = sub.add_parser("report", help="Print the statistics of one run per concurrency level.")
     report.add_argument("run_id")
     report.add_argument("--local", metavar="DIR", help="Read runs from DIR/runs/ instead of S3.")

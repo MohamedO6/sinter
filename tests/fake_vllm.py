@@ -2,7 +2,7 @@
 
 `vllm serve` serves /health and /metrics. `vllm bench serve` writes a result JSON like the real one.
 Each call appends its argv to $FAKE_VLLM_CALLS. $FAKE_VLLM_MODE changes the behavior:
-`oom` makes `vllm serve` fail like a CUDA OOM.
+`oom` makes `vllm serve` fail like a CUDA OOM; `oom:<arg>` does so only when `<arg>` is in its argv.
 """
 
 from __future__ import annotations
@@ -23,7 +23,8 @@ def serve(argv: list[str]) -> int:
     print("INFO Initializing a V1 LLM engine with config: quantization=fp8, enforce_eager=False, ...", flush=True)
     print("INFO GPU KV cache size: 123,456 tokens", flush=True)
     print("INFO Graph capturing finished in 12 secs, took 0.50 GiB", flush=True)
-    if os.environ.get("FAKE_VLLM_MODE") == "oom":
+    mode = os.environ.get("FAKE_VLLM_MODE", "")
+    if mode == "oom" or (mode.startswith("oom:") and mode[4:] in argv):
         print("torch.OutOfMemoryError: CUDA out of memory. Tried to allocate 2.00 GiB", flush=True)
         return 1
 
