@@ -151,12 +151,13 @@ def resolve(experiment_path: Path, sets: Sequence[str] = ()) -> tuple[RunConfig,
     """Return the run config, the experiment, and the CLI overrides.
 
     Merge order: model `vllm_args`, then experiment `overrides`, then `--set`.
+    `--set experiment.<field>=...` changes the experiment itself first, for example `experiment.model=<name>`.
     Configs live next to the experiment: `<root>/experiments/x.yaml` refers to `<root>/models/`, and so on.
     """
-    experiment = Experiment(**_load_yaml(experiment_path))
+    cli_overrides = parse_set(sets)
+    experiment = Experiment(**deep_merge(_load_yaml(experiment_path), cli_overrides.pop("experiment", {})))
     root = experiment_path.resolve().parent.parent
     model = Model(**_load_named(root, "models", experiment.model))
-    cli_overrides = parse_set(sets)
 
     data = {
         "model": model.model_dump(exclude={"vllm_args"}),

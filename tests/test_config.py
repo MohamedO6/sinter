@@ -100,3 +100,15 @@ def test_price_is_not_part_of_the_hash():
     a, _, _ = cfg.resolve(EXPERIMENT)
     b, _, _ = cfg.resolve(EXPERIMENT, ["hardware.usd_per_gpu_hour=3.5"])
     assert a.spec_hash() == b.spec_hash()
+
+
+def test_set_experiment_fields(tmp_path):
+    for kind in ("models", "hardware", "workloads", "experiments"):
+        (tmp_path / kind).mkdir()
+        for src in (FIXTURES / kind).iterdir():
+            (tmp_path / kind / src.name).write_text(src.read_text())
+    (tmp_path / "workloads" / "long.yaml").write_text("input_len: 4096\noutput_len: 64\nnum_prompts: 8\nconcurrency: [2]\n")
+    config, experiment, cli = cfg.resolve(tmp_path / "experiments" / "tiny.yaml", ["experiment.workload=long", "trials=4"])
+    assert config.workload.name == "long" and config.workload.input_len == 4096
+    assert experiment.workload == "long"
+    assert cli == {"trials": 4}
