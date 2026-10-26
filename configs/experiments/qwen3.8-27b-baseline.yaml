@@ -4,3 +4,6 @@ workload: random-1k-in-256-out
 image: vllm/vllm-openai:v0.32.0
 trials: 2
 tags: [baseline]
+evals:
+  tasks: [gsm8k, needle]
+  chat_template_kwargs: {enable_thinking: false}
