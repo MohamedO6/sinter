@@ -30,7 +30,7 @@ def launch(job: dict[str, Any]) -> int:
     app = modal.App.lookup(APP_NAME, create_if_missing=True)
     with modal.enable_output():
         sandbox = modal.Sandbox.create(
-            "python3", "-m", "bench.worker", json.dumps(job),
+            "python3", "-m", "bench.worker", "-",
             app=app,
             image=image,
             gpu=f"{hardware['gpu']}:{hardware['gpu_count']}",
@@ -40,6 +40,9 @@ def launch(job: dict[str, Any]) -> int:
             volumes={path: modal.Volume.from_name(name, create_if_missing=True) for path, name in VOLUMES.items()},
             secrets=[modal.Secret.from_name(name) for name in SECRETS],
         )
+        sandbox.stdin.write(json.dumps(job))  # the job can be larger than one command-line argument may be
+        sandbox.stdin.write_eof()
+        sandbox.stdin.drain()
         for line in sandbox.stdout:
             print(line, end="", flush=True)
         sandbox.wait(raise_on_termination=False)

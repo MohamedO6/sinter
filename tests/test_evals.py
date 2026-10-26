@@ -40,3 +40,14 @@ def test_chat_retries_connection_errors(monkeypatch):
     client = evals.Client(1, "m", {"max_tokens": 8, "chat_template_kwargs": {}})
     assert client.chat([{"role": "user", "content": "q"}]) == {"content": "ok"}
     assert len(calls) == 3
+
+
+def test_a_failing_task_is_recorded_not_raised(tmp_path, monkeypatch):
+    import json as js
+
+    def boom(client, task):
+        raise KeyError("tool_calls")
+
+    monkeypatch.setattr(evals, "run_task", boom)
+    evals.run_all(1, "m", {"tasks": ["tools"], "max_tokens": 8, "chat_template_kwargs": {}}, tmp_path)
+    assert js.loads((tmp_path / "tools.json").read_text()) == {"task": "tools", "error": "KeyError('tool_calls')"}

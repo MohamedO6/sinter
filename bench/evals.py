@@ -48,7 +48,7 @@ class Client:
                     raise Skip(e.read().decode(errors="replace")[:300]) from e
                 if e.code < 500 or attempt == RETRIES:
                     raise
-            except (urllib.error.URLError, ConnectionError):
+            except (urllib.error.URLError, ConnectionError, TimeoutError):
                 if attempt == RETRIES:
                     raise
             time.sleep(2**attempt)
@@ -188,4 +188,8 @@ def run_all(port: int, model: str, cfg: dict[str, Any], out: Path) -> None:
     out.mkdir(parents=True, exist_ok=True)
     client = Client(port, model, cfg)
     for task in cfg["tasks"]:
-        (out / f"{task}.json").write_text(json.dumps(run_task(client, task), indent=2))
+        try:
+            result = run_task(client, task)
+        except Exception as e:  # keep the throughput results; a missing score fails the quality gate instead
+            result = {"task": task, "error": repr(e)}
+        (out / f"{task}.json").write_text(json.dumps(result, indent=2))

@@ -113,14 +113,60 @@ def test_pair_needs_same_image():
         jobs.build_pair(base, cand)
 
 
-def test_failed_arm_does_not_stop_the_other(fake_vllm):
+def test_pair_stops_after_the_round_where_an_arm_fails(fake_vllm):
     fake_vllm.mode("oom:--max-num-seqs")
     pair = make_pair()
     assert worker.run(pair) == 1
     base, cand = (json.loads((fake_vllm.run_dir(j["run_id"]) / "manifest.json").read_text()) for j in pair["runs"])
     assert base["status"] == "succeeded"
     assert cand["status"] == "failed" and cand["failure"]["kind"] == "oom"
-    assert len([c for c in fake_vllm.calls() if c[0] == "serve" and "--max-num-seqs" in c]) == 1
+    assert len([c for c in fake_vllm.calls() if c[0] == "serve"]) == 2  # round 0 only
+    results = fake_vllm.run_dir(pair["runs"][0]["run_id"]) / "results/c8"
+    assert sorted(p.name for p in results.glob("run=*.json")) == ["run=0.json"]
+
+
+def _alive(pid: int) -> bool:
+    import os
+    import time
+
+    for _ in range(50):
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return False
+        time.sleep(0.05)
+    return True
+
+
+def test_startup_timeout_stops_the_server_and_its_children(tmp_path, monkeypatch):
+    monkeypatch.setattr(worker, "SERVER_READY_TIMEOUT_S", 0.3)
+    monkeypatch.setattr(worker, "POLL_INTERVAL_S", 0.05)
+    pidfile = tmp_path / "child.pid"
+    cmd = ["sh", "-c", f"sleep 30 & echo $! > {pidfile}; sleep 30"]
+    server = worker.Server(cmd, open(tmp_path / "log", "w"))
+    with pytest.raises(worker.StartupTimeout):
+        server.__enter__()
+    assert server.proc.poll() is not None
+    assert not _alive(int(pidfile.read_text()))
+
+
+def test_clock_lock_survives_unknown_clocks():
+    result = worker.lock_clocks([{"clocks.max.sm": "[N/A]"}])
+    assert result["locked"] is False and "[N/A]" in result["error"]
+
+
+def test_upload_error_in_one_arm_still_writes_the_other(fake_vllm, monkeypatch):
+    pair = make_pair()
+    upload = worker.upload_dir
+
+    def flaky(local, bucket, prefix):
+        if prefix.endswith("-base/"):
+            raise OSError("s3 down")
+        upload(local, bucket, prefix)
+
+    monkeypatch.setattr(worker, "upload_dir", flaky)
+    assert worker.run(pair) == 1
+    assert (fake_vllm.run_dir(pair["runs"][1]["run_id"]) / "manifest.json").exists()
 
 
 def test_cost_uses_busy_time_and_price():

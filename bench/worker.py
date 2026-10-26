@@ -1,6 +1,6 @@
 """Run one benchmark on a GPU host and upload the outputs to S3.
 
-Runs inside the vLLM image as `python3 -m bench.worker '<job json>'`. It uses no Modal code.
+Runs inside the vLLM image as `python3 -m bench.worker -`, with the job JSON on stdin. It uses no Modal code.
 The worker starts `vllm serve`, waits for it, and runs `vllm bench serve` for each trial at each concurrency level.
 """
 
@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import signal
 import socket
 import subprocess
 import sys
@@ -16,7 +17,8 @@ import traceback
 import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import IO, Any
+from contextlib import contextmanager
+from typing import IO, Any, Iterator
 
 from bench import evals, overlays, runtime
 
@@ -151,7 +153,10 @@ def lock_clocks(gpus: list[dict[str, str]]) -> dict[str, Any]:
     """Try to lock the SM clock of each GPU at its max. Most cloud hosts do not allow it."""
     if not gpus:
         return {"locked": False, "error": "no GPU info"}
-    clock = min(int(g["clocks.max.sm"]) for g in gpus)
+    try:
+        clock = min(int(g["clocks.max.sm"]) for g in gpus)
+    except (KeyError, ValueError):  # for example "[N/A]" on MIG or vGPU
+        return {"locked": False, "error": f"no max SM clock: {[g.get('clocks.max.sm') for g in gpus]}"}
     proc = subprocess.run(["nvidia-smi", "--lock-gpu-clocks", f"{clock},{clock}"], capture_output=True, text=True)
     if proc.returncode != 0:
         return {"locked": False, "error": (proc.stdout + proc.stderr).strip()}
@@ -205,7 +210,10 @@ def classify_failure(exc: BaseException, server_log: str) -> dict[str, str]:
 
 
 class Server:
-    """`vllm serve` in a child process, with its output in `log`."""
+    """`vllm serve` in its own process group, with its output in `log`.
+
+    The whole group stops on exit, and also when startup fails, so no engine process keeps the GPU or the port.
+    """
 
     def __init__(self, cmd: list[str], log: IO[str], env: dict[str, str] | None = None):
         self.cmd = cmd
@@ -214,7 +222,17 @@ class Server:
         self.proc: subprocess.Popen[str] | None = None
 
     def __enter__(self) -> Server:
-        self.proc = subprocess.Popen(self.cmd, stdout=self.log, stderr=subprocess.STDOUT, text=True, env=self.env)
+        self.proc = subprocess.Popen(self.cmd, stdout=self.log, stderr=subprocess.STDOUT, text=True, env=self.env,
+                                     start_new_session=True)
+        try:
+            self._wait_ready()
+        except BaseException:
+            self.stop()
+            raise
+        return self
+
+    def _wait_ready(self) -> None:
+        assert self.proc
         deadline = time.monotonic() + SERVER_READY_TIMEOUT_S
         while time.monotonic() < deadline:
             if self.proc.poll() is not None:
@@ -222,20 +240,33 @@ class Server:
             try:
                 with urllib.request.urlopen(f"http://localhost:{PORT}/health", timeout=5) as resp:
                     if resp.status == 200:
-                        return self
+                        return
             except OSError:
                 pass
             time.sleep(POLL_INTERVAL_S)
         raise StartupTimeout(f"vllm serve was not ready after {SERVER_READY_TIMEOUT_S} s")
 
-    def __exit__(self, *exc: object) -> None:
-        if self.proc and self.proc.poll() is None:
-            self.proc.terminate()
+    def stop(self) -> None:
+        if not self.proc:
+            return
+        for sig, wait_s in ((signal.SIGTERM, 60), (signal.SIGKILL, None)):
             try:
-                self.proc.wait(timeout=60)
+                os.killpg(self.proc.pid, sig)
+            except ProcessLookupError:
+                break
+            try:
+                self.proc.wait(timeout=wait_s)
+                if sig == signal.SIGTERM:
+                    # The leader exited; kill whatever is left in its group.
+                    os.killpg(self.proc.pid, signal.SIGKILL)
+                break
             except subprocess.TimeoutExpired:
-                self.proc.kill()
-                self.proc.wait()
+                continue
+            except ProcessLookupError:
+                break
+
+    def __exit__(self, *exc: object) -> None:
+        self.stop()
 
 
 def run_bench(cmd: list[str], log: IO[str]) -> None:
@@ -276,9 +307,14 @@ def _dataset_file(config: dict[str, Any]) -> Path | None:
     return fetch_dataset(dataset) if dataset else None
 
 
-def server_env(config: dict[str, Any]) -> dict[str, str] | None:
-    # A changed kernel must not reuse compiled graphs from the shared vllm-cache volume.
-    return {**os.environ, "VLLM_DISABLE_COMPILE_CACHE": "1"} if config.get("overlays") else None
+@contextmanager
+def serving(config: dict[str, Any], cmd: list[str], log: IO[str]) -> Iterator[Server]:
+    """The config's overlays, then a server. A changed kernel must not reuse compiled graphs from the shared
+    vllm-cache volume, so overlays turn the compile cache off."""
+    files = config.get("overlays") or []
+    env = {**os.environ, "VLLM_DISABLE_COMPILE_CACHE": "1"} if files else None
+    with overlays.applied(files, OVERLAY_ROOT), Server(cmd, log, env) as server:
+        yield server
 
 
 def profile(job: dict[str, Any], out: Path) -> None:
@@ -292,7 +328,7 @@ def profile(job: dict[str, Any], out: Path) -> None:
                       num_prompts=spec["num_prompts"])
     bench.insert(bench.index("--metadata"), "--profile")
     with open(out / "server.log", "a") as server_log, open(out / "bench.log", "a") as bench_log:
-        with overlays.applied(config.get("overlays") or [], OVERLAY_ROOT), Server(cmd, server_log, server_env(config)):
+        with serving(config, cmd, server_log):
             run_bench(bench, bench_log)
 
 
@@ -305,8 +341,7 @@ def benchmark(job: dict[str, Any], out: Path, trials: list[int], run_evals: bool
     base = bench_cmd(config, metadata(job), _dataset_file(config))
     deltas: dict[int, dict[str, float]] = {}
     with open(out / "server.log", "a") as server_log, open(out / "bench.log", "a") as bench_log:
-        with overlays.applied(config.get("overlays") or [], OVERLAY_ROOT), \
-                Server(serve_cmd(config), server_log, server_env(config)):
+        with serving(config, serve_cmd(config), server_log):
             workload = config["workload"]
             for level, concurrency in enumerate(workload["concurrency"]):
                 if workload["warmup_prompts"]:
@@ -401,6 +436,7 @@ def run_arms(jobs: list[dict[str, Any]], rounds: int | None) -> int:
 
     A single job runs all its trials on one server. A pair alternates in rounds, one trial per arm per round, in the
     order AB, BA, AB, ..., so drift on the host affects both arms alike. Each arm starts its own server each round.
+    When one arm fails, the pair stops after that round.
     """
     env, clocks = {}, {"locked": False}
     arms: list[Arm] = []
@@ -414,8 +450,11 @@ def run_arms(jobs: list[dict[str, Any]], rounds: int | None) -> int:
             for r in range(rounds):
                 for arm in arms if r % 2 == 0 else arms[::-1]:
                     arm.run_trials([r])
-        for arm in arms:
-            arm.run_profile()
+                if any(a.manifest["status"] == "failed" for a in arms):
+                    break  # the pair cannot be compared; stop spending GPU time on the other arm
+        if all(a.manifest["status"] == "running" for a in arms):
+            for arm in arms:
+                arm.run_profile()
     except Exception as e:
         arms = arms or [Arm(job, env, clocks) for job in jobs]
         for arm in arms:
@@ -424,7 +463,14 @@ def run_arms(jobs: list[dict[str, Any]], rounds: int | None) -> int:
     finally:
         if clocks.get("locked"):
             unlock_clocks()
-    return max(arm.finish() for arm in arms)
+    codes = []
+    for arm in arms:  # one arm's upload error must not keep the other from writing its manifest
+        try:
+            codes.append(arm.finish())
+        except Exception:
+            traceback.print_exc()
+            codes.append(1)
+    return max(codes)
 
 
 def run(job: dict[str, Any]) -> int:
@@ -435,4 +481,5 @@ def run(job: dict[str, Any]) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(run(json.loads(sys.argv[1])))
+    # `-` reads the job from stdin. A job can be larger than one command-line argument may be (128 KiB on Linux).
+    sys.exit(run(json.load(sys.stdin) if sys.argv[1] == "-" else json.loads(sys.argv[1])))

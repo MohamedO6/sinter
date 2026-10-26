@@ -137,7 +137,7 @@ bench run configs/experiments/<name>.yaml --set vllm_args.max_num_seqs=256 --tag
 - At each concurrency level, `warmup_prompts` requests warm the server first. Each warmup and each trial uses its own seed (`seed + 1000 * level + trial + 1`; the warmup uses `seed + 1000 * level`), so no measured prompt is already in the prefix cache.
 - To compare values of a vLLM arg, run `bench run --set` one time for each value. Do not add an experiment file for each value.
 - `--parent <run_id>` and `--hypothesis "..."` record which run this one changes and why. `bench compare --record` writes the verdict to the candidate's `outcome.json`.
-- `--paired` also runs the experiment without `--set` as a baseline on the same host. The arms alternate in rounds (AB, BA, AB, ...), one trial per arm per round, and each arm starts its own server each round. Timings from different hosts do not compare, so use `--paired` for any A/B decision. The run IDs end in `-base` and `-cand`, and both manifests have the same `pair_id`. If one arm fails, the other continues.
+- `--paired` also runs the experiment without `--set` as a baseline on the same host. The arms alternate in rounds (AB, BA, AB, ...), one trial per arm per round, and each arm starts its own server each round. Timings from different hosts do not compare, so use `--paired` for any A/B decision. The run IDs end in `-base` and `-cand`, and both manifests have the same `pair_id`. If one arm fails, the pair stops after that round, because it can no longer be compared.
 
 ### Search
 
