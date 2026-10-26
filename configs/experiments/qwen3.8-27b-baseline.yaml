@@ -1,0 +1,6 @@
+model: qwen3.8-27b-fp8
+hardware: h100x1
+workload: random-1k-in-256-out
+image: vllm/vllm-openai:v0.32.0
+repeats: 2
+tags: [baseline]

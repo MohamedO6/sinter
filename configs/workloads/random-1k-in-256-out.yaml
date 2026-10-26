@@ -1,0 +1,5 @@
+input_len: 1024
+output_len: 256
+num_prompts: 64
+concurrency: [1, 8, 32, 64]
+warmup_prompts: 8
