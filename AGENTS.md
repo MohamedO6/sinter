@@ -7,6 +7,15 @@ a symlink to `.agents`. Edit the files in `.agents/`, not the symlink. See
 
 - Use the `gh` CLI for all GitHub operations: repos, issues, pull requests, releases, and the API.
 
+## Writing
+
+This applies to code, comments, docstrings, `README.md`, `AGENTS.md`, and skill files.
+
+- Keep text concise and readable. Add only what a reader needs to use or change the current code.
+- Describe the current state only. Never record history: no "previously A, now B", "changed from", "no longer", "renamed to", "new:", or "updated:" notes. Git keeps the history.
+- When something changes, rewrite the affected text as if it was always that way. Delete text that no longer applies.
+- Commit messages and PR descriptions are the exception: they describe the change.
+
 ## Commits and PRs
 
 - Do not add `Co-Authored-By` lines to commit messages.
