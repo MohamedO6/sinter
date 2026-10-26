@@ -14,7 +14,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
 
-from bench import analysis, jobs
+from bench import analysis, jobs, promote
 from bench import config as cfg
 
 Point = dict[str, Any]
@@ -84,7 +84,7 @@ class TpeProposer:
             self.study.tell(trial, score)
 
 
-LESSONS = Path(__file__).resolve().parent.parent / ".agents" / "skills" / "serving-tuning-lessons" / "SKILL.md"
+LESSONS = Path(__file__).resolve().parent.parent / promote.LESSONS
 USD_PER_MTOK = {"claude-opus-5-5": (4.0, 20.0), "claude-sonnet-5-5": (2.0, 10.0), "claude-fable-5-1": (10.0, 50.0)}
 
 SYSTEM = """You tune the serving config of a vLLM deployment. Each turn you propose one change to the incumbent \
@@ -154,7 +154,8 @@ class LlmProposer:
             system=self.system,
             messages=[{"role": "user", "content": self._prompt(incumbent, notes)}],
         )
-        price_in, price_out = USD_PER_MTOK.get(self.model, (0.0, 0.0))
+        # A fallback can serve the request with another model, so price by the model that answered.
+        price_in, price_out = USD_PER_MTOK.get(getattr(response, "model", None) or self.model, (0.0, 0.0))
         self.usage["calls"] += 1
         self.usage["input_tokens"] += response.usage.input_tokens
         self.usage["output_tokens"] += response.usage.output_tokens
@@ -162,7 +163,12 @@ class LlmProposer:
         if response.stop_reason == "refusal":
             return None
         text = next((b.text for b in response.content if b.type == "text"), None)
-        return json.loads(text) if text else None
+        if not text:
+            return None
+        try:
+            return json.loads(text)
+        except json.JSONDecodeError:  # for example cut off at max_tokens
+            return {"action": "invalid"}
 
     def propose(self, incumbent: Point, seen: dict[str, Any]) -> Proposal | None:
         notes: list[str] = []
@@ -170,10 +176,12 @@ class LlmProposer:
             choice = self._ask(incumbent, notes)
             if choice is None or choice["action"] == "stop":
                 return None
-            key, i = choice["key"], choice["value_index"]
-            if key not in self.space:
+            key, i = choice.get("key"), choice.get("value_index")
+            if choice["action"] != "change":
+                notes = ["The answer was not valid JSON for the schema."]
+            elif key not in self.space:
                 notes = [f"{key!r} is not a key of the search space."]
-            elif not 0 <= i < len(self.space[key]):
+            elif not isinstance(i, int) or not 0 <= i < len(self.space[key]):
                 notes = [f"{key} has no value index {i}."]
             elif point_key({**incumbent, key: self.space[key][i]}) in seen:
                 notes = [f"{key}={json.dumps(self.space[key][i])} was already tried from this incumbent."]
@@ -242,10 +250,14 @@ def make_proposer(search: cfg.Search, experiment_path: Path | None = None) -> An
 
 
 def relative_score(base: analysis.Run, cand: analysis.Run, objective: cfg.Objective) -> float | None:
-    """How much better the candidate's goodput is than its baseline's, as a ratio. None if either has no feasible level."""
-    b = analysis.best_feasible(analysis.run_stats(base, objective), objective)
+    """How much better the candidate's goodput is than its baseline's, as a ratio. None if the candidate has no
+    feasible level. When only the baseline has none, it is compared at the candidate's best level."""
+    base_stats = analysis.run_stats(base, objective)
     c = analysis.best_feasible(analysis.run_stats(cand, objective), objective)
-    if not b or not c or not b.mean or not c.mean:
+    if not c or not c.mean:
+        return None
+    b = analysis.best_feasible(base_stats, objective) or base_stats.get(c.concurrency)
+    if not b or not b.mean:
         return None
     return c.mean / b.mean if objective.direction == "maximize" else b.mean / c.mean
 
@@ -265,20 +277,23 @@ class Searcher:
         self.incumbent_run_id: str | None = None
         self.gpu_hours = 0.0
 
-    def make_pair(self, base: Point, cand: Point, hypothesis: str | None, extra_sets: list[str] = []) -> dict[str, Any]:
+    def make_pair(self, base: Point, cand: Point, hypothesis: str | None, extra_sets: list[str] = [],
+                  holdout: str | None = None) -> dict[str, Any]:
+        """A holdout pair re-tests a candidate, so its runs are not lineage children of the incumbent."""
         now = datetime.now(timezone.utc)
         tags = ["search", self.search.name, *self.search.tags]
 
         def job(point: Point, **lineage: Any) -> dict[str, Any]:
             built = jobs.build_job(self.experiment_path, [*to_sets(point), *extra_sets], tags, now=now, **lineage)
-            return {**built, "search_id": self.search_id}
+            return {**built, "search_id": self.search_id, **({"holdout": holdout} if holdout else {})}
 
-        return jobs.build_pair(job(base), job(cand, parent=self.incumbent_run_id, hypothesis=hypothesis))
+        lineage = {} if holdout else {"parent": self.incumbent_run_id, "hypothesis": hypothesis}
+        return jobs.build_pair(job(base), job(cand, **lineage))
 
-    def evaluate(self, base: Point, cand: Point, hypothesis: str | None,
-                 extra_sets: list[str] = []) -> tuple[analysis.Comparison, analysis.Run | None, analysis.Run | None]:
+    def evaluate(self, base: Point, cand: Point, hypothesis: str | None, extra_sets: list[str] = [],
+                 holdout: str | None = None) -> tuple[analysis.Comparison, analysis.Run | None, analysis.Run | None]:
         """Run one pair and compare it. The runs are None when a manifest is missing."""
-        pair = self.make_pair(base, cand, hypothesis, extra_sets)
+        pair = self.make_pair(base, cand, hypothesis, extra_sets, holdout)
         self.launch(pair)
         try:
             b, c = (analysis.load_run(self.store, j["run_id"]) for j in pair["runs"])
@@ -308,7 +323,8 @@ class Searcher:
             entry["score"] = score
         if result.verdict == "win":
             entry["holdouts"] = self.check_holdouts(point, proposal.hypothesis)
-            entry["accepted"] = all(h["verdict"] in ("win", "tie") for h in entry["holdouts"])
+            entry["accepted"] = all(h["verdict"] == "win" if h["workload"] == "confirm" else h["verdict"] in ("win", "tie")
+                                    for h in entry["holdouts"])
         if entry["accepted"]:
             self.incumbent, self.incumbent_run_id = point, cand.run_id
             self.incumbent_score = score if score is not None else self.incumbent_score
@@ -322,14 +338,15 @@ class Searcher:
         return True
 
     def check_holdouts(self, point: Point, hypothesis: str | None) -> list[dict[str, Any]]:
-        """Pair the winner against the incumbent on unseen prompts and on each holdout workload."""
+        """Pair the winner against the incumbent on unseen prompts, where it must win again, and on each holdout
+        workload, where it must not lose."""
         workloads = [*([None] if self.search.confirm else []), *self.search.holdout_workloads]
         out = []
         for workload in workloads:
             extra = [f"workload.seed={self.search.holdout_seed}"]
             if workload:
                 extra.append(f"experiment.workload={workload}")
-            result, base, cand = self.evaluate(self.incumbent, point, hypothesis, extra)
+            result, base, cand = self.evaluate(self.incumbent, point, hypothesis, extra, workload or "confirm")
             if base and cand:
                 analysis.record_outcome(self.store, cand, base, result, decided_by=f"bench search {self.search_id}",
                                         search_id=self.search_id, holdout=workload or "confirm")

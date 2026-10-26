@@ -157,3 +157,9 @@ def test_compare_record_writes_outcome(tmp_path):
     outcome = json.loads((tmp_path / "runs/b/outcome.json").read_text())
     assert outcome["verdict"] == "win" and outcome["baseline_run_id"] == "a"
     assert outcome["levels"]["1"]["verdict"] == "win"
+
+
+def test_slo_flip_on_noisy_data_is_noisy(tmp_path):
+    objective = Objective(slo={"p99_ttft_ms": 150})
+    result = compare(tmp_path, {1: [100, 101, 99]}, {1: [150, 100, 120]}, objective, cand_ttft=300.0)
+    assert result.levels[0].verdict == "noisy"

@@ -159,7 +159,7 @@ bench search configs/searches/<name>.yaml --dry-run
 bench search configs/searches/<name>.yaml
 ```
 
-- The incumbent starts as the experiment with no changes. Each candidate is a point in `space`. It runs `--paired` against the incumbent on one host, and `bench compare` decides. A `win` is then re-run with unseen prompts (`workload.seed` set to `holdout_seed`) and on each holdout workload. It becomes the new incumbent only if each of those pairs ends in `win` or `tie`, so a change that only fits the tuning workload is not kept. Any other verdict leaves the incumbent as it is.
+- The incumbent starts as the experiment with no changes. Each candidate is a point in `space`. It runs `--paired` against the incumbent on one host, and `bench compare` decides. A `win` is then re-run with unseen prompts (`workload.seed` set to `holdout_seed`) and on each holdout workload. It becomes the new incumbent only if it wins again on the unseen prompts, and does not lose (`win` or `tie`) on each holdout workload. A noise win rarely wins twice, and a change that only fits the tuning workload is not kept. The confirmation and holdout runs have `holdout` in their manifests and are not lineage children of the incumbent. Any other verdict leaves the incumbent as it is.
 - The search stops after `max_candidates` candidates, when the GPU-hours of its runs reach `budget_gpu_hours`, or when the proposer has no new points.
 - `random` samples points it has not tried. `tpe` uses Optuna's TPE sampler. Its score for a candidate is the candidate's goodput (best feasible level) relative to the experiment, through the chain of accepted incumbents. A failed or infeasible candidate is a failed trial.
 - `llm` asks Claude (`llm_model`, default `claude-opus-5-5`) for one change at a time: one key of `space` set to one of its values, with a one-sentence hypothesis. It reads the `serving-tuning-lessons` skill (`.agents/skills/serving-tuning-lessons/SKILL.md`). It needs Anthropic credentials (`ANTHROPIC_API_KEY` or an `ant auth login` profile). The search records its calls, tokens, and dollars in `summary.json`.
@@ -241,7 +241,7 @@ JOIN read_json_auto('s3://<bucket>/runs/*/results/*/metrics.json', filename = tr
 
 - `win` or `loss`: the delta is at least `min_effect`, and its interval excludes zero.
 - `tie`: anything smaller.
-- `noisy`: either run has a CV above `max_cv` at that level, or fewer than 2 trials. A noisy level gets no win or loss.
+- `noisy`: either run has a CV above `max_cv` at that level, or fewer than 2 trials. A noisy level gets no win, loss, or SLO verdict.
 - `slo_miss`, `slo_met`, `infeasible`: the candidate misses an SLO that the baseline met, meets SLOs that the baseline missed, or both miss.
 
 The overall verdict is `quality_regression` if an eval score dropped by more than `quality_tolerance` and the drop is significant (one-sided 95%), or if the baseline has a score that the candidate lacks. Else it is `acceptance_regression` if both runs use speculative decoding and the candidate's acceptance at any draft position is more than `acceptance_tolerance` (0.02) below the baseline's, so a worse drafter rolls back to the incumbent. Else it is `loss` if any level loses or misses an SLO, else `noisy` if any level is noisy, else `win` if any level wins, else `tie`. The comparison uses the candidate's objective. Add `--json` for machine-readable output.

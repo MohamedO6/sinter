@@ -76,8 +76,16 @@ def test_win_must_hold_on_holdouts(fake_vllm, tmp_path):
     assert entry["verdict"] == "win" and entry["accepted"]
     assert [h["workload"] for h in entry["holdouts"]] == ["confirm", "long"]
     long_run = json.loads((fake_vllm.s3 / f"bucket/runs/{entry['holdouts'][1]['cand_run_id']}/manifest.json").read_text())
+    assert long_run["holdout"] == "long" and long_run["parent_run_id"] is None and long_run["hypothesis"] is None
     assert long_run["config"]["workload"]["name"] == "long"
     assert long_run["config"]["workload"]["seed"] == 1_000_000
+
+
+def test_confirm_must_win_again(fake_vllm, monkeypatch):
+    s = searcher(fake_vllm, max_candidates=1)
+    monkeypatch.setattr(s, "check_holdouts", lambda point, hypothesis: [{"workload": "confirm", "verdict": "tie"}])
+    s.run()
+    assert not s.ledger[0]["accepted"] and s.incumbent == {}
 
 
 def test_holdout_loss_rejects_the_win(fake_vllm, monkeypatch):
@@ -88,10 +96,14 @@ def test_holdout_loss_rejects_the_win(fake_vllm, monkeypatch):
 
 
 class FakeClaude:
-    """Returns the queued JSON answers in order, like `client.beta.messages.create` would."""
+    """Returns the queued answers in order, like `client.beta.messages.create` would.
 
-    def __init__(self, answers):
+    A dict answer is sent as JSON, a string as is. `served` is the model that answers.
+    """
+
+    def __init__(self, answers, served="claude-opus-5-5"):
         self.answers = list(answers)
+        self.served = served
         self.requests = []
         self.beta = self
         self.messages = self
@@ -100,8 +112,9 @@ class FakeClaude:
         from types import SimpleNamespace as NS
 
         self.requests.append(kwargs)
-        text = json.dumps(self.answers.pop(0))
-        return NS(stop_reason="end_turn", content=[NS(type="text", text=text)],
+        answer = self.answers.pop(0)
+        text = answer if isinstance(answer, str) else json.dumps(answer)
+        return NS(stop_reason="end_turn", content=[NS(type="text", text=text)], model=self.served,
                   usage=NS(input_tokens=1000, output_tokens=100))
 
 
@@ -157,3 +170,25 @@ def test_screen_is_not_for_the_llm_proposer():
     spec = cfg.load_search(FIXTURES / "searches" / "seqs.yaml")
     with pytest.raises(ValueError):
         cfg.check_search(spec.model_copy(update={"proposer": "llm", "screen": cfg.Screen(command=["x"])}))
+
+
+def test_llm_proposer_retries_cut_off_json_and_prices_the_served_model(tmp_path):
+    claude = FakeClaude(['{"action": "change", "key": "vllm_',
+                         {"action": "change", "key": "vllm_args.max_num_seqs", "value_index": 0, "hypothesis": "h"}],
+                        served="claude-sonnet-5-5")
+    p = srch.LlmProposer({"vllm_args.max_num_seqs": [64]}, "claude-opus-5-5", claude, tmp_path / "none.md")
+    assert p.propose({}, {}).point == {"vllm_args.max_num_seqs": 64}
+    assert "not valid JSON" in claude.requests[1]["messages"][0]["content"]
+    assert p.usage["usd"] == pytest.approx(2 * (1000 * 2 + 100 * 10) / 1e6)
+
+
+def test_relative_score_when_only_the_candidate_meets_the_slo():
+    def run(throughput, ttft):
+        results = {c: [{"output_throughput": t, "p99_ttft_ms": ttft[c]}] * 2 for c, t in throughput.items()}
+        return analysis.Run("r", {}, results)
+
+    objective = cfg.Objective(slo={"p99_ttft_ms": 100})
+    base = run({1: 100.0, 8: 500.0}, {1: 120, 8: 300})  # misses the SLO everywhere
+    cand = run({1: 110.0, 8: 520.0}, {1: 90, 8: 300})  # meets it at c1
+    assert srch.relative_score(base, cand, objective) == pytest.approx(1.1)
+    assert srch.relative_score(cand, base, objective) is None

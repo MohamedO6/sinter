@@ -135,7 +135,8 @@ def cmd_search(args: argparse.Namespace) -> int:
     spec = cfg.load_search(path)
     experiment = path.resolve().parent.parent / "experiments" / f"{spec.experiment}.yaml"
     if args.dry_run:
-        proposer = srch.RandomProposer(spec.space, spec.seed) if spec.proposer == "llm" else None
+        # A dry run calls no API and runs no screen command.
+        proposer = srch.RandomProposer(spec.space, spec.seed) if spec.proposer == "llm" or spec.screen else None
         searcher = srch.Searcher(spec, experiment, analysis.LocalStore(Path(".")), lambda job: 0, proposer=proposer)
         proposal = searcher.proposer.propose({}, {})
         pair = searcher.make_pair({}, proposal.point if proposal else {}, None)

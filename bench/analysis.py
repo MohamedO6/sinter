@@ -198,12 +198,12 @@ def _level_verdict(base: LevelStats, cand: LevelStats, objective: Objective) -> 
         ci = (diff - half, diff + half)
     if not base.feasible and not cand.feasible:
         verdict = "infeasible"
+    elif base.noisy or cand.noisy:  # an SLO flip on noisy data is noise too
+        verdict = "noisy"
     elif base.feasible and not cand.feasible:
         verdict = "slo_miss"
     elif cand.feasible and not base.feasible:
         verdict = "slo_met"
-    elif base.noisy or cand.noisy:
-        verdict = "noisy"
     elif diff >= objective.min_effect and ci[0] > 0:
         verdict = "win"
     elif diff <= -objective.min_effect and ci[1] < 0:
