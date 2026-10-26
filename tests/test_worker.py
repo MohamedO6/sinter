@@ -181,3 +181,12 @@ def test_profile_runs_after_the_trials_on_its_own_server(fake_vllm):
     profiled = [c for c in fake_vllm.calls() if "--profile" in c]
     assert len(profiled) == 1 and profiled[0][profiled[0].index("--max-concurrency") + 1] == "4"
     assert not any("--save-result" in c for c in profiled)
+
+
+def test_hf_dataset_id_is_passed_through(fake_vllm):
+    job = make_job(["workload.dataset=hf", "workload.dataset_path=likaixin/InstructCoder", "workload.input_len=null"])
+    assert worker.run(job) == 0
+    manifest = json.loads((fake_vllm.run_dir(job["run_id"]) / "manifest.json").read_text())
+    assert "dataset_sha256" not in manifest
+    bench = next(c for c in fake_vllm.calls() if c[:2] == ["bench", "serve"])
+    assert bench[bench.index("--dataset-path") + 1] == "likaixin/InstructCoder"

@@ -382,8 +382,9 @@ class Arm:
         if manifest["status"] == "running":
             manifest["status"] = "succeeded"
             manifest["runtime"] = runtime.parse_server_log((self.out / "server.log").read_text(errors="replace"))
-            if self.job["config"]["workload"].get("dataset_path"):
-                manifest["dataset_sha256"] = sha256(fetch_dataset(self.job["config"]["workload"]["dataset_path"]))
+            dataset = _dataset_file(self.job["config"])
+            if dataset and dataset.is_file():  # a Hugging Face dataset ID is not a local file
+                manifest["dataset_sha256"] = sha256(dataset)
             for c, d in self.deltas.items():
                 (self.out / "results" / f"c{c}" / "metrics.json").write_text(json.dumps(runtime.derive(d), indent=2))
         manifest["finished_at"] = datetime.now(timezone.utc).isoformat()

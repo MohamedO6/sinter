@@ -38,6 +38,7 @@ class Hardware(_Strict):
 
 class Workload(_Strict):
     """`dataset: custom` replays a JSONL prompt file at `dataset_path` (an `s3://` URI or a path on the GPU host).
+    `dataset: hf` reads the Hugging Face dataset whose ID is `dataset_path`, for example `likaixin/InstructCoder`.
 
     For a replay, `input_len` is unused and `output_len: -1` keeps each request's `output_tokens` from the file.
     """
