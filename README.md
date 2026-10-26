@@ -162,10 +162,10 @@ To read only the runs of one month, use the run ID prefix: `runs/202610*/...`.
 ### One-time setup
 
 1. Install the dependencies: `uv sync`.
-2. Log in to Modal: `uv run modal setup`.
+2. Log in to Modal: `modal setup`.
 3. Create the bucket: `aws s3 mb s3://<bucket>`.
-4. Create the Modal secret for Hugging Face: `uv run modal secret create huggingface HF_TOKEN=<token>`.
-5. Create the Modal secret for S3: `uv run modal secret create aws AWS_ACCESS_KEY_ID=<id> AWS_SECRET_ACCESS_KEY=<key> AWS_DEFAULT_REGION=<region>`.
+4. Create the Modal secret for Hugging Face: `modal secret create inference-testing-hf HF_TOKEN=<token>`.
+5. Create the Modal secret for S3: `modal secret create inference-testing-aws AWS_ACCESS_KEY_ID=<id> AWS_SECRET_ACCESS_KEY=<key> AWS_DEFAULT_REGION=<region>`.
 6. Set the bucket for `bench`: `export BENCH_S3_BUCKET=<bucket>`.
 
 The Modal volumes `hf-cache` and `vllm-cache` keep the weights and the compile cache between runs. `bench` creates them on the first run.

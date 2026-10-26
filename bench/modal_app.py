@@ -14,7 +14,7 @@ VOLUMES = {
     "/root/.cache/huggingface": "hf-cache",
     "/root/.cache/vllm": "vllm-cache",
 }
-SECRETS = ["huggingface", "aws"]
+SECRETS = ["inference-testing-hf", "inference-testing-aws"]
 
 
 def launch(job: dict[str, Any]) -> int:
