@@ -12,6 +12,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from bench import analysis
 from bench import config as cfg
 from bench import worker
 
@@ -32,6 +33,7 @@ def build_job(args: argparse.Namespace) -> dict[str, Any]:
         "config": config.model_dump(),
         "overrides": {"experiment": experiment.overrides, "cli": cli_overrides},
         "tags": [*experiment.tags, *args.tag],
+        "objective": experiment.objective.model_dump(),
         "git": _git(),
     }
 
@@ -83,6 +85,33 @@ def cmd_run(args: argparse.Namespace) -> int:
     return code
 
 
+def _store(args: argparse.Namespace) -> analysis.Store:
+    if args.local:
+        return analysis.LocalStore(Path(args.local))
+    bucket = os.environ.get("BENCH_S3_BUCKET")
+    if not bucket:
+        raise SystemExit("BENCH_S3_BUCKET is not set; pass --local DIR to read a local copy")
+    return analysis.S3Store(bucket)
+
+
+def _objective(run: analysis.Run) -> cfg.Objective:
+    return cfg.Objective(**run.manifest.get("objective", {}))
+
+
+def cmd_report(args: argparse.Namespace) -> int:
+    run = analysis.load_run(_store(args), args.run_id)
+    objective = _objective(run)
+    stats = analysis.run_stats(run, objective)
+    best = analysis.best_feasible(stats, objective)
+    print(f"{run.run_id}  status={run.manifest.get('status')}  metric={objective.metric} ({objective.direction})")
+    print(f"{'conc':>6} {'n':>3} {'mean':>12} {'cv':>7}  flags")
+    for s in stats.values():
+        flags = [*(["noisy"] if s.noisy else []), *(f"slo:{m}" for m in s.slo_misses)]
+        print(f"{s.concurrency:>6} {s.n:>3} {s.mean:>12.2f} {s.cv:>7.2%}  {' '.join(flags)}")
+    print(f"best feasible: c{best.concurrency} {best.mean:.2f}" if best else "best feasible: none")
+    return 0
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(prog="bench")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -92,8 +121,11 @@ def main() -> None:
                      help="Override a resolved value, for example vllm_args.max_num_seqs=256. Repeatable.")
     run.add_argument("--tag", action="append", default=[], help="Label for queries. Repeatable.")
     run.add_argument("--dry-run", action="store_true", help="Print the resolved job and commands. Run nothing.")
+    report = sub.add_parser("report", help="Print the statistics of one run per concurrency level.")
+    report.add_argument("run_id")
+    report.add_argument("--local", metavar="DIR", help="Read runs from DIR/runs/ instead of S3.")
     args = parser.parse_args()
-    sys.exit(cmd_run(args))
+    sys.exit({"run": cmd_run, "report": cmd_report}[args.command](args))
 
 
 if __name__ == "__main__":

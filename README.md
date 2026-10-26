@@ -69,6 +69,12 @@ overrides:
   vllm_args:
     gpu_memory_utilization: 0.92
 tags: [baseline]
+objective:                 # optional; these are the defaults, except slo
+  metric: output_throughput
+  direction: maximize
+  slo: {p99_ttft_ms: 500, p99_tpot_ms: 50}   # a level that misses one is infeasible
+  max_cv: 0.05             # a level with a higher CV over its trials is noisy
+  min_effect: 0.03         # a smaller delta is a tie
 ```
 
 Each `vllm_args` key is a `vllm serve` flag with underscores. `true` gives `--flag`, `false` gives `--no-flag`, `null` removes the flag, and a mapping becomes JSON.
@@ -146,6 +152,19 @@ SELECT m.run_id, m.runtime.attention_backend, m.runtime.quantization, m.runtime.
 FROM read_json_auto('s3://<bucket>/runs/*/manifest.json', union_by_name = true) m
 JOIN read_json_auto('s3://<bucket>/runs/*/results/*/metrics.json', filename = true, union_by_name = true) x
   ON x.filename LIKE '%/' || m.run_id || '/%';
+```
+
+`bench report <run_id>` prints the mean and the CV of the objective metric at each level, flags noisy levels and SLO misses, and gives the best feasible level: the run's goodput score. Add `--local DIR` to read a local copy of the bucket.
+
+The throughput-latency trade-off across concurrency levels, with each level's SLO check:
+
+```sql
+SELECT run_id, max_concurrency, avg(output_throughput) AS tok_s, avg(p99_ttft_ms) AS p99_ttft, avg(p99_tpot_ms) AS p99_tpot,
+       avg(p99_ttft_ms) <= 500 AND avg(p99_tpot_ms) <= 50 AS meets_slo
+FROM read_json_auto('s3://<bucket>/runs/*/results/*/run=*.json', union_by_name = true)
+WHERE model = 'qwen3.8-27b-fp8'
+GROUP BY ALL
+ORDER BY run_id, max_concurrency;
 ```
 
 To read only the runs of one month, use the run ID prefix: `runs/202610*/...`.

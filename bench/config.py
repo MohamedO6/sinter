@@ -7,7 +7,7 @@ import hashlib
 import json
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Sequence
+from typing import Any, Literal, Sequence
 
 import yaml
 from pydantic import BaseModel, ConfigDict
@@ -45,6 +45,21 @@ class Workload(_Strict):
     warmup_prompts: int = 0
 
 
+class Objective(_Strict):
+    """How to score and compare runs. It is not part of `spec_hash`, because it does not change the run.
+
+    `slo` maps a result field to its maximum, for example `{p99_ttft_ms: 500}`. A level that misses one is infeasible.
+    A level is noisy when the CV of `metric` over its trials is above `max_cv`.
+    A delta counts as a win or loss only when it is at least `min_effect` and its 95% interval excludes zero.
+    """
+
+    metric: str = "output_throughput"
+    direction: Literal["maximize", "minimize"] = "maximize"
+    slo: dict[str, float] = {}
+    max_cv: float = 0.05
+    min_effect: float = 0.03
+
+
 class Experiment(_Strict):
     model: str
     hardware: str
@@ -53,6 +68,7 @@ class Experiment(_Strict):
     trials: int = 1
     overrides: dict[str, Any] = {}
     tags: list[str] = []
+    objective: Objective = Objective()
 
 
 class RunConfig(_Strict):
