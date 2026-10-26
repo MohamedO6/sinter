@@ -18,7 +18,7 @@ def test_run_writes_results_per_level_and_trial(fake_vllm):
     run = fake_vllm.run_dir(job["run_id"])
     manifest = json.loads((run / "manifest.json").read_text())
     assert manifest["status"] == "succeeded"
-    results = sorted(p.relative_to(run).as_posix() for p in (run / "results").rglob("*.json"))
+    results = sorted(p.relative_to(run).as_posix() for p in (run / "results").rglob("run=*.json"))
     assert results == ["results/c1/run=0.json", "results/c1/run=1.json",
                        "results/c8/run=0.json", "results/c8/run=1.json"]
     result = json.loads((run / "results/c8/run=0.json").read_text())
@@ -67,3 +67,15 @@ def test_manifest_has_gpu_fingerprint_and_clock_lock_result(fake_vllm):
     assert gpu["clocks.max.sm"] == "1980"
     assert manifest["env"]["hostname"]
     assert manifest["clocks"] == {"locked": False, "error": "Insufficient permissions"}
+
+
+def test_runtime_truth_is_recorded(fake_vllm):
+    job = make_job()
+    assert worker.run(job) == 0
+    run = fake_vllm.run_dir(job["run_id"])
+    manifest = json.loads((run / "manifest.json").read_text())
+    assert manifest["runtime"]["attention_backend"] == "FLASH_ATTN"
+    assert manifest["runtime"]["cuda_graphs_captured"] is True
+    metrics = json.loads((run / "results/c8/metrics.json").read_text())
+    assert metrics["prefix_cache_queries"] == 100.0
+    assert metrics["prefix_cache_hit_rate"] == 0.05

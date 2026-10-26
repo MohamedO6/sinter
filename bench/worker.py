@@ -18,6 +18,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import IO, Any
 
+from bench import runtime
+
 PORT = 8000
 SERVER_READY_TIMEOUT_S = 3600
 POLL_INTERVAL_S = 2.0
@@ -256,10 +258,13 @@ def benchmark(job: dict[str, Any], out: Path) -> None:
                 if workload["warmup_prompts"]:
                     seed = seed_for(workload["seed"], level, None)
                     run_bench(level_cmd(base, concurrency, seed, num_prompts=workload["warmup_prompts"]), bench_log)
+                result_dir = out / "results" / f"c{concurrency}"
+                before = runtime.scrape(PORT)
                 for trial in range(config["trials"]):
                     seed = seed_for(workload["seed"], level, trial)
-                    result = (out / "results" / f"c{concurrency}", f"run={trial}.json")
-                    run_bench(level_cmd(base, concurrency, seed, result), bench_log)
+                    run_bench(level_cmd(base, concurrency, seed, (result_dir, f"run={trial}.json")), bench_log)
+                metrics = runtime.level_metrics(before, runtime.scrape(PORT))
+                (result_dir / "metrics.json").write_text(json.dumps(metrics, indent=2))
 
 
 def run(job: dict[str, Any]) -> int:
@@ -277,6 +282,7 @@ def run(job: dict[str, Any]) -> int:
             if manifest["clocks"]["locked"]:
                 unlock_clocks()
         manifest["status"] = "succeeded"
+        manifest["runtime"] = runtime.parse_server_log((out / "server.log").read_text(errors="replace"))
     except Exception as e:
         manifest["error"] = traceback.format_exc()
         log = out / "server.log"

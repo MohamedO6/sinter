@@ -94,10 +94,14 @@ The run ID is `<UTC time>-<model>-<hardware>-<spec_hash[:6]>`. `spec_hash` is a 
 s3://$BENCH_S3_BUCKET/runs/<run_id>/
   manifest.json                    # config, overrides, tags, spec_hash, git commit, status, error, duration,
                                    # vLLM/torch/CUDA versions, host and Modal IDs, GPUs (UUID, clocks,
-                                   # power limit, ECC), and whether the GPU clocks were locked
+                                   # power limit, ECC), whether the GPU clocks were locked, and `runtime`:
+                                   # attention backend, quantization, KV cache size, and CUDA graph
+                                   # capture, read from server.log
   server.log                       # vllm serve output
   bench.log                        # vllm bench serve commands and output
   results/c<concurrency>/run=<n>.json   # vllm bench serve result, with the run labels
+  results/c<concurrency>/metrics.json  # /metrics deltas over the level's trials: prefix-cache hit rate,
+                                       # preemptions, speculative-decoding acceptance per position
 ```
 
 The worker records failed runs too, with `status: failed`, the error, and `failure.kind`: `oom`, `startup_timeout`, `startup_failure`, `bench_failure`, or `unknown`.
@@ -132,6 +136,16 @@ Failed runs:
 
 ```sql
 SELECT run_id, failure.kind, failure.detail FROM read_json_auto('s3://<bucket>/runs/*/manifest.json', union_by_name = true) WHERE status = 'failed';
+```
+
+What actually ran, and the prefix-cache hit rate per level:
+
+```sql
+SELECT m.run_id, m.runtime.attention_backend, m.runtime.quantization, m.runtime.cuda_graphs_captured,
+       x.prefix_cache_hit_rate, x.num_preemptions
+FROM read_json_auto('s3://<bucket>/runs/*/manifest.json', union_by_name = true) m
+JOIN read_json_auto('s3://<bucket>/runs/*/results/*/metrics.json', filename = true, union_by_name = true) x
+  ON x.filename LIKE '%/' || m.run_id || '/%';
 ```
 
 To read only the runs of one month, use the run ID prefix: `runs/202610*/...`.

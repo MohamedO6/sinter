@@ -20,16 +20,29 @@ def arg(argv: list[str], name: str, default: str | None = None) -> str | None:
 
 def serve(argv: list[str]) -> int:
     print("INFO Using FLASH_ATTN backend.", flush=True)
+    print("INFO Initializing a V1 LLM engine with config: quantization=fp8, enforce_eager=False, ...", flush=True)
+    print("INFO GPU KV cache size: 123,456 tokens", flush=True)
+    print("INFO Graph capturing finished in 12 secs, took 0.50 GiB", flush=True)
     if os.environ.get("FAKE_VLLM_MODE") == "oom":
         print("torch.OutOfMemoryError: CUDA out of memory. Tried to allocate 2.00 GiB", flush=True)
         return 1
 
     class Handler(BaseHTTPRequestHandler):
+        scrapes = 0
+
         def do_GET(self) -> None:
             if self.path == "/health":
                 self._send(200, "text/plain", "")
             elif self.path == "/metrics":
-                self._send(200, "text/plain", "vllm:num_preemptions_total 0.0\n")
+                type(self).scrapes += 1
+                n = type(self).scrapes
+                self._send(200, "text/plain", (
+                    "# HELP vllm:prefix_cache_queries Prefix cache queries.\n"
+                    f'vllm:prefix_cache_queries_total{{engine="0"}} {100.0 * n}\n'
+                    f'vllm:prefix_cache_hits_total{{engine="0"}} {5.0 * n}\n'
+                    "vllm:num_preemptions_total 0.0\n"
+                    "vllm:kv_cache_usage_perc 0.25\n"
+                ))
             else:
                 self._send(404, "text/plain", "")
 
