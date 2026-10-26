@@ -83,6 +83,11 @@ class Run:
     metrics: dict[int, dict[str, Any]] = field(default_factory=dict)
     files: dict[str, Any] = field(default_factory=dict)  # other JSON files, by path relative to the run
 
+    @property
+    def objective(self) -> Objective:
+        """The objective the run was made with. A comparison uses the candidate's."""
+        return Objective(**self.manifest.get("objective", {}))
+
 
 def load_run(store: Store, run_id: str) -> Run:
     prefix = f"runs/{run_id}/"

@@ -87,13 +87,9 @@ def _store(args: argparse.Namespace) -> analysis.Store:
     return analysis.S3Store(bucket)
 
 
-def _objective(run: analysis.Run) -> cfg.Objective:
-    return cfg.Objective(**run.manifest.get("objective", {}))
-
-
 def cmd_report(args: argparse.Namespace) -> int:
     run = analysis.load_run(_store(args), args.run_id)
-    objective = _objective(run)
+    objective = run.objective
     stats = analysis.run_stats(run, objective)
     best = analysis.best_feasible(stats, objective)
     print(f"{run.run_id}  status={run.manifest.get('status')}  metric={objective.metric} ({objective.direction})")
@@ -111,7 +107,7 @@ def cmd_report(args: argparse.Namespace) -> int:
 def cmd_compare(args: argparse.Namespace) -> int:
     store = _store(args)
     base, cand = analysis.load_run(store, args.baseline), analysis.load_run(store, args.candidate)
-    result = analysis.compare(base, cand, _objective(cand))
+    result = analysis.compare(base, cand, cand.objective)
     if args.record:
         analysis.record_outcome(store, cand, base, result, decided_by="bench compare")
     if args.json:

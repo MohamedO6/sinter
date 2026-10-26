@@ -285,8 +285,7 @@ class Searcher:
         except FileNotFoundError as e:
             return analysis.Comparison([], "incomparable", [str(e)]), None, None
         self.gpu_hours += sum((r.manifest.get("cost") or {}).get("gpu_hours", 0.0) for r in (b, c))
-        objective = cfg.Objective(**c.manifest.get("objective", {}))
-        return analysis.compare(b, c, objective), b, c
+        return analysis.compare(b, c, c.objective), b, c
 
     def step(self, seen: dict[str, Any]) -> bool:
         """Propose and evaluate one candidate. Returns False when the proposer has nothing left."""
@@ -304,7 +303,7 @@ class Searcher:
             entry["failure"] = cand.manifest.get("failure")
         score = None
         if base and cand:
-            ratio = relative_score(base, cand, cfg.Objective(**cand.manifest.get("objective", {})))
+            ratio = relative_score(base, cand, cand.objective)
             score = self.incumbent_score * ratio if ratio is not None else None
             entry["score"] = score
         if result.verdict == "win":
