@@ -2,5 +2,5 @@ model: qwen3-0.6b
 hardware: l4x1
 workload: smoke-128-in-32-out
 image: vllm/vllm-openai:v0.32.0
-repeats: 2
+trials: 2
 tags: [smoke]

@@ -31,9 +31,9 @@ def test_parse_set_rejects_missing_value():
         cfg.parse_set(["vllm_args.max_num_seqs"])
 
 
-def test_hash_is_stable_and_ignores_repeats():
+def test_hash_is_stable_and_ignores_trials():
     a, _, _ = cfg.resolve(EXPERIMENT)
-    b, _, _ = cfg.resolve(EXPERIMENT, ["repeats=5"])
+    b, _, _ = cfg.resolve(EXPERIMENT, ["trials=5"])
     c, _, _ = cfg.resolve(EXPERIMENT, ["vllm_args.max_num_seqs=64"])
     assert a.spec_hash() == b.spec_hash()
     assert a.spec_hash() != c.spec_hash()

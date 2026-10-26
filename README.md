@@ -58,7 +58,7 @@ configs/
   models/         # hf_repo, revision, vllm_args
   hardware/       # gpu, gpu_count
   workloads/      # dataset, input_len, output_len, num_prompts, concurrency, seed, ignore_eos, warmup_prompts
-  experiments/    # model, hardware, workload, image, repeats, overrides, tags
+  experiments/    # model, hardware, workload, image, trials, overrides, tags
 tests/
 ```
 
@@ -89,7 +89,7 @@ model: qwen3.8-27b-fp8
 hardware: h100x1
 workload: random-1k-in-256-out
 image: vllm/vllm-openai:v0.32.0
-repeats: 3
+trials: 3
 overrides:
   vllm_args:
     gpu_memory_utilization: 0.92
@@ -107,12 +107,12 @@ bench run configs/experiments/<name>.yaml --set vllm_args.max_num_seqs=256 --tag
 
 - The merge order is: model `vllm_args`, then experiment `overrides`, then `--set`. `--set` can change any resolved value, for example `workload.concurrency=[1,64]`.
 - `--dry-run` prints the resolved config and the vLLM commands. It runs nothing.
-- One run starts one vLLM server. `vllm bench serve` runs each concurrency level `repeats` times on that server.
+- One run starts one vLLM server. `vllm bench serve` runs each concurrency level `trials` times on that server.
 - To compare values of a vLLM arg, run `bench run --set` one time for each value. Do not add an experiment file for each value.
 
 ### Run outputs
 
-The run ID is `<UTC time>-<model>-<hardware>-<spec_hash[:6]>`. `spec_hash` is a hash of the resolved config, without `repeats`.
+The run ID is `<UTC time>-<model>-<hardware>-<spec_hash[:6]>`. `spec_hash` is a hash of the resolved config, without `trials`.
 
 ```
 s3://$BENCH_S3_BUCKET/runs/<run_id>/
@@ -142,7 +142,7 @@ WHERE model = 'qwen3.8-27b-fp8'
 ORDER BY output_throughput DESC;
 ```
 
-Mean and spread over the repeats of one run:
+Mean and spread over the trials of one run:
 
 ```sql
 SELECT run_id, max_concurrency, avg(output_throughput) AS tok_s, stddev(output_throughput) AS tok_s_std

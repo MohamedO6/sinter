@@ -1,7 +1,7 @@
 """Run one benchmark on a GPU host and upload the outputs to S3.
 
 Runs inside the vLLM image as `python3 -m bench.worker '<job json>'`. It uses no Modal code.
-`vllm bench sweep serve` starts the server, waits for it, and runs each concurrency level and repeat.
+`vllm bench sweep serve` starts the server, waits for it, and runs each trial at each concurrency level.
 """
 
 from __future__ import annotations
@@ -82,7 +82,7 @@ def sweep_cmd(config: dict[str, Any], metadata: dict[str, str], params_path: Pat
         "--serve-cmd", shlex.join(serve_cmd(config)),
         "--bench-cmd", shlex.join(bench_cmd(config, metadata)),
         "--bench-params", str(params_path),
-        "--num-runs", str(config["repeats"]),
+        "--num-runs", str(config["trials"]),
         "--warmup-num-prompts", str(config["workload"]["warmup_prompts"]),
         "--server-ready-timeout", str(SERVER_READY_TIMEOUT_S),
         "--show-stdout",

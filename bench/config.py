@@ -50,7 +50,7 @@ class Experiment(_Strict):
     hardware: str
     workload: str
     image: str
-    repeats: int = 1
+    trials: int = 1
     overrides: dict[str, Any] = {}
     tags: list[str] = []
 
@@ -62,11 +62,11 @@ class RunConfig(_Strict):
     hardware: Hardware
     workload: Workload
     image: str
-    repeats: int
+    trials: int
     vllm_args: dict[str, Any]
 
     def spec_hash(self) -> str:
-        data = self.model_dump(exclude={"repeats"})
+        data = self.model_dump(exclude={"trials"})
         canonical = json.dumps(data, sort_keys=True, separators=(",", ":"))
         return hashlib.sha256(canonical.encode()).hexdigest()
 
@@ -127,7 +127,7 @@ def resolve(experiment_path: Path, sets: Sequence[str] = ()) -> tuple[RunConfig,
         "hardware": Hardware(**_load_named(root, "hardware", experiment.hardware)).model_dump(),
         "workload": Workload(**_load_named(root, "workloads", experiment.workload)).model_dump(),
         "image": experiment.image,
-        "repeats": experiment.repeats,
+        "trials": experiment.trials,
         "vllm_args": model.vllm_args,
     }
     data = deep_merge(data, experiment.overrides)
