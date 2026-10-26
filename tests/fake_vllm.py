@@ -74,6 +74,7 @@ def serve(argv: list[str]) -> int:
         def log_message(self, *args: object) -> None:
             pass
 
+    ThreadingHTTPServer.request_queue_size = 128  # the evals send 32 requests at once
     server = ThreadingHTTPServer(("localhost", int(arg(argv, "--port", "8000"))), Handler)
     server.serve_forever()
     return 0

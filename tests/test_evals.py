@@ -20,3 +20,23 @@ def test_tool_arg_matching():
     assert evals._same("paris", "Paris")
     assert evals._same("250.0", 250)
     assert not evals._same("x", 250)
+
+
+def test_chat_retries_connection_errors(monkeypatch):
+    import io
+    import json as js
+    import urllib.error
+
+    calls = []
+
+    def flaky(req, timeout):
+        calls.append(1)
+        if len(calls) < 3:
+            raise urllib.error.URLError(ConnectionResetError(54, "reset"))
+        return io.BytesIO(js.dumps({"choices": [{"message": {"content": "ok"}}]}).encode())
+
+    monkeypatch.setattr(evals.urllib.request, "urlopen", flaky)
+    monkeypatch.setattr(evals.time, "sleep", lambda s: None)
+    client = evals.Client(1, "m", {"max_tokens": 8, "chat_template_kwargs": {}})
+    assert client.chat([{"role": "user", "content": "q"}]) == {"content": "ok"}
+    assert len(calls) == 3

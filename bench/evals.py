@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import random
 import re
+import time
 import urllib.error
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
@@ -17,6 +18,7 @@ from typing import Any, Callable
 
 from bench.gsm8k_data import PROBLEMS
 
+RETRIES = 3  # for connection errors and 5xx answers; a 400 means the task cannot run
 _THINK = re.compile(r"<think>.*?</think>", re.S)
 _NUMBER = re.compile(r"-?\d[\d,]*(?:\.\d+)?")
 
@@ -37,13 +39,20 @@ class Client:
         if self.cfg["chat_template_kwargs"]:
             body["chat_template_kwargs"] = self.cfg["chat_template_kwargs"]
         req = urllib.request.Request(self.url, json.dumps(body).encode(), {"Content-Type": "application/json"})
-        try:
-            with urllib.request.urlopen(req, timeout=600) as resp:
-                return json.loads(resp.read())["choices"][0]["message"]
-        except urllib.error.HTTPError as e:
-            if e.code == 400:
-                raise Skip(e.read().decode(errors="replace")[:300]) from e
-            raise
+        for attempt in range(RETRIES + 1):
+            try:
+                with urllib.request.urlopen(req, timeout=600) as resp:
+                    return json.loads(resp.read())["choices"][0]["message"]
+            except urllib.error.HTTPError as e:
+                if e.code == 400:
+                    raise Skip(e.read().decode(errors="replace")[:300]) from e
+                if e.code < 500 or attempt == RETRIES:
+                    raise
+            except (urllib.error.URLError, ConnectionError):
+                if attempt == RETRIES:
+                    raise
+            time.sleep(2**attempt)
+        raise AssertionError("unreachable")
 
 
 def content(message: dict[str, Any]) -> str:
