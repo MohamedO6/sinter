@@ -24,7 +24,7 @@ def launch(job: dict[str, Any]) -> int:
     image = (
         modal.Image.from_registry(config["image"])
         .entrypoint([])
-        .pip_install("boto3", "pandas")
+        .run_commands("python3 -m pip install boto3 pandas")  # the vLLM image has no `python`, so pip_install fails
         .add_local_python_source("bench")
     )
     app = modal.App.lookup(APP_NAME, create_if_missing=True)
@@ -36,6 +36,7 @@ def launch(job: dict[str, Any]) -> int:
             gpu=f"{hardware['gpu']}:{hardware['gpu_count']}",
             timeout=SANDBOX_TIMEOUT_S,
             workdir="/root",
+            env={"PYTHONUNBUFFERED": "1"},
             volumes={path: modal.Volume.from_name(name, create_if_missing=True) for path, name in VOLUMES.items()},
             secrets=[modal.Secret.from_name(name) for name in SECRETS],
         )
