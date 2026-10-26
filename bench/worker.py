@@ -271,20 +271,42 @@ def sha256(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def _dataset_file(config: dict[str, Any]) -> Path | None:
+    dataset = config["workload"].get("dataset_path")
+    return fetch_dataset(dataset) if dataset else None
+
+
+def server_env(config: dict[str, Any]) -> dict[str, str] | None:
+    # A changed kernel must not reuse compiled graphs from the shared vllm-cache volume.
+    return {**os.environ, "VLLM_DISABLE_COMPILE_CACHE": "1"} if config.get("overlays") else None
+
+
+def profile(job: dict[str, Any], out: Path) -> None:
+    """Run one short `vllm bench serve --profile` on a server with the torch profiler. Traces go to `profile/`."""
+    config, spec = job["config"], job["profile"]
+    trace_dir = out / "profile"
+    trace_dir.mkdir(parents=True, exist_ok=True)
+    cmd = [*serve_cmd(config), "--profiler-config", json.dumps({"profiler": "torch", "torch_profiler_dir": str(trace_dir)})]
+    seed = seed_for(config["workload"]["seed"], 999, None)
+    bench = level_cmd(bench_cmd(config, metadata(job), _dataset_file(config)), spec["concurrency"], seed,
+                      num_prompts=spec["num_prompts"])
+    bench.insert(bench.index("--metadata"), "--profile")
+    with open(out / "server.log", "a") as server_log, open(out / "bench.log", "a") as bench_log:
+        with overlays.applied(config.get("overlays") or [], OVERLAY_ROOT), Server(cmd, server_log, server_env(config)):
+            run_bench(bench, bench_log)
+
+
 def benchmark(job: dict[str, Any], out: Path, trials: list[int], run_evals: bool) -> dict[int, dict[str, float]]:
     """Start the server and run the given trials at each concurrency level, then the evals if `run_evals`.
 
     Returns the /metrics counter deltas per level. The logs are appended to, so a paired run keeps one log per arm.
     """
     config = job["config"]
-    dataset = config["workload"].get("dataset_path")
-    base = bench_cmd(config, metadata(job), fetch_dataset(dataset) if dataset else None)
+    base = bench_cmd(config, metadata(job), _dataset_file(config))
     deltas: dict[int, dict[str, float]] = {}
-    files = config.get("overlays") or []
-    # A changed kernel must not reuse compiled graphs from the shared vllm-cache volume.
-    env = {**os.environ, "VLLM_DISABLE_COMPILE_CACHE": "1"} if files else None
     with open(out / "server.log", "a") as server_log, open(out / "bench.log", "a") as bench_log:
-        with overlays.applied(files, OVERLAY_ROOT), Server(serve_cmd(config), server_log, env):
+        with overlays.applied(config.get("overlays") or [], OVERLAY_ROOT), \
+                Server(serve_cmd(config), server_log, server_env(config)):
             workload = config["workload"]
             for level, concurrency in enumerate(workload["concurrency"]):
                 if workload["warmup_prompts"]:
@@ -338,6 +360,18 @@ class Arm:
         finally:
             self.busy_s += time.monotonic() - start
 
+    def run_profile(self) -> None:
+        """A failed profile is recorded but does not fail the run, whose measurements are complete."""
+        if self.manifest["status"] == "failed" or not self.job.get("profile"):
+            return
+        start = time.monotonic()
+        try:
+            profile(self.job, self.out)
+        except Exception as e:
+            self.manifest["profile_error"] = repr(e)
+        finally:
+            self.busy_s += time.monotonic() - start
+
     def fail(self, e: BaseException) -> None:
         log = self.out / "server.log"
         self.manifest.update(status="failed", error="".join(traceback.format_exception(e)),
@@ -379,6 +413,8 @@ def run_arms(jobs: list[dict[str, Any]], rounds: int | None) -> int:
             for r in range(rounds):
                 for arm in arms if r % 2 == 0 else arms[::-1]:
                     arm.run_trials([r])
+        for arm in arms:
+            arm.run_profile()
     except Exception as e:
         arms = arms or [Arm(job, env, clocks) for job in jobs]
         for arm in arms:

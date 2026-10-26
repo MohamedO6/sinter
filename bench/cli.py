@@ -35,6 +35,7 @@ def build_job(args: argparse.Namespace, now: datetime | None = None) -> dict[str
         "tags": [*experiment.tags, *args.tag],
         "objective": experiment.objective.model_dump(),
         "evals": experiment.evals.model_dump(),
+        "profile": experiment.profile.model_dump() if experiment.profile else None,
         "git": _git(),
         "parent_run_id": getattr(args, "parent", None),
         "hypothesis": getattr(args, "hypothesis", None),

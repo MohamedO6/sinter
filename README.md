@@ -121,6 +121,8 @@ overlays:                  # site-packages target: source file, relative to the 
 
 The worker writes each overlay before it starts the server, and restores the original after the server stops, so each arm of a pair runs its own code. The target, and the SHA-256 of the source, are part of `spec_hash`. With overlays, the server runs with `VLLM_DISABLE_COMPILE_CACHE=1`, so it does not reuse compiled graphs from the `vllm-cache` volume. An overlay replaces Python files only; a CUDA kernel that needs a build needs a new image. Use `--set experiment.overlays=...` with `--paired`, or `experiment.overlays` in a search space, so the paired compare and the evals gate each kernel end to end.
 
+Add `profile: {concurrency: 8, num_prompts: 32}` to an experiment to capture a torch profiler trace. After the measured trials, the worker starts the server again with `--profiler-config` and runs one short `vllm bench serve --profile` at that level. The traces go to `profile/` in the run outputs. Open them in Perfetto or TensorBoard to find the kernels that take the most time. A failed profile is recorded as `profile_error` and does not fail the run.
+
 ### Run
 
 ```
@@ -185,6 +187,7 @@ s3://$BENCH_S3_BUCKET/runs/<run_id>/
   results/c<concurrency>/metrics.json  # /metrics deltas over the level's trials: prefix-cache hit rate,
                                        # preemptions, speculative-decoding acceptance per position
   evals/<task>.json                # eval score, item count, and the first failures
+  profile/                         # torch profiler traces, when the experiment has `profile`
   outcome.json                     # the verdict against a baseline, written by bench compare --record or a search
 ```
 

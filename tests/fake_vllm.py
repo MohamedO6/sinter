@@ -112,6 +112,12 @@ def bench_serve(argv: list[str]) -> int:
         out = Path(arg(argv, "--result-dir", "."))
         out.mkdir(parents=True, exist_ok=True)
         (out / arg(argv, "--result-filename", "result.json")).write_text(json.dumps(result))
+    if "--profile" in argv:
+        trace_dir = json.loads(arg(server_args(), "--profiler-config", "{}")).get("torch_profiler_dir")
+        if not trace_dir:
+            print("profiling is not enabled on the server", file=sys.stderr)
+            return 1
+        Path(trace_dir, "rank0.pt.trace.json.gz").write_text("trace")
     print(f"Output token throughput (tok/s): {result['output_throughput']}")
     return 0
 

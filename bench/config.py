@@ -87,6 +87,13 @@ class Evals(_Strict):
     chat_template_kwargs: dict[str, Any] = {}
 
 
+class Profile(_Strict):
+    """A torch profiler trace of one short benchmark call, on its own server after the measured trials."""
+
+    concurrency: int = 8
+    num_prompts: int = 32
+
+
 class Experiment(_Strict):
     model: str
     hardware: str
@@ -98,6 +105,7 @@ class Experiment(_Strict):
     objective: Objective = Objective()
     evals: Evals = Evals()
     overlays: dict[str, str] = {}  # site-packages target -> source file, relative to the repo root
+    profile: Profile | None = None
 
 
 OPTIONAL_HASH_FIELDS = [("workload", "dataset_path"), ("workload", "input_len")]

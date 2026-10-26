@@ -168,3 +168,16 @@ def test_custom_dataset_is_hashed_in_the_manifest(fake_vllm, tmp_path):
     assert manifest["dataset_sha256"] == hashlib.sha256(trace.read_bytes()).hexdigest()
     bench = next(c for c in fake_vllm.calls() if c[:2] == ["bench", "serve"])
     assert bench[bench.index("--dataset-path") + 1] == str(trace)
+
+
+def test_profile_runs_after_the_trials_on_its_own_server(fake_vllm):
+    job = make_job()
+    job["profile"] = {"concurrency": 4, "num_prompts": 5}
+    assert worker.run(job) == 0
+    run = fake_vllm.run_dir(job["run_id"])
+    assert (run / "profile/rank0.pt.trace.json.gz").exists()
+    serves = [c for c in fake_vllm.calls() if c[0] == "serve"]
+    assert len(serves) == 2 and "--profiler-config" in serves[1] and "--profiler-config" not in serves[0]
+    profiled = [c for c in fake_vllm.calls() if "--profile" in c]
+    assert len(profiled) == 1 and profiled[0][profiled[0].index("--max-concurrency") + 1] == "4"
+    assert not any("--save-result" in c for c in profiled)
