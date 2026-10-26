@@ -4,6 +4,7 @@ import pytest
 from pydantic import ValidationError
 
 from bench import config as cfg
+from bench import worker
 
 FIXTURES = Path(__file__).parent / "fixtures"
 EXPERIMENT = FIXTURES / "experiments" / "tiny.yaml"
@@ -60,3 +61,26 @@ def test_missing_reference_is_an_error(tmp_path):
     with pytest.raises(FileNotFoundError):
         cfg.resolve(exp)
 
+
+def test_to_flags():
+    assert worker.to_flags({"max_num_seqs": 256, "enforce_eager": True, "enable_prefix_caching": False,
+                            "dropped": None, "compilation_config": {"mode": 3}, "cuda_graph_sizes": [1, 2]}) == [
+        "--max-num-seqs", "256", "--enforce-eager", "--no-enable-prefix-caching",
+        "--compilation-config", '{"mode": 3}', "--cuda-graph-sizes", "1", "2",
+    ]
+
+
+def test_commands():
+    config, _, _ = cfg.resolve(EXPERIMENT)
+    data = config.model_dump()
+    assert worker.serve_cmd(data) == [
+        "vllm", "serve", "example/tiny-model", "--revision", "abc123", "--port", "8000",
+        "--max-model-len", "2048", "--kv-cache-dtype", "fp8", "--enforce-eager",
+    ]
+    bench = worker.bench_cmd(data, {"run_id": "r1", "tags": "a,b"})
+    assert bench[-3:] == ["--metadata", "run_id=r1", "tags=a,b"]
+    assert "--ignore-eos" in bench
+    assert worker.bench_params(data) == [
+        {"_benchmark_name": "c1", "max_concurrency": 1},
+        {"_benchmark_name": "c8", "max_concurrency": 8},
+    ]
