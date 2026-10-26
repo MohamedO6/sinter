@@ -85,3 +85,58 @@ def test_holdout_loss_rejects_the_win(fake_vllm, monkeypatch):
     monkeypatch.setattr(s, "check_holdouts", lambda point, hypothesis: [{"workload": "confirm", "verdict": "loss"}])
     s.run()
     assert s.ledger[0]["verdict"] == "win" and not s.ledger[0]["accepted"] and s.incumbent == {}
+
+
+class FakeClaude:
+    """Returns the queued JSON answers in order, like `client.beta.messages.create` would."""
+
+    def __init__(self, answers):
+        self.answers = list(answers)
+        self.requests = []
+        self.beta = self
+        self.messages = self
+
+    def create(self, **kwargs):
+        from types import SimpleNamespace as NS
+
+        self.requests.append(kwargs)
+        text = json.dumps(self.answers.pop(0))
+        return NS(stop_reason="end_turn", content=[NS(type="text", text=text)],
+                  usage=NS(input_tokens=1000, output_tokens=100))
+
+
+def test_llm_proposer_changes_one_key_and_retries_invalid_choices(tmp_path):
+    lessons = tmp_path / "SKILL.md"
+    lessons.write_text("Lesson: bigger batches help.")
+    space = {"vllm_args.max_num_seqs": [64, 128], "vllm_args.enable_chunked_prefill": [True, False]}
+    claude = FakeClaude([
+        {"action": "change", "key": "vllm_args.nope", "value_index": 0, "hypothesis": "x"},
+        {"action": "change", "key": "vllm_args.max_num_seqs", "value_index": 1, "hypothesis": "more batching"},
+        {"action": "stop", "key": "", "value_index": 0, "hypothesis": ""},
+    ])
+    p = srch.LlmProposer(space, "claude-opus-5-5", claude, lessons)
+    incumbent = {"vllm_args.enable_chunked_prefill": False}
+    proposal = p.propose(incumbent, {})
+    assert proposal.point == {"vllm_args.enable_chunked_prefill": False, "vllm_args.max_num_seqs": 128}
+    assert proposal.hypothesis == "more batching"
+    assert "not a key of the search space" in claude.requests[1]["messages"][0]["content"]
+    assert "bigger batches help" in claude.requests[0]["system"]
+    assert claude.requests[0]["output_config"]["format"]["type"] == "json_schema"
+    p.observe(proposal, 1.05, "win")
+    assert p.propose(incumbent, {}) is None
+    assert '"verdict": "win"' in claude.requests[2]["messages"][0]["content"]
+    assert p.usage["calls"] == 3 and p.usage["usd"] == pytest.approx(3 * (1000 * 4 + 100 * 20) / 1e6)
+
+
+def test_search_with_llm_proposer_records_llm_cost(fake_vllm):
+    claude = FakeClaude([{"action": "change", "key": "vllm_args.max_num_seqs", "value_index": 2, "hypothesis": "h"},
+                         {"action": "stop", "key": "", "value_index": 0, "hypothesis": ""}])
+    spec = cfg.load_search(FIXTURES / "searches" / "seqs.yaml").model_copy(update={"proposer": "llm"})
+    proposer = srch.LlmProposer(spec.space, spec.llm_model, claude)
+    store = analysis.LocalStore(fake_vllm.s3 / "bucket")
+    s = srch.Searcher(spec, EXPERIMENT, store, lambda job: worker.run({**job, "bucket": "bucket"}), "s3", proposer)
+    summary = s.run()
+    assert summary["incumbent"] == {"vllm_args.max_num_seqs": 128}
+    assert summary["llm"]["calls"] == 2
+    manifest = json.loads((fake_vllm.s3 / f"bucket/runs/{s.ledger[0]['cand_run_id']}/manifest.json").read_text())
+    assert manifest["hypothesis"] == "h"

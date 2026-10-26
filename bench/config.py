@@ -188,7 +188,8 @@ class Search(_Strict):
     name: str
     experiment: str
     space: dict[str, list[Any]]
-    proposer: Literal["random", "tpe"] = "random"
+    proposer: Literal["random", "tpe", "llm"] = "random"
+    llm_model: str = "claude-opus-5-5"  # for proposer: llm
     budget_gpu_hours: float
     max_candidates: int = 20
     seed: int = 0

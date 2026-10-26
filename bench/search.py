@@ -47,7 +47,7 @@ class RandomProposer:
                 return Proposal(point)
         return None
 
-    def observe(self, proposal: Proposal, score: float | None) -> None:
+    def observe(self, proposal: Proposal, score: float | None, verdict: str) -> None:
         pass
 
 
@@ -71,7 +71,7 @@ class TpeProposer:
             self._tell(trial, seen[point_key(point)])
         return None
 
-    def observe(self, proposal: Proposal, score: float | None) -> None:
+    def observe(self, proposal: Proposal, score: float | None, verdict: str) -> None:
         self._tell(proposal.meta["trial"], score)
 
     def _tell(self, trial: Any, score: float | None) -> None:
@@ -81,7 +81,112 @@ class TpeProposer:
             self.study.tell(trial, score)
 
 
-PROPOSERS: dict[str, Callable[[dict[str, list[Any]], int], Any]] = {"random": RandomProposer, "tpe": TpeProposer}
+LESSONS = Path(__file__).resolve().parent.parent / ".agents" / "skills" / "serving-tuning-lessons" / "SKILL.md"
+USD_PER_MTOK = {"claude-opus-5-5": (4.0, 20.0), "claude-sonnet-5-5": (2.0, 10.0), "claude-fable-5-1": (10.0, 50.0)}
+
+SYSTEM = """You tune the serving config of a vLLM deployment. Each turn you propose one change to the incumbent \
+config: one key of the search space set to one of its allowed values. A harness then runs the incumbent and your \
+candidate on the same GPU host, in alternating rounds, and compares throughput, latency SLOs, and eval scores. \
+A candidate that wins becomes the new incumbent. You cannot change the workloads, the evaluator, or the baseline; \
+you only choose the next change.
+
+Prefer changes with a clear mechanism, and state it in the hypothesis in one sentence. Do not repeat a point that \
+was already tried. Choose action "stop" when no remaining change is likely to help.
+
+Lessons from earlier work:
+
+{lessons}"""
+
+SCHEMA = {
+    "type": "object",
+    "properties": {
+        "action": {"type": "string", "enum": ["change", "stop"]},
+        "key": {"type": "string"},
+        "value_index": {"type": "integer"},
+        "hypothesis": {"type": "string"},
+    },
+    "required": ["action", "key", "value_index", "hypothesis"],
+    "additionalProperties": False,
+}
+
+
+class LlmProposer:
+    """Claude proposes one change to the incumbent at a time, as structured JSON.
+
+    It sees the search space, the incumbent, the lessons skill, and a terse history: each point with its verdict and
+    score, but no rejection reasons, so it gets no detail to game. An invalid choice gets a one-line note and a retry.
+    """
+
+    def __init__(self, space: dict[str, list[Any]], model: str, client: Any = None, lessons: Path = LESSONS):
+        if client is None:
+            import anthropic
+
+            client = anthropic.Anthropic()
+        self.space = space
+        self.model = model
+        self.client = client
+        self.system = SYSTEM.format(lessons=lessons.read_text() if lessons.exists() else "(none)")
+        self.history: list[dict[str, Any]] = []
+        self.usage = {"calls": 0, "input_tokens": 0, "output_tokens": 0, "usd": 0.0}
+
+    def _prompt(self, incumbent: Point, notes: list[str]) -> str:
+        space = "\n".join(f"- {k}: " + ", ".join(f"[{i}] {json.dumps(v)}" for i, v in enumerate(vals))
+                          for k, vals in self.space.items())
+        history = "\n".join(json.dumps(h) for h in self.history) or "(none yet)"
+        lines = [f"Search space (key: [index] value):\n{space}",
+                 f"Incumbent (keys not listed keep the experiment's value): {json.dumps(incumbent)}",
+                 f"Tried so far (point, verdict, score relative to the experiment):\n{history}"]
+        if notes:
+            lines.append("Your last choice was invalid: " + " ".join(notes))
+        return "\n\n".join(lines)
+
+    def _ask(self, incumbent: Point, notes: list[str]) -> dict[str, Any] | None:
+        response = self.client.beta.messages.create(
+            model=self.model,
+            max_tokens=16000,
+            betas=["server-side-fallback-2026-07-01"],
+            fallbacks="default",
+            cache_control={"type": "ephemeral"},
+            output_config={"effort": "high", "format": {"type": "json_schema", "schema": SCHEMA}},
+            system=self.system,
+            messages=[{"role": "user", "content": self._prompt(incumbent, notes)}],
+        )
+        price_in, price_out = USD_PER_MTOK.get(self.model, (0.0, 0.0))
+        self.usage["calls"] += 1
+        self.usage["input_tokens"] += response.usage.input_tokens
+        self.usage["output_tokens"] += response.usage.output_tokens
+        self.usage["usd"] += (response.usage.input_tokens * price_in + response.usage.output_tokens * price_out) / 1e6
+        if response.stop_reason == "refusal":
+            return None
+        text = next((b.text for b in response.content if b.type == "text"), None)
+        return json.loads(text) if text else None
+
+    def propose(self, incumbent: Point, seen: dict[str, Any]) -> Proposal | None:
+        notes: list[str] = []
+        for _ in range(3):
+            choice = self._ask(incumbent, notes)
+            if choice is None or choice["action"] == "stop":
+                return None
+            key, i = choice["key"], choice["value_index"]
+            if key not in self.space:
+                notes = [f"{key!r} is not a key of the search space."]
+            elif not 0 <= i < len(self.space[key]):
+                notes = [f"{key} has no value index {i}."]
+            elif point_key({**incumbent, key: self.space[key][i]}) in seen:
+                notes = [f"{key}={json.dumps(self.space[key][i])} was already tried from this incumbent."]
+            else:
+                return Proposal({**incumbent, key: self.space[key][i]}, choice["hypothesis"])
+        return None
+
+    def observe(self, proposal: Proposal, score: float | None, verdict: str) -> None:
+        self.history.append({"point": proposal.point, "verdict": verdict,
+                             "score": round(score, 4) if score is not None else None})
+
+
+def make_proposer(search: cfg.Search) -> Any:
+    if search.proposer == "llm":
+        return LlmProposer(search.space, search.llm_model)
+    return {"random": RandomProposer, "tpe": TpeProposer}[search.proposer](search.space, search.seed)
 
 
 def relative_score(base: analysis.Run, cand: analysis.Run, objective: cfg.Objective) -> float | None:
@@ -95,13 +200,13 @@ def relative_score(base: analysis.Run, cand: analysis.Run, objective: cfg.Object
 
 class Searcher:
     def __init__(self, search: cfg.Search, experiment_path: Path, store: analysis.Store,
-                 launch: Callable[[dict[str, Any]], int], search_id: str | None = None):
+                 launch: Callable[[dict[str, Any]], int], search_id: str | None = None, proposer: Any = None):
         self.search = search
         self.experiment_path = experiment_path
         self.store = store
         self.launch = launch
         self.search_id = search_id or f"{datetime.now(timezone.utc):%Y%m%d-%H%M%S}-{search.name}"
-        self.proposer = PROPOSERS[search.proposer](search.space, search.seed)
+        self.proposer = proposer or make_proposer(search)
         self.ledger: list[dict[str, Any]] = []
         self.incumbent: Point = {}
         self.incumbent_score = 1.0  # goodput relative to the experiment with no changes
@@ -164,7 +269,7 @@ class Searcher:
             analysis.record_outcome(self.store, cand, base, result, decided_by=f"bench search {self.search_id}",
                                     search_id=self.search_id, accepted=entry["accepted"])
         seen[point_key(point)] = score
-        self.proposer.observe(proposal, score)
+        self.proposer.observe(proposal, score, result.verdict)
         self.ledger.append(entry)
         self.save()
         return True
@@ -198,6 +303,7 @@ class Searcher:
             "incumbent": self.incumbent, "incumbent_run_id": self.incumbent_run_id,
             "incumbent_score": self.incumbent_score, "gpu_hours": round(self.gpu_hours, 4),
             "candidates": len(self.ledger), "accepted": sum(e["accepted"] for e in self.ledger),
+            "llm": getattr(self.proposer, "usage", None),
         }
         prefix = f"searches/{self.search_id}/"
         self.store.write(prefix + "ledger.json", json.dumps(self.ledger, indent=2, default=str).encode())

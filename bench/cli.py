@@ -181,7 +181,8 @@ def cmd_search(args: argparse.Namespace) -> int:
     spec = cfg.load_search(path)
     experiment = path.resolve().parent.parent / "experiments" / f"{spec.experiment}.yaml"
     if args.dry_run:
-        searcher = srch.Searcher(spec, experiment, analysis.LocalStore(Path(".")), launch=lambda job: 0)
+        proposer = srch.RandomProposer(spec.space, spec.seed) if spec.proposer == "llm" else None
+        searcher = srch.Searcher(spec, experiment, analysis.LocalStore(Path(".")), lambda job: 0, proposer=proposer)
         proposal = searcher.proposer.propose({}, {})
         pair = searcher.make_pair({}, proposal.point if proposal else {}, None)
         print(json.dumps({"search": spec.model_dump(), "first_pair": {**pair, "runs": [plan(j) for j in pair["runs"]]}},
