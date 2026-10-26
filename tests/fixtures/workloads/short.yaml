@@ -1,0 +1,4 @@
+input_len: 128
+output_len: 32
+num_prompts: 50
+concurrency: [1, 8]
