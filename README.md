@@ -123,6 +123,8 @@ space:                             # --set keys and their allowed values
 proposer: random                   # random or tpe
 budget_gpu_hours: 8
 max_candidates: 20
+holdout_workloads: [random-4k-in-512-out]   # optional
+confirm: true                      # re-run a win with unseen prompts (default)
 ```
 
 ```
@@ -130,7 +132,7 @@ bench search configs/searches/<name>.yaml --dry-run
 bench search configs/searches/<name>.yaml
 ```
 
-- The incumbent starts as the experiment with no changes. Each candidate is a point in `space`. It runs `--paired` against the incumbent on one host, and `bench compare` decides. A `win` becomes the new incumbent. Any other verdict leaves the incumbent as it is.
+- The incumbent starts as the experiment with no changes. Each candidate is a point in `space`. It runs `--paired` against the incumbent on one host, and `bench compare` decides. A `win` is then re-run with unseen prompts (`workload.seed` set to `holdout_seed`) and on each holdout workload. It becomes the new incumbent only if each of those pairs ends in `win` or `tie`, so a change that only fits the tuning workload is not kept. Any other verdict leaves the incumbent as it is.
 - The search stops after `max_candidates` candidates, when the GPU-hours of its runs reach `budget_gpu_hours`, or when the proposer has no new points.
 - `random` samples points it has not tried. `tpe` uses Optuna's TPE sampler. Its score for a candidate is the candidate's goodput (best feasible level) relative to the experiment, through the chain of accepted incumbents. A failed or infeasible candidate is a failed trial.
 - Each candidate's runs have the tags `search` and the search name, its `search_id`, and an `outcome.json`. The search writes `s3://$BENCH_S3_BUCKET/searches/<search_id>/ledger.json` (one entry per candidate) and `summary.json` (the incumbent and the GPU-hours) after each candidate.

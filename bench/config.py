@@ -182,6 +182,7 @@ class Search(_Strict):
 
     `space` maps a `--set` key to its allowed values, for example `vllm_args.max_num_seqs: [64, 128, 256]` or
     `experiment.model: [qwen3.8-27b-fp8, ...]`. The incumbent starts as the experiment with no changes.
+    A win is accepted only if its confirmation and holdout pairs end in `win` or `tie`.
     """
 
     name: str
@@ -192,6 +193,9 @@ class Search(_Strict):
     max_candidates: int = 20
     seed: int = 0
     tags: list[str] = []
+    holdout_workloads: list[str] = []  # a win must also not lose on each of these
+    confirm: bool = True  # also re-run a win on the tuning workload with unseen prompts
+    holdout_seed: int = 1_000_000  # the workload seed for confirmation and holdout runs
 
 
 def load_search(path: Path) -> Search:

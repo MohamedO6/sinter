@@ -57,3 +57,31 @@ def test_dry_run_prints_first_pair(capsys):
     out = json.loads(capsys.readouterr().out)
     base, cand = out["first_pair"]["runs"]
     assert "--max-num-seqs" not in base["serve_cmd"] and "--max-num-seqs" in cand["serve_cmd"]
+
+
+def test_win_must_hold_on_holdouts(fake_vllm, tmp_path):
+    import shutil
+
+    root = tmp_path / "configs"
+    for kind in ("models", "hardware", "workloads", "experiments"):
+        shutil.copytree(FIXTURES / kind, root / kind)
+    (root / "workloads" / "long.yaml").write_text("input_len: 4096\noutput_len: 64\nnum_prompts: 8\nconcurrency: [2]\n")
+    spec = cfg.load_search(FIXTURES / "searches" / "seqs.yaml").model_copy(
+        update={"max_candidates": 1, "holdout_workloads": ["long"]})
+    store = analysis.LocalStore(fake_vllm.s3 / "bucket")
+    s = srch.Searcher(spec, root / "experiments" / "tiny.yaml", store,
+                      lambda job: worker.run({**job, "bucket": "bucket"}), "s2")
+    s.run()
+    (entry,) = s.ledger
+    assert entry["verdict"] == "win" and entry["accepted"]
+    assert [h["workload"] for h in entry["holdouts"]] == ["confirm", "long"]
+    long_run = json.loads((fake_vllm.s3 / f"bucket/runs/{entry['holdouts'][1]['cand_run_id']}/manifest.json").read_text())
+    assert long_run["config"]["workload"]["name"] == "long"
+    assert long_run["config"]["workload"]["seed"] == 1_000_000
+
+
+def test_holdout_loss_rejects_the_win(fake_vllm, monkeypatch):
+    s = searcher(fake_vllm, max_candidates=1)
+    monkeypatch.setattr(s, "check_holdouts", lambda point, hypothesis: [{"workload": "confirm", "verdict": "loss"}])
+    s.run()
+    assert s.ledger[0]["verdict"] == "win" and not s.ledger[0]["accepted"] and s.incumbent == {}

@@ -155,7 +155,9 @@ class Searcher:
             score = self.incumbent_score * ratio if ratio is not None else None
             entry["score"] = score
         if result.verdict == "win":
-            entry["accepted"] = True
+            entry["holdouts"] = self.check_holdouts(point, proposal.hypothesis)
+            entry["accepted"] = all(h["verdict"] in ("win", "tie") for h in entry["holdouts"])
+        if entry["accepted"]:
             self.incumbent, self.incumbent_run_id = point, cand.run_id
             self.incumbent_score = score if score is not None else self.incumbent_score
         if base and cand:
@@ -166,6 +168,22 @@ class Searcher:
         self.ledger.append(entry)
         self.save()
         return True
+
+    def check_holdouts(self, point: Point, hypothesis: str | None) -> list[dict[str, Any]]:
+        """Pair the winner against the incumbent on unseen prompts and on each holdout workload."""
+        workloads = [*([None] if self.search.confirm else []), *self.search.holdout_workloads]
+        out = []
+        for workload in workloads:
+            extra = [f"workload.seed={self.search.holdout_seed}"]
+            if workload:
+                extra.append(f"experiment.workload={workload}")
+            result, base, cand = self.evaluate(self.incumbent, point, hypothesis, extra)
+            if base and cand:
+                analysis.record_outcome(self.store, cand, base, result, decided_by=f"bench search {self.search_id}",
+                                        search_id=self.search_id, holdout=workload or "confirm")
+            out.append({"workload": workload or "confirm", "verdict": result.verdict, "reasons": result.reasons,
+                        "base_run_id": base.run_id if base else None, "cand_run_id": cand.run_id if cand else None})
+        return out
 
     def run(self) -> dict[str, Any]:
         seen: dict[str, Any] = {point_key({}): 1.0}
