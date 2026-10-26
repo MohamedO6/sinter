@@ -1,0 +1,89 @@
+"""A stand-in for the `vllm` CLI, so tests can run the worker without a GPU.
+
+`vllm serve` serves /health and /metrics. `vllm bench serve` writes a result JSON like the real one.
+Each call appends its argv to $FAKE_VLLM_CALLS. $FAKE_VLLM_MODE changes the behavior:
+`oom` makes `vllm serve` fail like a CUDA OOM.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import sys
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+
+def arg(argv: list[str], name: str, default: str | None = None) -> str | None:
+    return argv[argv.index(name) + 1] if name in argv else default
+
+
+def serve(argv: list[str]) -> int:
+    print("INFO Using FLASH_ATTN backend.", flush=True)
+    if os.environ.get("FAKE_VLLM_MODE") == "oom":
+        print("torch.OutOfMemoryError: CUDA out of memory. Tried to allocate 2.00 GiB", flush=True)
+        return 1
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            if self.path == "/health":
+                self._send(200, "text/plain", "")
+            elif self.path == "/metrics":
+                self._send(200, "text/plain", "vllm:num_preemptions_total 0.0\n")
+            else:
+                self._send(404, "text/plain", "")
+
+        def _send(self, code: int, kind: str, body: str) -> None:
+            data = body.encode()
+            self.send_response(code)
+            self.send_header("Content-Type", kind)
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def log_message(self, *args: object) -> None:
+            pass
+
+    server = ThreadingHTTPServer(("localhost", int(arg(argv, "--port", "8000"))), Handler)
+    server.serve_forever()
+    return 0
+
+
+def bench_serve(argv: list[str]) -> int:
+    concurrency = int(arg(argv, "--max-concurrency", "1"))
+    seed = int(arg(argv, "--seed", "0"))
+    result = {
+        "max_concurrency": concurrency,
+        "num_prompts": int(arg(argv, "--num-prompts", "1")),
+        "output_throughput": 100.0 * concurrency * (1 + (seed % 7) / 1000),
+        "median_ttft_ms": 50.0 + concurrency,
+        "p99_ttft_ms": 80.0 + concurrency,
+        "median_tpot_ms": 10.0 + concurrency / 10,
+        "p99_tpot_ms": 15.0 + concurrency / 10,
+    }
+    meta = argv[argv.index("--metadata") + 1:] if "--metadata" in argv else []
+    result.update(kv.split("=", 1) for kv in meta)
+    if "--save-result" in argv:
+        out = Path(arg(argv, "--result-dir", "."))
+        out.mkdir(parents=True, exist_ok=True)
+        (out / arg(argv, "--result-filename", "result.json")).write_text(json.dumps(result))
+    print(f"Output token throughput (tok/s): {result['output_throughput']}")
+    return 0
+
+
+def main() -> int:
+    argv = sys.argv[1:]
+    calls = os.environ.get("FAKE_VLLM_CALLS")
+    if calls:
+        with open(calls, "a") as f:
+            f.write(json.dumps(argv) + "\n")
+    if argv[:1] == ["serve"]:
+        return serve(argv)
+    if argv[:2] == ["bench", "serve"]:
+        return bench_serve(argv)
+    print(f"fake vllm: unsupported command {argv}", file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

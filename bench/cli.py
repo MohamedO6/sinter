@@ -52,12 +52,12 @@ def _write_failed_manifest(job: dict[str, Any], error: str) -> None:
 def cmd_run(args: argparse.Namespace) -> int:
     job = build_job(args)
     if args.dry_run:
-        meta = worker.metadata(job)
+        base = worker.bench_cmd(job["config"], worker.metadata(job))
         print(json.dumps({
             **job,
             "serve_cmd": worker.serve_cmd(job["config"]),
-            "bench_cmd": worker.bench_cmd(job["config"], meta),
-            "bench_params": worker.bench_params(job["config"]),
+            "bench_cmds": [worker.level_cmd(base, c, Path("results") / f"c{c}", "run=<trial>.json")
+                           for c in job["config"]["workload"]["concurrency"]],
         }, indent=2))
         return 0
 

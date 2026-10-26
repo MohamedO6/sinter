@@ -1,23 +1,24 @@
 """Run one benchmark on a GPU host and upload the outputs to S3.
 
 Runs inside the vLLM image as `python3 -m bench.worker '<job json>'`. It uses no Modal code.
-`vllm bench sweep serve` starts the server, waits for it, and runs each trial at each concurrency level.
+The worker starts `vllm serve`, waits for it, and runs `vllm bench serve` for each trial at each concurrency level.
 """
 
 from __future__ import annotations
 
 import json
-import shlex
 import subprocess
 import sys
 import time
 import traceback
+import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import IO, Any
 
 PORT = 8000
 SERVER_READY_TIMEOUT_S = 3600
+POLL_INTERVAL_S = 2.0
 OUT_ROOT = Path("/tmp/bench")
 
 
@@ -72,22 +73,13 @@ def bench_cmd(config: dict[str, Any], metadata: dict[str, str]) -> list[str]:
     return [*cmd, "--metadata", *(f"{k}={v}" for k, v in metadata.items())]
 
 
-def bench_params(config: dict[str, Any]) -> list[dict[str, Any]]:
-    return [{"_benchmark_name": f"c{c}", "max_concurrency": c} for c in config["workload"]["concurrency"]]
-
-
-def sweep_cmd(config: dict[str, Any], metadata: dict[str, str], params_path: Path, out_dir: Path) -> list[str]:
+def level_cmd(base: list[str], concurrency: int, result_dir: Path, result_file: str) -> list[str]:
+    """One `vllm bench serve` call at one concurrency level that saves its result JSON."""
     return [
-        "vllm", "bench", "sweep", "serve",
-        "--serve-cmd", shlex.join(serve_cmd(config)),
-        "--bench-cmd", shlex.join(bench_cmd(config, metadata)),
-        "--bench-params", str(params_path),
-        "--num-runs", str(config["trials"]),
-        "--warmup-num-prompts", str(config["workload"]["warmup_prompts"]),
-        "--server-ready-timeout", str(SERVER_READY_TIMEOUT_S),
-        "--show-stdout",
-        "-o", str(out_dir),
-        "-e", "results",
+        *base[:base.index("--metadata")],
+        "--max-concurrency", str(concurrency),
+        "--save-result", "--result-dir", str(result_dir), "--result-filename", result_file,
+        *base[base.index("--metadata"):],
     ]
 
 
@@ -133,6 +125,64 @@ def upload_dir(local: Path, bucket: str, prefix: str) -> None:
             s3.upload_file(str(path), bucket, prefix + path.relative_to(local).as_posix())
 
 
+class Server:
+    """`vllm serve` in a child process, with its output in `log`."""
+
+    def __init__(self, cmd: list[str], log: IO[str]):
+        self.cmd = cmd
+        self.log = log
+        self.proc: subprocess.Popen[str] | None = None
+
+    def __enter__(self) -> Server:
+        self.proc = subprocess.Popen(self.cmd, stdout=self.log, stderr=subprocess.STDOUT, text=True)
+        deadline = time.monotonic() + SERVER_READY_TIMEOUT_S
+        while time.monotonic() < deadline:
+            if self.proc.poll() is not None:
+                raise RuntimeError(f"vllm serve exited with {self.proc.returncode} before it was ready")
+            try:
+                with urllib.request.urlopen(f"http://localhost:{PORT}/health", timeout=5) as resp:
+                    if resp.status == 200:
+                        return self
+            except OSError:
+                pass
+            time.sleep(POLL_INTERVAL_S)
+        raise TimeoutError(f"vllm serve was not ready after {SERVER_READY_TIMEOUT_S} s")
+
+    def __exit__(self, *exc: object) -> None:
+        if self.proc and self.proc.poll() is None:
+            self.proc.terminate()
+            try:
+                self.proc.wait(timeout=60)
+            except subprocess.TimeoutExpired:
+                self.proc.kill()
+                self.proc.wait()
+
+
+def run_bench(cmd: list[str], log: IO[str]) -> None:
+    """Run one `vllm bench serve` call. Stream its output to stdout and the log."""
+    log.write(f"$ {' '.join(cmd)}\n")
+    log.flush()
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    assert proc.stdout
+    for line in proc.stdout:
+        sys.stdout.write(line)
+        log.write(line)
+    if proc.wait() != 0:
+        raise RuntimeError(f"vllm bench serve exited with {proc.returncode}")
+
+
+def benchmark(job: dict[str, Any], out: Path) -> None:
+    """Start the server and run each trial at each concurrency level."""
+    config = job["config"]
+    base = bench_cmd(config, metadata(job))
+    with open(out / "server.log", "w") as server_log, open(out / "bench.log", "w") as bench_log:
+        with Server(serve_cmd(config), server_log):
+            for concurrency in config["workload"]["concurrency"]:
+                result_dir = out / "results" / f"c{concurrency}"
+                for trial in range(config["trials"]):
+                    run_bench(level_cmd(base, concurrency, result_dir, f"run={trial}.json"), bench_log)
+
+
 def run(job: dict[str, Any]) -> int:
     out = OUT_ROOT / job["run_id"]
     out.mkdir(parents=True, exist_ok=True)
@@ -141,20 +191,8 @@ def run(job: dict[str, Any]) -> int:
     manifest.update(status="failed", error=None, started_at=datetime.now(timezone.utc).isoformat())
     try:
         manifest["env"] = fingerprint()
-        params_path = out / "bench_params.json"
-        params_path.write_text(json.dumps(bench_params(job["config"]), indent=2))
-        cmd = sweep_cmd(job["config"], metadata(job), params_path, out)
-        with open(out / "sweep.log", "w") as log:
-            proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-            for line in proc.stdout:
-                sys.stdout.write(line)
-                log.write(line)
-            code = proc.wait()
-        failures = sorted(p.relative_to(out).as_posix() for p in out.rglob("*failure.json"))
-        if code != 0 or failures:
-            manifest["error"] = f"vllm bench sweep serve exited with {code}; failure files: {failures}"
-        else:
-            manifest["status"] = "succeeded"
+        benchmark(job, out)
+        manifest["status"] = "succeeded"
     except Exception:
         manifest["error"] = traceback.format_exc()
     finally:

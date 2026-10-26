@@ -80,7 +80,8 @@ def test_commands():
     bench = worker.bench_cmd(data, {"run_id": "r1", "tags": "a,b"})
     assert bench[-3:] == ["--metadata", "run_id=r1", "tags=a,b"]
     assert "--ignore-eos" in bench
-    assert worker.bench_params(data) == [
-        {"_benchmark_name": "c1", "max_concurrency": 1},
-        {"_benchmark_name": "c8", "max_concurrency": 8},
+    level = worker.level_cmd(bench, 8, Path("out"), "run=0.json")
+    assert level[len(bench) - 3:] == [
+        "--max-concurrency", "8", "--save-result", "--result-dir", "out", "--result-filename", "run=0.json",
+        "--metadata", "run_id=r1", "tags=a,b",
     ]

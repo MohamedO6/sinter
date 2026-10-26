@@ -27,7 +27,7 @@ Git keeps the run setups. S3 keeps the run outputs. DuckDB queries the results.
 bench/
   cli.py          # bench run
   config.py       # load, merge, and hash the configs
-  worker.py       # on the GPU host: vllm bench sweep serve, then upload to S3
+  worker.py       # on the GPU host: vllm serve, vllm bench serve per level, then upload to S3
   modal_app.py    # starts the worker in a Modal Sandbox
 configs/
   models/         # hf_repo, revision, vllm_args
@@ -81,7 +81,7 @@ bench run configs/experiments/<name>.yaml --set vllm_args.max_num_seqs=256 --tag
 ```
 
 - The merge order is: model `vllm_args`, then experiment `overrides`, then `--set`. `--set` can change any resolved value, for example `workload.concurrency=[1,64]`.
-- `--dry-run` prints the resolved config and the vLLM commands. It runs nothing.
+- `--dry-run` prints the resolved config, the `vllm serve` command, and one `vllm bench serve` command per concurrency level. It runs nothing.
 - One run starts one vLLM server. `vllm bench serve` runs each concurrency level `trials` times on that server.
 - To compare values of a vLLM arg, run `bench run --set` one time for each value. Do not add an experiment file for each value.
 
@@ -93,9 +93,9 @@ The run ID is `<UTC time>-<model>-<hardware>-<spec_hash[:6]>`. `spec_hash` is a 
 s3://$BENCH_S3_BUCKET/runs/<run_id>/
   manifest.json                    # config, overrides, tags, spec_hash, git commit, status, error,
                                    # vLLM/torch/CUDA versions, GPUs, duration
-  bench_params.json
-  sweep.log                        # vLLM server and benchmark output
-  results/<concurrency>/run=<n>.json   # vllm bench serve result, with the run labels
+  server.log                       # vllm serve output
+  bench.log                        # vllm bench serve commands and output
+  results/c<concurrency>/run=<n>.json   # vllm bench serve result, with the run labels
 ```
 
 The worker records failed runs too, with `status: failed` and the error.
