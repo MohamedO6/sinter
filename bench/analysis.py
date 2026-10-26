@@ -126,7 +126,8 @@ def level_stats(results: list[dict[str, Any]], concurrency: int, objective: Obje
         name for name, limit in objective.slo.items()
         if statistics.fmean(float(r[name]) for r in results) > limit
     ]
-    return LevelStats(concurrency, len(values), mean, std, cv, misses, cv > objective.max_cv)
+    # With one trial the noise is unknown, so the level counts as noisy.
+    return LevelStats(concurrency, len(values), mean, std, cv, misses, len(values) < 2 or cv > objective.max_cv)
 
 
 def run_stats(run: Run, objective: Objective) -> dict[int, LevelStats]:
@@ -140,3 +141,98 @@ def best_feasible(stats: dict[int, LevelStats], objective: Objective) -> LevelSt
         return None
     pick = max if objective.direction == "maximize" else min
     return pick(feasible, key=lambda s: s.mean)
+
+
+@dataclass
+class LevelVerdict:
+    """`delta` and its 95% interval are relative to the baseline mean, signed so that positive is better."""
+
+    concurrency: int
+    base: LevelStats
+    cand: LevelStats
+    delta: float
+    ci: tuple[float, float]
+    verdict: str  # win, loss, tie, noisy, slo_miss, slo_met, infeasible
+
+
+@dataclass
+class Comparison:
+    levels: list[LevelVerdict]
+    verdict: str  # win, loss, tie, noisy, incomparable
+    reasons: list[str] = field(default_factory=list)
+
+    def summary(self) -> dict[str, Any]:
+        return {
+            "verdict": self.verdict,
+            "reasons": self.reasons,
+            "levels": {
+                str(v.concurrency): {"verdict": v.verdict, "delta": round(v.delta, 4),
+                                     "ci": [round(v.ci[0], 4), round(v.ci[1], 4)],
+                                     "base_mean": v.base.mean, "cand_mean": v.cand.mean}
+                for v in self.levels
+            },
+        }
+
+
+def _level_verdict(base: LevelStats, cand: LevelStats, objective: Objective) -> LevelVerdict:
+    sign = 1.0 if objective.direction == "maximize" else -1.0
+    scale = abs(base.mean) or 1.0
+    diff = sign * (cand.mean - base.mean) / scale
+    var_b = (base.std / scale) ** 2 / base.n
+    var_c = (cand.std / scale) ** 2 / cand.n
+    se = math.sqrt(var_b + var_c)
+    if se == 0:
+        ci = (diff, diff)
+    else:
+        # Welch-Satterthwaite degrees of freedom.
+        terms = sum(v**2 / (n - 1) for v, n in ((var_b, base.n), (var_c, cand.n)) if n > 1)
+        df = se**4 / terms if terms else math.inf
+        half = t95(df) * se
+        ci = (diff - half, diff + half)
+    if not base.feasible and not cand.feasible:
+        verdict = "infeasible"
+    elif base.feasible and not cand.feasible:
+        verdict = "slo_miss"
+    elif cand.feasible and not base.feasible:
+        verdict = "slo_met"
+    elif base.noisy or cand.noisy:
+        verdict = "noisy"
+    elif diff >= objective.min_effect and ci[0] > 0:
+        verdict = "win"
+    elif diff <= -objective.min_effect and ci[1] < 0:
+        verdict = "loss"
+    else:
+        verdict = "tie"
+    return LevelVerdict(base.concurrency, base, cand, diff, ci, verdict)
+
+
+def _setup(run: Run) -> tuple[Any, Any]:
+    config = run.manifest.get("config", {})
+    return config.get("workload"), (config.get("hardware") or {}).get("name")
+
+
+def compare(base: Run, cand: Run, objective: Objective) -> Comparison:
+    """Compare the candidate with the baseline at each concurrency level that both ran.
+
+    The overall verdict is `loss` if any level loses or misses an SLO that the baseline met, else `noisy` if any level
+    is noisy, else `win` if any level wins or newly meets the SLOs, else `tie`.
+    """
+    if _setup(base) != _setup(cand):
+        return Comparison([], "incomparable", ["the runs used different workloads or hardware"])
+    for run in (base, cand):
+        if run.manifest.get("status") != "succeeded":
+            return Comparison([], "incomparable", [f"{run.run_id} did not succeed"])
+    sb, sc = run_stats(base, objective), run_stats(cand, objective)
+    levels = [_level_verdict(sb[c], sc[c], objective) for c in sorted(set(sb) & set(sc))]
+    if not levels:
+        return Comparison([], "incomparable", ["no common concurrency levels"])
+    verdicts = {v.verdict for v in levels}
+    if verdicts & {"loss", "slo_miss"}:
+        overall = "loss"
+    elif "noisy" in verdicts:
+        overall = "noisy"
+    elif verdicts & {"win", "slo_met"}:
+        overall = "win"
+    else:
+        overall = "tie"
+    return Comparison(levels, overall)

@@ -112,6 +112,21 @@ def cmd_report(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_compare(args: argparse.Namespace) -> int:
+    store = _store(args)
+    base, cand = analysis.load_run(store, args.baseline), analysis.load_run(store, args.candidate)
+    result = analysis.compare(base, cand, _objective(cand))
+    if args.json:
+        print(json.dumps(result.summary(), indent=2))
+        return 0
+    print(f"{'conc':>6} {'baseline':>12} {'candidate':>12} {'delta':>8} {'95% CI':>18}  verdict")
+    for v in result.levels:
+        ci = f"[{v.ci[0]:+.1%}, {v.ci[1]:+.1%}]"
+        print(f"{v.concurrency:>6} {v.base.mean:>12.2f} {v.cand.mean:>12.2f} {v.delta:>+8.1%} {ci:>18}  {v.verdict}")
+    print(" ".join([f"verdict: {result.verdict}", *result.reasons]))
+    return 0
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(prog="bench")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -124,8 +139,13 @@ def main() -> None:
     report = sub.add_parser("report", help="Print the statistics of one run per concurrency level.")
     report.add_argument("run_id")
     report.add_argument("--local", metavar="DIR", help="Read runs from DIR/runs/ instead of S3.")
+    compare = sub.add_parser("compare", help="Compare a candidate run with a baseline run.")
+    compare.add_argument("baseline")
+    compare.add_argument("candidate")
+    compare.add_argument("--local", metavar="DIR", help="Read runs from DIR/runs/ instead of S3.")
+    compare.add_argument("--json", action="store_true", help="Print the comparison as JSON.")
     args = parser.parse_args()
-    sys.exit({"run": cmd_run, "report": cmd_report}[args.command](args))
+    sys.exit({"run": cmd_run, "report": cmd_report, "compare": cmd_compare}[args.command](args))
 
 
 if __name__ == "__main__":

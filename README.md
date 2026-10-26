@@ -156,6 +156,15 @@ JOIN read_json_auto('s3://<bucket>/runs/*/results/*/metrics.json', filename = tr
 
 `bench report <run_id>` prints the mean and the CV of the objective metric at each level, flags noisy levels and SLO misses, and gives the best feasible level: the run's goodput score. Add `--local DIR` to read a local copy of the bucket.
 
+`bench compare <baseline> <candidate>` compares two runs of the same workload and hardware at each concurrency level. It prints the means, the relative delta, its 95% confidence interval (Welch), and a verdict per level:
+
+- `win` or `loss`: the delta is at least `min_effect`, and its interval excludes zero.
+- `tie`: anything smaller.
+- `noisy`: either run has a CV above `max_cv` at that level, or fewer than 2 trials. A noisy level gets no win or loss.
+- `slo_miss`, `slo_met`, `infeasible`: the candidate misses an SLO that the baseline met, meets SLOs that the baseline missed, or both miss.
+
+The overall verdict is `loss` if any level loses or misses an SLO, else `noisy` if any level is noisy, else `win` if any level wins, else `tie`. The comparison uses the candidate's objective. Add `--json` for machine-readable output.
+
 The throughput-latency trade-off across concurrency levels, with each level's SLO check:
 
 ```sql

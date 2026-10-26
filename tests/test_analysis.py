@@ -45,3 +45,56 @@ def test_report_prints_levels(tmp_path, capsys):
     out = capsys.readouterr().out
     assert "noisy slo:p99_ttft_ms" in out
     assert "best feasible: c1 100.00" in out
+
+
+SETUP = {"config": {"workload": {"name": "w"}, "hardware": {"name": "h"}}}
+
+
+def compare(tmp_path, base, cand, objective=None, cand_ttft=100.0):
+    write_run(tmp_path, "a", base, extra=SETUP)
+    write_run(tmp_path, "b", cand, extra=SETUP, ttft=cand_ttft)
+    store = analysis.LocalStore(tmp_path)
+    return analysis.compare(analysis.load_run(store, "a"), analysis.load_run(store, "b"), objective or Objective())
+
+
+def test_compare_win_tie_loss(tmp_path):
+    result = compare(tmp_path, {1: [100, 101, 99], 8: [800, 801, 799], 32: [1000, 1001, 999]},
+                     {1: [110, 111, 109], 8: [801, 802, 800], 32: [900, 901, 899]})
+    assert [v.verdict for v in result.levels] == ["win", "tie", "loss"]
+    assert result.verdict == "loss"
+    assert result.levels[0].delta == pytest.approx(0.10)
+    assert result.levels[0].ci[0] > 0
+
+
+def test_compare_overall_win(tmp_path):
+    assert compare(tmp_path, {1: [100, 101, 99]}, {1: [110, 111, 109]}).verdict == "win"
+
+
+def test_noisy_level_gets_no_win(tmp_path):
+    result = compare(tmp_path, {1: [100, 101, 99]}, {1: [150, 100, 120]})
+    assert result.levels[0].verdict == "noisy"
+    assert result.verdict == "noisy"
+
+
+def test_one_trial_is_noisy(tmp_path):
+    assert compare(tmp_path, {1: [100]}, {1: [120]}).verdict == "noisy"
+
+
+def test_minimize_direction(tmp_path):
+    objective = Objective(metric="output_throughput", direction="minimize")
+    assert compare(tmp_path, {1: [100, 101, 99]}, {1: [90, 91, 89]}, objective).verdict == "win"
+
+
+def test_slo_miss_is_a_loss(tmp_path):
+    objective = Objective(slo={"p99_ttft_ms": 150})
+    result = compare(tmp_path, {1: [100, 101, 99]}, {1: [200, 201, 199]}, objective, cand_ttft=300.0)
+    assert result.levels[0].verdict == "slo_miss"
+    assert result.verdict == "loss"
+
+
+def test_different_workloads_are_incomparable(tmp_path):
+    write_run(tmp_path, "a", {1: [1, 1]}, extra=SETUP)
+    write_run(tmp_path, "b", {1: [1, 1]}, extra={"config": {"workload": {"name": "x"}, "hardware": {"name": "h"}}})
+    store = analysis.LocalStore(tmp_path)
+    result = analysis.compare(analysis.load_run(store, "a"), analysis.load_run(store, "b"), Objective())
+    assert result.verdict == "incomparable"
