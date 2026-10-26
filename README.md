@@ -33,6 +33,7 @@ bench/
   analysis.py     # load runs from S3, statistics per level, bench compare
   search.py       # bench search: proposers and the search loop
   promote.py      # bench promote: write a search's winner to the configs and open a PR
+  traces.py       # bench traces: request logs to a custom-workload prompt file
   evals.py        # quality checks against the live server
   gsm8k_data.py   # fixed GSM8K subset for evals
 configs/
@@ -96,6 +97,19 @@ evals:                     # optional quality checks after the benchmark; not pa
 - `tools`: 16 tool-calling prompts, scored by function name and arguments. It needs the `enable_auto_tool_choice` and `tool_call_parser` server flags; without them it is skipped.
 
 Each `vllm_args` key is a `vllm serve` flag with underscores. `true` gives `--flag`, `false` gives `--no-flag`, `null` removes the flag, and a mapping becomes JSON.
+
+A workload can replay real traffic instead of random prompts:
+
+```yaml
+# configs/workloads/<name>.yaml
+dataset: custom
+dataset_path: s3://<bucket>/traces/<name>.jsonl   # never overwrite a trace file that runs used
+output_len: -1             # keep each request's output_tokens; a number sets them all
+num_prompts: 500
+concurrency: [8, 32, 64]
+```
+
+`bench traces <request-log.jsonl> <prompts.jsonl>` turns a request log into that file: one OpenAI-style chat or completion request per line, optionally as `{"request": ..., "response": ...}`. The output length comes from `usage.completion_tokens`, `output_tokens`, or `max_tokens`. A multi-turn chat becomes one prompt. Upload the file with `aws s3 cp`. The worker downloads it once per host and records its SHA-256 in the manifest as `dataset_sha256`. Each trial samples the file with its own seed.
 
 ### Run
 

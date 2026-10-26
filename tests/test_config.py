@@ -112,3 +112,17 @@ def test_set_experiment_fields(tmp_path):
     assert config.workload.name == "long" and config.workload.input_len == 4096
     assert experiment.workload == "long"
     assert cli == {"trials": 4}
+
+
+def test_hash_of_existing_configs_does_not_change():
+    """New optional fields must not change the hash of configs that do not set them."""
+    config, _, _ = cfg.resolve(EXPERIMENT)
+    assert config.spec_hash() == "8f75fbf96a2e81c4f14f030ed1bc4befe54f23418b74610fb1c645b40b84a51f"
+
+
+def test_custom_dataset_command():
+    config, _, _ = cfg.resolve(EXPERIMENT, ["workload.dataset=custom", "workload.dataset_path=s3://b/t.jsonl",
+                                            "workload.input_len=null", "workload.output_len=-1"])
+    cmd = worker.bench_cmd(config.model_dump(), {"run_id": "r"}, Path("/tmp/t.jsonl"))
+    assert cmd[cmd.index("--dataset-path") + 1] == "/tmp/t.jsonl"
+    assert "--input-len" not in cmd and cmd[cmd.index("--output-len") + 1] == "-1"

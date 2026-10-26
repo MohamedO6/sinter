@@ -59,14 +59,16 @@ def serve_cmd(config: dict[str, Any]) -> list[str]:
     ]
 
 
-def bench_cmd(config: dict[str, Any], metadata: dict[str, str]) -> list[str]:
+def bench_cmd(config: dict[str, Any], metadata: dict[str, str], dataset_file: Path | None = None) -> list[str]:
+    """`dataset_file` is the local copy of `workload.dataset_path`."""
     workload = config["workload"]
     cmd = [
         "vllm", "bench", "serve",
         "--model", config["model"]["hf_repo"],
         "--port", str(PORT),
         "--dataset-name", workload["dataset"],
-        "--input-len", str(workload["input_len"]),
+        *(["--dataset-path", str(dataset_file or workload["dataset_path"])] if workload.get("dataset_path") else []),
+        *(["--input-len", str(workload["input_len"])] if workload.get("input_len") is not None else []),
         "--output-len", str(workload["output_len"]),
         "--num-prompts", str(workload["num_prompts"]),
         "--seed", str(workload["seed"]),
@@ -247,13 +249,34 @@ def run_bench(cmd: list[str], log: IO[str]) -> None:
         raise BenchFailure(f"vllm bench serve exited with {proc.returncode}")
 
 
+def fetch_dataset(path: str) -> Path:
+    """A local copy of a workload's prompt file. `s3://` files are downloaded once per host."""
+    if not path.startswith("s3://"):
+        return Path(path)
+    import boto3
+
+    bucket, _, key = path[len("s3://"):].partition("/")
+    local = OUT_ROOT / "datasets" / bucket / key
+    if not local.exists():
+        local.parent.mkdir(parents=True, exist_ok=True)
+        boto3.client("s3").download_file(bucket, key, str(local))
+    return local
+
+
+def sha256(path: Path) -> str:
+    import hashlib
+
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
 def benchmark(job: dict[str, Any], out: Path, trials: list[int], run_evals: bool) -> dict[int, dict[str, float]]:
     """Start the server and run the given trials at each concurrency level, then the evals if `run_evals`.
 
     Returns the /metrics counter deltas per level. The logs are appended to, so a paired run keeps one log per arm.
     """
     config = job["config"]
-    base = bench_cmd(config, metadata(job))
+    dataset = config["workload"].get("dataset_path")
+    base = bench_cmd(config, metadata(job), fetch_dataset(dataset) if dataset else None)
     deltas: dict[int, dict[str, float]] = {}
     with open(out / "server.log", "a") as server_log, open(out / "bench.log", "a") as bench_log:
         with Server(serve_cmd(config), server_log):
@@ -320,6 +343,8 @@ class Arm:
         if manifest["status"] == "running":
             manifest["status"] = "succeeded"
             manifest["runtime"] = runtime.parse_server_log((self.out / "server.log").read_text(errors="replace"))
+            if self.job["config"]["workload"].get("dataset_path"):
+                manifest["dataset_sha256"] = sha256(fetch_dataset(self.job["config"]["workload"]["dataset_path"]))
             for c, d in self.deltas.items():
                 (self.out / "results" / f"c{c}" / "metrics.json").write_text(json.dumps(runtime.derive(d), indent=2))
         manifest["finished_at"] = datetime.now(timezone.utc).isoformat()

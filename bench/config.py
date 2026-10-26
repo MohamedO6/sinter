@@ -35,9 +35,15 @@ class Hardware(_Strict):
 
 
 class Workload(_Strict):
+    """`dataset: custom` replays a JSONL prompt file at `dataset_path` (an `s3://` URI or a path on the GPU host).
+
+    For a replay, `input_len` is unused and `output_len: -1` keeps each request's `output_tokens` from the file.
+    """
+
     name: str
     dataset: str = "random"
-    input_len: int
+    dataset_path: str | None = None
+    input_len: int | None = None
     output_len: int
     num_prompts: int
     concurrency: list[int]
@@ -91,6 +97,9 @@ class Experiment(_Strict):
     evals: Evals = Evals()
 
 
+OPTIONAL_HASH_FIELDS = [("workload", "dataset_path"), ("workload", "input_len")]
+
+
 class RunConfig(_Strict):
     """Everything that decides the result of a run. `spec_hash` hashes this."""
 
@@ -103,6 +112,10 @@ class RunConfig(_Strict):
 
     def spec_hash(self) -> str:
         data = self.model_dump(exclude={"trials": True, "hardware": {"usd_per_gpu_hour"}})
+        # Optional fields that are unset stay out of the hash, so adding such a field keeps the old hashes.
+        for section, key in OPTIONAL_HASH_FIELDS:
+            if data[section].get(key) is None:
+                data[section].pop(key, None)
         canonical = json.dumps(data, sort_keys=True, separators=(",", ":"))
         return hashlib.sha256(canonical.encode()).hexdigest()
 

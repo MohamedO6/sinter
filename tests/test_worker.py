@@ -155,3 +155,16 @@ def test_job_records_lineage():
     args = argparse.Namespace(experiment=str(EXPERIMENT), set=[], tag=[], parent="r0", hypothesis="h")
     job = cli.build_job(args)
     assert (job["parent_run_id"], job["hypothesis"]) == ("r0", "h")
+
+
+def test_custom_dataset_is_hashed_in_the_manifest(fake_vllm, tmp_path):
+    trace = tmp_path / "trace.jsonl"
+    trace.write_text('{"prompt": "hi", "output_tokens": 4}\n')
+    job = make_job(["workload.dataset=custom", f"workload.dataset_path={trace}", "workload.output_len=-1"])
+    assert worker.run(job) == 0
+    manifest = json.loads((fake_vllm.run_dir(job["run_id"]) / "manifest.json").read_text())
+    import hashlib
+
+    assert manifest["dataset_sha256"] == hashlib.sha256(trace.read_bytes()).hexdigest()
+    bench = next(c for c in fake_vllm.calls() if c[:2] == ["bench", "serve"])
+    assert bench[bench.index("--dataset-path") + 1] == str(trace)

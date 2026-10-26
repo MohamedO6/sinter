@@ -204,6 +204,17 @@ def cmd_promote(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_traces(args: argparse.Namespace) -> int:
+    from bench import traces
+
+    with open(args.log) as f:
+        rows, skipped = traces.convert(f)
+    with open(args.out, "w") as f:
+        f.writelines(json.dumps(row) + "\n" for row in rows)
+    print(json.dumps({"rows": len(rows), "skipped": skipped, "out": args.out}))
+    return 0
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(prog="bench")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -233,9 +244,12 @@ def main() -> None:
     promote.add_argument("search_id")
     promote.add_argument("--local", metavar="DIR", help="Read the search from DIR instead of S3.")
     promote.add_argument("--dry-run", action="store_true", help="Print the PR body. Change nothing.")
+    trace = sub.add_parser("traces", help="Turn a JSONL request log into the prompt file of a custom workload.")
+    trace.add_argument("log", help="JSONL: one OpenAI-style request per line, optionally with its response")
+    trace.add_argument("out", help="The JSONL prompt file to write")
     args = parser.parse_args()
     commands = {"run": cmd_run, "report": cmd_report, "compare": cmd_compare, "search": cmd_search,
-                "promote": cmd_promote}
+                "promote": cmd_promote, "traces": cmd_traces}
     sys.exit(commands[args.command](args))
 
 
