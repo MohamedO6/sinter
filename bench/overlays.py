@@ -25,6 +25,9 @@ def resolve(root: Path, overlays: dict[str, str]) -> list[dict[str, Any]]:
     for target, source in sorted(overlays.items()):
         if Path(target).is_absolute() or ".." in Path(target).parts:
             raise ValueError(f"overlay target {target!r} must be a relative path under site-packages")
+        if Path(target).parts[:2] == ("vllm", "benchmarks"):
+            # The benchmark client measures the run, so a candidate must not change it.
+            raise ValueError(f"overlay target {target!r} is part of the benchmark client")
         content = (root / source).read_text()
         out.append({"target": target, "source": source, "sha256": hashlib.sha256(content.encode()).hexdigest(),
                     "content": content})

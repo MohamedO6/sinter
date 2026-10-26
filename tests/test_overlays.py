@@ -15,7 +15,7 @@ OVERLAY = 'experiment.overlays={"vllm/layers/norm.py": "fixtures/kernels/fast.py
 def test_resolve_hashes_sources_and_rejects_escaping_targets():
     (o,) = overlays.resolve(TESTS, {"vllm/layers/norm.py": "fixtures/kernels/fast.py"})
     assert o["target"] == "vllm/layers/norm.py" and o["content"] == "# fast kernel\n" and len(o["sha256"]) == 64
-    for bad in ("/etc/passwd", "../x.py"):
+    for bad in ("/etc/passwd", "../x.py", "vllm/benchmarks/serve.py"):
         with pytest.raises(ValueError):
             overlays.resolve(TESTS, {bad: "fixtures/kernels/fast.py"})
 
