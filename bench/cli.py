@@ -34,6 +34,7 @@ def build_job(args: argparse.Namespace, now: datetime | None = None) -> dict[str
         "overrides": {"experiment": experiment.overrides, "cli": cli_overrides},
         "tags": [*experiment.tags, *args.tag],
         "objective": experiment.objective.model_dump(),
+        "evals": experiment.evals.model_dump(),
         "git": _git(),
     }
 

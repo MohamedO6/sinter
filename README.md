@@ -29,6 +29,10 @@ bench/
   config.py       # load, merge, and hash the configs
   worker.py       # on the GPU host: vllm serve, vllm bench serve per level, then upload to S3
   modal_app.py    # starts the worker in a Modal Sandbox
+  runtime.py      # /metrics counters and server log facts
+  analysis.py     # load runs from S3, statistics per level, bench compare
+  evals.py        # quality checks against the live server
+  gsm8k_data.py   # fixed GSM8K subset for evals
 configs/
   models/         # hf_repo, revision, vllm_args
   hardware/       # gpu, gpu_count
@@ -76,7 +80,17 @@ objective:                 # optional; these are the defaults, except slo
   slo: {p99_ttft_ms: 500, p99_tpot_ms: 50}   # a level that misses one is infeasible
   max_cv: 0.05             # a level with a higher CV over its trials is noisy
   min_effect: 0.03         # a smaller delta is a tie
+  quality_tolerance: 0.02  # an eval score drop larger than this, and significant, is a regression
+evals:                     # optional quality checks after the benchmark; not part of spec_hash
+  tasks: [gsm8k, needle, tools]
+  chat_template_kwargs: {enable_thinking: false}
 ```
+
+`evals` runs against the same server after the benchmark (in the first round of a pair):
+
+- `gsm8k`: the first `limit` (200) problems of the GSM8K test split, scored by the final number.
+- `needle`: `needle_items` (20) synthetic retrieval prompts of about `needle_tokens` (8000) tokens each. Each hides four access codes in filler text and asks for one. This catches long-context numerical bugs that short prompts miss.
+- `tools`: 16 tool-calling prompts, scored by function name and arguments. It needs the `enable_auto_tool_choice` and `tool_call_parser` server flags; without them it is skipped.
 
 Each `vllm_args` key is a `vllm serve` flag with underscores. `true` gives `--flag`, `false` gives `--no-flag`, `null` removes the flag, and a mapping becomes JSON.
 
@@ -111,6 +125,7 @@ s3://$BENCH_S3_BUCKET/runs/<run_id>/
   results/c<concurrency>/run=<n>.json   # vllm bench serve result, with the run labels
   results/c<concurrency>/metrics.json  # /metrics deltas over the level's trials: prefix-cache hit rate,
                                        # preemptions, speculative-decoding acceptance per position
+  evals/<task>.json                # eval score, item count, and the first failures
 ```
 
 The worker records failed runs too, with `status: failed`, the error, and `failure.kind`: `oom`, `startup_timeout`, `startup_failure`, `bench_failure`, or `unknown`.
@@ -166,7 +181,7 @@ JOIN read_json_auto('s3://<bucket>/runs/*/results/*/metrics.json', filename = tr
 - `noisy`: either run has a CV above `max_cv` at that level, or fewer than 2 trials. A noisy level gets no win or loss.
 - `slo_miss`, `slo_met`, `infeasible`: the candidate misses an SLO that the baseline met, meets SLOs that the baseline missed, or both miss.
 
-The overall verdict is `loss` if any level loses or misses an SLO, else `noisy` if any level is noisy, else `win` if any level wins, else `tie`. The comparison uses the candidate's objective. Add `--json` for machine-readable output.
+The overall verdict is `quality_regression` if an eval score dropped by more than `quality_tolerance` and the drop is significant (one-sided 95%), or if the baseline has a score that the candidate lacks. Else it is `loss` if any level loses or misses an SLO, else `noisy` if any level is noisy, else `win` if any level wins, else `tie`. The comparison uses the candidate's objective. Add `--json` for machine-readable output.
 
 The throughput-latency trade-off across concurrency levels, with each level's SLO check:
 
@@ -177,6 +192,14 @@ FROM read_json_auto('s3://<bucket>/runs/*/results/*/run=*.json', union_by_name =
 WHERE model = 'qwen3.8-27b-fp8'
 GROUP BY ALL
 ORDER BY run_id, max_concurrency;
+```
+
+Eval scores per run:
+
+```sql
+SELECT regexp_extract(filename, 'runs/([^/]+)/', 1) AS run_id, task, score, n, skipped
+FROM read_json_auto('s3://<bucket>/runs/*/evals/*.json', filename = true, union_by_name = true)
+ORDER BY run_id, task;
 ```
 
 GPU-hours and dollars per tag:

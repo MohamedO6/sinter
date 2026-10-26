@@ -98,3 +98,29 @@ def test_different_workloads_are_incomparable(tmp_path):
     store = analysis.LocalStore(tmp_path)
     result = analysis.compare(analysis.load_run(store, "a"), analysis.load_run(store, "b"), Objective())
     assert result.verdict == "incomparable"
+
+
+def add_eval(root, run_id, task, correct, n=200):
+    path = root / "runs" / run_id / "evals" / f"{task}.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"task": task, "n": n, "correct": correct, "score": correct / n}))
+
+
+def test_quality_regression_overrides_a_win(tmp_path):
+    write_run(tmp_path, "a", {1: [100, 101, 99]}, extra=SETUP)
+    write_run(tmp_path, "b", {1: [120, 121, 119]}, extra=SETUP)
+    add_eval(tmp_path, "a", "gsm8k", 180)
+    add_eval(tmp_path, "b", "gsm8k", 150)
+    store = analysis.LocalStore(tmp_path)
+    result = analysis.compare(analysis.load_run(store, "a"), analysis.load_run(store, "b"), Objective())
+    assert result.verdict == "quality_regression"
+    assert result.reasons == ["gsm8k: 0.750 vs 0.900"]
+
+
+def test_small_eval_drop_is_not_a_regression(tmp_path):
+    write_run(tmp_path, "a", {1: [100, 101, 99]}, extra=SETUP)
+    write_run(tmp_path, "b", {1: [120, 121, 119]}, extra=SETUP)
+    add_eval(tmp_path, "a", "gsm8k", 180)
+    add_eval(tmp_path, "b", "gsm8k", 175)
+    store = analysis.LocalStore(tmp_path)
+    assert analysis.compare(analysis.load_run(store, "a"), analysis.load_run(store, "b"), Objective()).verdict == "win"

@@ -59,6 +59,23 @@ class Objective(_Strict):
     slo: dict[str, float] = {}
     max_cv: float = 0.05
     min_effect: float = 0.03
+    quality_tolerance: float = 0.02  # an eval score drop larger than this, and significant, is a regression
+
+
+class Evals(_Strict):
+    """Quality checks that run against the server after the benchmark. Not part of `spec_hash`.
+
+    `chat_template_kwargs` goes to each request, for example `{enable_thinking: false}`.
+    `tools` needs the server flags `enable_auto_tool_choice` and `tool_call_parser`; without them it is skipped.
+    """
+
+    tasks: list[Literal["gsm8k", "needle", "tools"]] = []
+    limit: int = 200
+    needle_items: int = 20
+    needle_tokens: int = 8000
+    max_tokens: int = 1024
+    concurrency: int = 32
+    chat_template_kwargs: dict[str, Any] = {}
 
 
 class Experiment(_Strict):
@@ -70,6 +87,7 @@ class Experiment(_Strict):
     overrides: dict[str, Any] = {}
     tags: list[str] = []
     objective: Objective = Objective()
+    evals: Evals = Evals()
 
 
 class RunConfig(_Strict):

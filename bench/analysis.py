@@ -158,7 +158,7 @@ class LevelVerdict:
 @dataclass
 class Comparison:
     levels: list[LevelVerdict]
-    verdict: str  # win, loss, tie, noisy, incomparable
+    verdict: str  # win, loss, tie, noisy, quality_regression, incomparable
     reasons: list[str] = field(default_factory=list)
 
     def summary(self) -> dict[str, Any]:
@@ -206,6 +206,32 @@ def _level_verdict(base: LevelStats, cand: LevelStats, objective: Objective) -> 
     return LevelVerdict(base.concurrency, base, cand, diff, ci, verdict)
 
 
+def eval_scores(run: Run) -> dict[str, dict[str, Any]]:
+    """The eval results that have a score, by task."""
+    return {rel[len("evals/"):-len(".json")]: data for rel, data in run.files.items()
+            if rel.startswith("evals/") and "score" in data}
+
+
+def quality_regressions(base: Run, cand: Run, objective: Objective) -> list[str]:
+    """Tasks whose score dropped by more than the tolerance, with a one-sided 95% significance check.
+
+    A task that the baseline scored and the candidate did not is a regression too.
+    """
+    out = []
+    b_scores, c_scores = eval_scores(base), eval_scores(cand)
+    for task, b in sorted(b_scores.items()):
+        c = c_scores.get(task)
+        if c is None:
+            out.append(f"{task}: no candidate score")
+            continue
+        drop = b["score"] - c["score"]
+        pooled = (b["correct"] + c["correct"]) / (b["n"] + c["n"])
+        se = math.sqrt(pooled * (1 - pooled) * (1 / b["n"] + 1 / c["n"]))
+        if drop > objective.quality_tolerance and drop > 1.645 * se:
+            out.append(f"{task}: {c['score']:.3f} vs {b['score']:.3f}")
+    return out
+
+
 def _setup(run: Run) -> tuple[Any, Any]:
     config = run.manifest.get("config", {})
     return config.get("workload"), (config.get("hardware") or {}).get("name")
@@ -214,7 +240,7 @@ def _setup(run: Run) -> tuple[Any, Any]:
 def compare(base: Run, cand: Run, objective: Objective) -> Comparison:
     """Compare the candidate with the baseline at each concurrency level that both ran.
 
-    The overall verdict is `loss` if any level loses or misses an SLO that the baseline met, else `noisy` if any level
+    The overall verdict is `quality_regression` if an eval score dropped, else `loss` if any level loses or misses an SLO that the baseline met, else `noisy` if any level
     is noisy, else `win` if any level wins or newly meets the SLOs, else `tie`.
     """
     if _setup(base) != _setup(cand):
@@ -227,6 +253,9 @@ def compare(base: Run, cand: Run, objective: Objective) -> Comparison:
     if not levels:
         return Comparison([], "incomparable", ["no common concurrency levels"])
     verdicts = {v.verdict for v in levels}
+    regressions = quality_regressions(base, cand, objective)
+    if regressions:
+        return Comparison(levels, "quality_regression", regressions)
     if verdicts & {"loss", "slo_miss"}:
         overall = "loss"
     elif "noisy" in verdicts:

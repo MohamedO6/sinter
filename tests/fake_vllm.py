@@ -1,6 +1,6 @@
 """A stand-in for the `vllm` CLI, so tests can run the worker without a GPU.
 
-`vllm serve` serves /health and /metrics. `vllm bench serve` writes a result JSON like the real one.
+`vllm serve` serves /health, /metrics, and canned chat completions. `vllm bench serve` writes a result JSON like the real one.
 Each call appends its argv to $FAKE_VLLM_CALLS. $FAKE_VLLM_MODE changes the behavior:
 `oom` makes `vllm serve` fail like a CUDA OOM; `oom:<arg>` does so only when `<arg>` is in its argv.
 """
@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -46,6 +47,21 @@ def serve(argv: list[str]) -> int:
                 ))
             else:
                 self._send(404, "text/plain", "")
+
+        def do_POST(self) -> None:
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            if "tools" in body and "--enable-auto-tool-choice" not in argv:
+                self._send(400, "application/json", '{"error": "tool choice requires --enable-auto-tool-choice"}')
+                return
+            prompt = body["messages"][-1]["content"]
+            message: dict = {"role": "assistant", "content": "<think>hmm</think>#### 18"}
+            asked = re.search(r"access code for (\w+)\?", prompt)
+            if asked:
+                message["content"] = re.search(rf"access code for {asked.group(1)} is (\d+)", prompt).group(1)
+            if "tools" in body:
+                message = {"role": "assistant", "content": None, "tool_calls": [{"type": "function", "function": {
+                    "name": "set_timer", "arguments": json.dumps({"minutes": 5})}}]}
+            self._send(200, "application/json", json.dumps({"choices": [{"message": message}]}))
 
         def _send(self, code: int, kind: str, body: str) -> None:
             data = body.encode()

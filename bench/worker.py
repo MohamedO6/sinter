@@ -18,7 +18,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import IO, Any
 
-from bench import runtime
+from bench import evals, runtime
 
 PORT = 8000
 SERVER_READY_TIMEOUT_S = 3600
@@ -247,8 +247,8 @@ def run_bench(cmd: list[str], log: IO[str]) -> None:
         raise BenchFailure(f"vllm bench serve exited with {proc.returncode}")
 
 
-def benchmark(job: dict[str, Any], out: Path, trials: list[int]) -> dict[int, dict[str, float]]:
-    """Start the server and run the given trials at each concurrency level.
+def benchmark(job: dict[str, Any], out: Path, trials: list[int], run_evals: bool) -> dict[int, dict[str, float]]:
+    """Start the server and run the given trials at each concurrency level, then the evals if `run_evals`.
 
     Returns the /metrics counter deltas per level. The logs are appended to, so a paired run keeps one log per arm.
     """
@@ -268,6 +268,9 @@ def benchmark(job: dict[str, Any], out: Path, trials: list[int]) -> dict[int, di
                     seed = seed_for(workload["seed"], level, trial)
                     run_bench(level_cmd(base, concurrency, seed, (result_dir, f"run={trial}.json")), bench_log)
                 deltas[concurrency] = runtime.delta(before, runtime.scrape(PORT))
+            eval_cfg = job.get("evals") or {}
+            if run_evals and eval_cfg.get("tasks"):
+                evals.run_all(PORT, config["model"]["hf_repo"], eval_cfg, out / "evals")
     return deltas
 
 
@@ -289,6 +292,7 @@ class Arm:
         self.start = time.monotonic()
         self.deltas: dict[int, dict[str, float]] = {}
         self.busy_s = 0.0
+        self.evals_done = False  # a pair runs the evals in its first round only
         self.manifest = {k: v for k, v in job.items() if k != "bucket"}
         self.manifest.update(status="running", error=None, started_at=datetime.now(timezone.utc).isoformat(),
                              env=env, clocks=clocks)
@@ -298,8 +302,9 @@ class Arm:
             return
         start = time.monotonic()
         try:
-            for c, d in benchmark(self.job, self.out, trials).items():
+            for c, d in benchmark(self.job, self.out, trials, run_evals=not self.evals_done).items():
                 self.deltas[c] = runtime.add(self.deltas.get(c, {}), d)
+            self.evals_done = True
         except Exception as e:
             self.fail(e)
         finally:

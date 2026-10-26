@@ -136,3 +136,16 @@ def test_manifest_records_cost(fake_vllm):
     assert worker.run(job) == 0
     cost = json.loads((fake_vllm.run_dir(job["run_id"]) / "manifest.json").read_text())["cost"]
     assert cost["busy_s"] > 0 and cost["usd"] is not None
+
+
+def test_evals_run_once_per_arm_and_write_scores(fake_vllm):
+    pair = make_pair()
+    for job in pair["runs"]:
+        job["evals"] = {**job["evals"], "tasks": ["gsm8k", "needle", "tools"], "limit": 10, "needle_items": 2,
+                        "needle_tokens": 500}
+    assert worker.run(pair) == 0
+    run = fake_vllm.run_dir(pair["runs"][1]["run_id"])
+    gsm8k = json.loads((run / "evals/gsm8k.json").read_text())
+    assert gsm8k["n"] == 10 and gsm8k["correct"] == 1  # the fake always answers 18; problem 0 is 18
+    assert json.loads((run / "evals/needle.json").read_text())["score"] == 1.0
+    assert "skipped" in json.loads((run / "evals/tools.json").read_text())
