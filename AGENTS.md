@@ -28,6 +28,11 @@ The design is in the Benchmarks section of [`README.md`](README.md).
 - To read results, use the DuckDB queries in `README.md`. Open `sweep.log` only when a run fails.
 - Run `uv run pytest` after a change to `bench/`.
 
+## Issues and notes
+
+- Open a GitHub issue with `gh issue create` for each bug you find and each future feature or change that you do not do now. Do not keep to-do lists in repo files.
+- The user keeps notes and specs in Notion. Read or write Notion only when the user asks.
+
 ## Commits and PRs
 
 - Do not add `Co-Authored-By` lines to commit messages.

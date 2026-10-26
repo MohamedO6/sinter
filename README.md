@@ -180,8 +180,8 @@ Do this test with a very small model on a low-cost GPU before the first large ru
 4. Make sure that `manifest.json` in S3 has `status: succeeded`, and that the `results/` files exist.
 5. Run the test again. Make sure that the server starts faster, because the weights are in `hf-cache`.
 
-## Next step
+## Where things live
 
-1. Do the one-time setup.
-2. Do the smoke test.
-3. Write the configs for Qwen3.8-27B-FP8 and run the baseline.
+- Bugs and future features: GitHub issues.
+- Run results: S3.
+- Notes and specs: Notion.
