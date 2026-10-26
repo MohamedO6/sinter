@@ -32,6 +32,7 @@ The design is in the Benchmarks section of [`README.md`](README.md).
 
 - Open a GitHub issue with `gh issue create` for each bug you find and each future feature or change that you do not do now. Do not keep to-do lists in repo files.
 - The user keeps notes and specs in Notion. Read or write Notion only when the user asks.
+- Create new Notion pages under the [Inference Root Page](https://app.notion.com/p/405046be187980aebc14c708768b115e) in the "Inference" workspace, unless the user names another location.
 
 ## Commits and PRs
 
