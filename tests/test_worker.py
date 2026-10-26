@@ -232,3 +232,11 @@ def test_hf_dataset_id_is_passed_through(fake_vllm):
     assert "dataset_sha256" not in manifest
     bench = next(c for c in fake_vllm.calls() if c[:2] == ["bench", "serve"])
     assert bench[bench.index("--dataset-path") + 1] == "likaixin/InstructCoder"
+
+
+def test_pair_lineage_belongs_to_the_candidate():
+    base = jobs.build_job(EXPERIMENT, parent="r0", hypothesis="h")
+    cand = jobs.build_job(EXPERIMENT, ["vllm_args.max_num_seqs=64"], parent="r0", hypothesis="h")
+    b, c = jobs.build_pair(base, cand)["runs"]
+    assert (b["parent_run_id"], b["hypothesis"]) == (None, None)
+    assert (c["parent_run_id"], c["hypothesis"]) == ("r0", "h")

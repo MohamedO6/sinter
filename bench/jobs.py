@@ -37,11 +37,15 @@ def build_job(experiment: Path, sets: Sequence[str] = (), tags: Sequence[str] = 
 
 
 def build_pair(baseline: dict[str, Any], candidate: dict[str, Any]) -> dict[str, Any]:
-    """Two jobs that run on one host in alternating rounds. Both arms run the candidate's number of trials."""
+    """Two jobs that run on one host in alternating rounds. Both arms run the candidate's number of trials.
+
+    The lineage (parent and hypothesis) belongs to the candidate, so the baseline arm has none.
+    """
     for key in ("image", "hardware"):
         if baseline["config"][key] != candidate["config"][key]:
             raise ValueError(f"a pair must use the same {key} for both arms")
-    baseline = {**baseline, "config": {**baseline["config"], "trials": candidate["config"]["trials"]}}
+    baseline = {**baseline, "config": {**baseline["config"], "trials": candidate["config"]["trials"]},
+                "parent_run_id": None, "hypothesis": None}
     pair_id = candidate["run_id"].rsplit("-", 1)[0] + "-pair"
     runs = [{**job, "run_id": f"{job['run_id']}-{arm}", "pair_id": pair_id, "arm": arm}
             for job, arm in ((baseline, "base"), (candidate, "cand"))]
