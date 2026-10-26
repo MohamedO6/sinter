@@ -35,6 +35,13 @@ The design is in the Benchmarks section of [`README.md`](README.md).
 
 ## Commits and PRs
 
+- Push after each commit, or after each small group of related commits. Do not leave commits only on the local branch.
+- Make each commit one self-contained change that does one thing. This is usually one part of a feature, not the whole feature. If in doubt, make it smaller.
+- About 100 changed lines is a good size. 1000 lines is usually too large. A change spread across many files is larger than its line count.
+- Each commit leaves the repo working, with tests passing. Put related tests in the same commit as the code. If you add a function, add its first use in the same commit.
+- Put refactors, such as moves and renames, in a separate commit from features and bug fixes. A small cleanup, such as a local rename, can go with the change.
+- Put config and experiment files in a separate commit from the code that they use.
+- Large commits are acceptable only to delete whole files or for changes from a trusted automatic tool, such as a formatter.
 - Do not add `Co-Authored-By` lines to commit messages.
 - Do not add a `🤖 Generated with Claude Code` footer, or any other attribution line, to PR bodies.
 - Never rewrite an existing PR title or body without saying so first. The author may have edited the description by hand, and `gh pr edit --body-file` replaces it wholesale rather than merging. Propose the wording and let the author apply it, or get explicit agreement first. Telling them afterwards is too late, because the edit is already gone.
