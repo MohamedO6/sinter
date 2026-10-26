@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 import json
 import random
+import subprocess
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -73,6 +74,9 @@ class TpeProposer:
 
     def observe(self, proposal: Proposal, score: float | None, verdict: str) -> None:
         self._tell(proposal.meta["trial"], score)
+
+    def skip(self, proposal: Proposal) -> None:
+        self.study.tell(proposal.meta["trial"], state=self.optuna.trial.TrialState.PRUNED)
 
     def _tell(self, trial: Any, score: float | None) -> None:
         if score is None:
@@ -183,7 +187,56 @@ class LlmProposer:
                              "score": round(score, 4) if score is not None else None})
 
 
-def make_proposer(search: cfg.Search) -> Any:
+class ScreenedProposer:
+    """Draws a pool of proposals, ranks them with an external predictor, and hands out the best ones first."""
+
+    def __init__(self, inner: Any, screen: cfg.Screen, experiment_path: Path):
+        self.inner = inner
+        self.screen = screen
+        self.experiment_path = experiment_path
+        self.queue: list[Proposal] = []
+        self.screened: list[dict[str, Any]] = []  # every predicted point, for the ledger
+
+    def predict(self, proposals: list[Proposal]) -> list[float | None]:
+        candidates = [{"point": p.point, "config": cfg.resolve(self.experiment_path, to_sets(p.point))[0].model_dump()}
+                      for p in proposals]
+        out = subprocess.run(self.screen.command, input=json.dumps({"candidates": candidates}), capture_output=True,
+                             text=True, check=True).stdout
+        scores = json.loads(out)
+        if len(scores) != len(proposals):
+            raise ValueError(f"screen returned {len(scores)} scores for {len(proposals)} candidates")
+        return scores
+
+    def propose(self, incumbent: Point, seen: dict[str, Any]) -> Proposal | None:
+        if not self.queue:
+            pool: list[Proposal] = []
+            drawn = dict(seen)
+            while len(pool) < self.screen.pool:
+                p = self.inner.propose(incumbent, drawn)
+                if p is None:
+                    break
+                drawn[point_key(p.point)] = None
+                pool.append(p)
+            if not pool:
+                return None
+            scores = self.predict(pool)
+            self.screened += [{"point": p.point, "predicted": s} for p, s in zip(pool, scores)]
+            known = sorted((x for x in zip(scores, range(len(pool))) if x[0] is not None), reverse=True)
+            keep = {i for _, i in known[:self.screen.keep]} | {i for i, s in enumerate(scores) if s is None}
+            self.queue = [p for i, p in enumerate(pool) if i in keep]
+            for i, p in enumerate(pool):
+                if i not in keep and hasattr(self.inner, "skip"):
+                    self.inner.skip(p)
+        return self.queue.pop(0)
+
+    def observe(self, proposal: Proposal, score: float | None, verdict: str) -> None:
+        self.inner.observe(proposal, score, verdict)
+
+
+def make_proposer(search: cfg.Search, experiment_path: Path | None = None) -> Any:
+    if search.screen:
+        inner = {"random": RandomProposer, "tpe": TpeProposer}[search.proposer](search.space, search.seed)
+        return ScreenedProposer(inner, search.screen, experiment_path)
     if search.proposer == "llm":
         return LlmProposer(search.space, search.llm_model)
     return {"random": RandomProposer, "tpe": TpeProposer}[search.proposer](search.space, search.seed)
@@ -206,7 +259,7 @@ class Searcher:
         self.store = store
         self.launch = launch
         self.search_id = search_id or f"{datetime.now(timezone.utc):%Y%m%d-%H%M%S}-{search.name}"
-        self.proposer = proposer or make_proposer(search)
+        self.proposer = proposer or make_proposer(search, experiment_path)
         self.ledger: list[dict[str, Any]] = []
         self.incumbent: Point = {}
         self.incumbent_score = 1.0  # goodput relative to the experiment with no changes
@@ -304,6 +357,7 @@ class Searcher:
             "incumbent_score": self.incumbent_score, "gpu_hours": round(self.gpu_hours, 4),
             "candidates": len(self.ledger), "accepted": sum(e["accepted"] for e in self.ledger),
             "llm": getattr(self.proposer, "usage", None),
+            "screened": getattr(self.proposer, "screened", None),
         }
         prefix = f"searches/{self.search_id}/"
         self.store.write(prefix + "ledger.json", json.dumps(self.ledger, indent=2, default=str).encode())

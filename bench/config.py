@@ -177,6 +177,19 @@ def make_run_id(config: RunConfig, now: datetime | None = None) -> str:
     return f"{now:%Y%m%d-%H%M%S}-{config.model.name}-{config.hardware.name}-{config.spec_hash()[:6]}"
 
 
+class Screen(_Strict):
+    """An external predictor that ranks candidates before they use GPUs.
+
+    `command` reads `{"candidates": [{"point", "config"}]}` as JSON on stdin and prints a JSON list with one predicted
+    score per candidate (higher is better, `null` for unknown). Each round draws `pool` points from the proposer and
+    runs the best `keep` of them, plus every unknown one.
+    """
+
+    command: list[str]
+    pool: int = 20
+    keep: int = 5
+
+
 class Search(_Strict):
     """A search: candidates over `space`, each run paired against the incumbent on one host.
 
@@ -197,7 +210,14 @@ class Search(_Strict):
     holdout_workloads: list[str] = []  # a win must also not lose on each of these
     confirm: bool = True  # also re-run a win on the tuning workload with unseen prompts
     holdout_seed: int = 1_000_000  # the workload seed for confirmation and holdout runs
+    screen: Screen | None = None  # only with proposer random or tpe
 
 
 def load_search(path: Path) -> Search:
-    return Search(name=path.stem, **_load_yaml(path))
+    return check_search(Search(name=path.stem, **_load_yaml(path)))
+
+
+def check_search(search: Search) -> Search:
+    if search.screen and search.proposer == "llm":
+        raise ValueError("screen works with proposer random or tpe; the llm proposer proposes one change at a time")
+    return search

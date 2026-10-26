@@ -140,3 +140,20 @@ def test_search_with_llm_proposer_records_llm_cost(fake_vllm):
     assert summary["llm"]["calls"] == 2
     manifest = json.loads((fake_vllm.s3 / f"bucket/runs/{s.ledger[0]['cand_run_id']}/manifest.json").read_text())
     assert manifest["hypothesis"] == "h"
+
+
+def test_screen_runs_the_best_predicted_first(fake_vllm):
+    import sys
+
+    screen = cfg.Screen(command=[sys.executable, str(FIXTURES / "screen_by_seqs.py")], pool=3, keep=1)
+    s = searcher(fake_vllm, screen=screen, max_candidates=1)
+    s.run()
+    assert s.ledger[0]["point"] == {"vllm_args.max_num_seqs": 128}
+    summary = json.loads((fake_vllm.s3 / "bucket/searches/s1/summary.json").read_text())
+    assert sorted(x["predicted"] for x in summary["screened"]) == [32, 64, 128]
+
+
+def test_screen_is_not_for_the_llm_proposer():
+    spec = cfg.load_search(FIXTURES / "searches" / "seqs.yaml")
+    with pytest.raises(ValueError):
+        cfg.check_search(spec.model_copy(update={"proposer": "llm", "screen": cfg.Screen(command=["x"])}))
