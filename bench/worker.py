@@ -166,6 +166,39 @@ def upload_dir(local: Path, bucket: str, prefix: str) -> None:
             s3.upload_file(str(path), bucket, prefix + path.relative_to(local).as_posix())
 
 
+class StartupFailure(RuntimeError):
+    pass
+
+
+class StartupTimeout(TimeoutError):
+    pass
+
+
+class BenchFailure(RuntimeError):
+    pass
+
+
+OOM_PATTERNS = [
+    "CUDA out of memory",
+    "OutOfMemoryError",
+    "No available memory for the cache blocks",
+    "larger than the maximum number of tokens that can be stored in KV cache",
+]
+
+
+def classify_failure(exc: BaseException, server_log: str) -> dict[str, str]:
+    """Return {"kind", "detail"}. Kinds: oom, startup_timeout, startup_failure, bench_failure, unknown.
+
+    An OOM line in the server log wins over the exception type, because an OOM can kill the server mid-benchmark.
+    """
+    for line in server_log.splitlines():
+        if any(p in line for p in OOM_PATTERNS):
+            return {"kind": "oom", "detail": line.strip()}
+    kinds = {StartupTimeout: "startup_timeout", StartupFailure: "startup_failure", BenchFailure: "bench_failure"}
+    kind = next((k for t, k in kinds.items() if isinstance(exc, t)), "unknown")
+    return {"kind": kind, "detail": str(exc)}
+
+
 class Server:
     """`vllm serve` in a child process, with its output in `log`."""
 
@@ -179,7 +212,7 @@ class Server:
         deadline = time.monotonic() + SERVER_READY_TIMEOUT_S
         while time.monotonic() < deadline:
             if self.proc.poll() is not None:
-                raise RuntimeError(f"vllm serve exited with {self.proc.returncode} before it was ready")
+                raise StartupFailure(f"vllm serve exited with {self.proc.returncode} before it was ready")
             try:
                 with urllib.request.urlopen(f"http://localhost:{PORT}/health", timeout=5) as resp:
                     if resp.status == 200:
@@ -187,7 +220,7 @@ class Server:
             except OSError:
                 pass
             time.sleep(POLL_INTERVAL_S)
-        raise TimeoutError(f"vllm serve was not ready after {SERVER_READY_TIMEOUT_S} s")
+        raise StartupTimeout(f"vllm serve was not ready after {SERVER_READY_TIMEOUT_S} s")
 
     def __exit__(self, *exc: object) -> None:
         if self.proc and self.proc.poll() is None:
@@ -209,7 +242,7 @@ def run_bench(cmd: list[str], log: IO[str]) -> None:
         sys.stdout.write(line)
         log.write(line)
     if proc.wait() != 0:
-        raise RuntimeError(f"vllm bench serve exited with {proc.returncode}")
+        raise BenchFailure(f"vllm bench serve exited with {proc.returncode}")
 
 
 def benchmark(job: dict[str, Any], out: Path) -> None:
@@ -244,8 +277,10 @@ def run(job: dict[str, Any]) -> int:
             if manifest["clocks"]["locked"]:
                 unlock_clocks()
         manifest["status"] = "succeeded"
-    except Exception:
+    except Exception as e:
         manifest["error"] = traceback.format_exc()
+        log = out / "server.log"
+        manifest["failure"] = classify_failure(e, log.read_text(errors="replace") if log.exists() else "")
     finally:
         manifest["finished_at"] = datetime.now(timezone.utc).isoformat()
         manifest["duration_s"] = round(time.monotonic() - start, 1)

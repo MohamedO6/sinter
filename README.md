@@ -100,7 +100,7 @@ s3://$BENCH_S3_BUCKET/runs/<run_id>/
   results/c<concurrency>/run=<n>.json   # vllm bench serve result, with the run labels
 ```
 
-The worker records failed runs too, with `status: failed` and the error.
+The worker records failed runs too, with `status: failed`, the error, and `failure.kind`: `oom`, `startup_timeout`, `startup_failure`, `bench_failure`, or `unknown`.
 
 ### Results
 
@@ -131,7 +131,7 @@ ORDER BY run_id, max_concurrency;
 Failed runs:
 
 ```sql
-SELECT run_id, error FROM read_json_auto('s3://<bucket>/runs/*/manifest.json') WHERE status = 'failed';
+SELECT run_id, failure.kind, failure.detail FROM read_json_auto('s3://<bucket>/runs/*/manifest.json', union_by_name = true) WHERE status = 'failed';
 ```
 
 To read only the runs of one month, use the run ID prefix: `runs/202610*/...`.

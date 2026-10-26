@@ -45,6 +45,17 @@ def test_server_failure_is_recorded(fake_vllm):
     manifest = json.loads((fake_vllm.run_dir(job["run_id"]) / "manifest.json").read_text())
     assert manifest["status"] == "failed"
     assert "exited with 1 before it was ready" in manifest["error"]
+    assert manifest["failure"]["kind"] == "oom"
+    assert "CUDA out of memory" in manifest["failure"]["detail"]
+
+
+def test_classify_failure():
+    assert worker.classify_failure(worker.StartupTimeout("t"), "")["kind"] == "startup_timeout"
+    assert worker.classify_failure(worker.StartupFailure("x"), "ValueError: bad flag")["kind"] == "startup_failure"
+    assert worker.classify_failure(worker.BenchFailure("x"), "")["kind"] == "bench_failure"
+    assert worker.classify_failure(worker.BenchFailure("x"), "ValueError: No available memory for the cache blocks")[
+        "kind"] == "oom"
+    assert worker.classify_failure(KeyError("k"), "")["kind"] == "unknown"
 
 
 def test_manifest_has_gpu_fingerprint_and_clock_lock_result(fake_vllm):
