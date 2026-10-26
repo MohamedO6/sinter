@@ -39,7 +39,7 @@ Goal: become a frontier inference provider for open-weight LLMs. Start vLLM. Ser
 
 ## Compute
 
-- Modal ($500 in credits): use only for the small model. One H100 costs about $4 for each hour. This gives more than 100 GPU-hours. A session with 8 H200 costs about $36 for each hour. A few debug sessions at this rate use all the credits.
+- Modal ($500 in credits): use only for the small model. Sessions with 8 GPUs use all the credits in a short time.
 - AWS (large pool of credits): use for all work with 8 GPUs.
 
 ## Next step
