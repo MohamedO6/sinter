@@ -181,7 +181,7 @@ JOIN read_json_auto('s3://<bucket>/runs/*/results/*/metrics.json', filename = tr
 - `noisy`: either run has a CV above `max_cv` at that level, or fewer than 2 trials. A noisy level gets no win or loss.
 - `slo_miss`, `slo_met`, `infeasible`: the candidate misses an SLO that the baseline met, meets SLOs that the baseline missed, or both miss.
 
-The overall verdict is `quality_regression` if an eval score dropped by more than `quality_tolerance` and the drop is significant (one-sided 95%), or if the baseline has a score that the candidate lacks. Else it is `loss` if any level loses or misses an SLO, else `noisy` if any level is noisy, else `win` if any level wins, else `tie`. The comparison uses the candidate's objective. Add `--json` for machine-readable output.
+The overall verdict is `quality_regression` if an eval score dropped by more than `quality_tolerance` and the drop is significant (one-sided 95%), or if the baseline has a score that the candidate lacks. Else it is `acceptance_regression` if both runs use speculative decoding and the candidate's acceptance at any draft position is more than `acceptance_tolerance` (0.02) below the baseline's, so a worse drafter rolls back to the incumbent. Else it is `loss` if any level loses or misses an SLO, else `noisy` if any level is noisy, else `win` if any level wins, else `tie`. The comparison uses the candidate's objective. Add `--json` for machine-readable output.
 
 The throughput-latency trade-off across concurrency levels, with each level's SLO check:
 

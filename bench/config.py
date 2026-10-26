@@ -60,6 +60,7 @@ class Objective(_Strict):
     max_cv: float = 0.05
     min_effect: float = 0.03
     quality_tolerance: float = 0.02  # an eval score drop larger than this, and significant, is a regression
+    acceptance_tolerance: float = 0.02  # a drop in speculative-decoding acceptance at any position larger than this
 
 
 class Evals(_Strict):

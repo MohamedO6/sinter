@@ -124,3 +124,22 @@ def test_small_eval_drop_is_not_a_regression(tmp_path):
     add_eval(tmp_path, "b", "gsm8k", 175)
     store = analysis.LocalStore(tmp_path)
     assert analysis.compare(analysis.load_run(store, "a"), analysis.load_run(store, "b"), Objective()).verdict == "win"
+
+
+def add_spec_metrics(root, run_id, accepted, drafts=1000.0):
+    path = root / "runs" / run_id / "results" / "c1" / "metrics.json"
+    metrics = {"spec_decode_num_drafts": drafts, **{f"spec_decode_accepted_pos_{i}": a for i, a in enumerate(accepted)}}
+    path.write_text(json.dumps(metrics))
+
+
+def test_acceptance_regression_rolls_back_a_drafter(tmp_path):
+    write_run(tmp_path, "a", {1: [100, 101, 99]}, extra=SETUP)
+    write_run(tmp_path, "b", {1: [120, 121, 119]}, extra=SETUP)
+    add_spec_metrics(tmp_path, "a", [800, 600, 400])
+    add_spec_metrics(tmp_path, "b", [810, 550, 400])
+    store = analysis.LocalStore(tmp_path)
+    base, cand = analysis.load_run(store, "a"), analysis.load_run(store, "b")
+    assert analysis.acceptance_per_pos(base) == [0.8, 0.6, 0.4]
+    result = analysis.compare(base, cand, Objective())
+    assert result.verdict == "acceptance_regression"
+    assert result.reasons == ["acceptance at position 1: 0.550 vs 0.600"]

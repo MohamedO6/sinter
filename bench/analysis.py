@@ -158,7 +158,7 @@ class LevelVerdict:
 @dataclass
 class Comparison:
     levels: list[LevelVerdict]
-    verdict: str  # win, loss, tie, noisy, quality_regression, incomparable
+    verdict: str  # win, loss, tie, noisy, quality_regression, acceptance_regression, incomparable
     reasons: list[str] = field(default_factory=list)
 
     def summary(self) -> dict[str, Any]:
@@ -232,6 +232,29 @@ def quality_regressions(base: Run, cand: Run, objective: Objective) -> list[str]
     return out
 
 
+def acceptance_per_pos(run: Run) -> list[float]:
+    """Speculative-decoding acceptance per draft position over all levels. Empty without speculative decoding."""
+    drafts = sum(m.get("spec_decode_num_drafts", 0.0) for m in run.metrics.values())
+    if not drafts:
+        return []
+    positions = sorted({int(k.rsplit("_", 1)[1]) for m in run.metrics.values() for k in m
+                        if k.startswith("spec_decode_accepted_pos_")})
+    return [sum(m.get(f"spec_decode_accepted_pos_{i}", 0.0) for m in run.metrics.values()) / drafts
+            for i in positions]
+
+
+def acceptance_regressions(base: Run, cand: Run, objective: Objective) -> list[str]:
+    """Positions where the candidate's drafter is accepted less often than the baseline's.
+
+    Only runs that both use speculative decoding are checked, so a worse drafter rolls back to the incumbent.
+    """
+    b, c = acceptance_per_pos(base), acceptance_per_pos(cand)
+    if not b or not c:
+        return []
+    return [f"acceptance at position {i}: {c[i]:.3f} vs {b[i]:.3f}"
+            for i in range(min(len(b), len(c))) if c[i] < b[i] - objective.acceptance_tolerance]
+
+
 def _setup(run: Run) -> tuple[Any, Any]:
     config = run.manifest.get("config", {})
     return config.get("workload"), (config.get("hardware") or {}).get("name")
@@ -240,7 +263,8 @@ def _setup(run: Run) -> tuple[Any, Any]:
 def compare(base: Run, cand: Run, objective: Objective) -> Comparison:
     """Compare the candidate with the baseline at each concurrency level that both ran.
 
-    The overall verdict is `quality_regression` if an eval score dropped, else `loss` if any level loses or misses an SLO that the baseline met, else `noisy` if any level
+    The overall verdict is `quality_regression` if an eval score dropped, else `acceptance_regression` if the
+    speculative-decoding acceptance dropped at a draft position, else `loss` if any level loses or misses an SLO that the baseline met, else `noisy` if any level
     is noisy, else `win` if any level wins or newly meets the SLOs, else `tie`.
     """
     if _setup(base) != _setup(cand):
@@ -256,6 +280,9 @@ def compare(base: Run, cand: Run, objective: Objective) -> Comparison:
     regressions = quality_regressions(base, cand, objective)
     if regressions:
         return Comparison(levels, "quality_regression", regressions)
+    acceptance = acceptance_regressions(base, cand, objective)
+    if acceptance:
+        return Comparison(levels, "acceptance_regression", acceptance)
     if verdicts & {"loss", "slo_miss"}:
         overall = "loss"
     elif "noisy" in verdicts:
