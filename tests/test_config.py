@@ -80,8 +80,17 @@ def test_commands():
     bench = worker.bench_cmd(data, {"run_id": "r1", "tags": "a,b"})
     assert bench[-3:] == ["--metadata", "run_id=r1", "tags=a,b"]
     assert "--ignore-eos" in bench
-    level = worker.level_cmd(bench, 8, Path("out"), "run=0.json")
+    level = worker.level_cmd(bench, 8, 1002, (Path("out"), "run=0.json"))
     assert level[len(bench) - 3:] == [
         "--max-concurrency", "8", "--save-result", "--result-dir", "out", "--result-filename", "run=0.json",
         "--metadata", "run_id=r1", "tags=a,b",
     ]
+    assert level[level.index("--seed") + 1] == "1002"
+    warmup = worker.level_cmd(bench, 8, 1000, num_prompts=4)
+    assert warmup[warmup.index("--num-prompts") + 1] == "4"
+    assert "--save-result" not in warmup
+
+
+def test_seeds_differ_per_level_and_trial():
+    seeds = [worker.seed_for(0, level, trial) for level in range(3) for trial in (None, 0, 1, 2)]
+    assert len(set(seeds)) == len(seeds)

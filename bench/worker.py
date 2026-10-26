@@ -73,14 +73,26 @@ def bench_cmd(config: dict[str, Any], metadata: dict[str, str]) -> list[str]:
     return [*cmd, "--metadata", *(f"{k}={v}" for k, v in metadata.items())]
 
 
-def level_cmd(base: list[str], concurrency: int, result_dir: Path, result_file: str) -> list[str]:
-    """One `vllm bench serve` call at one concurrency level that saves its result JSON."""
-    return [
-        *base[:base.index("--metadata")],
-        "--max-concurrency", str(concurrency),
-        "--save-result", "--result-dir", str(result_dir), "--result-filename", result_file,
-        *base[base.index("--metadata"):],
-    ]
+def level_cmd(
+    base: list[str], concurrency: int, seed: int, result: tuple[Path, str] | None = None, num_prompts: int | None = None,
+) -> list[str]:
+    """One `vllm bench serve` call at one concurrency level. `result` is (dir, file name) to save the result JSON."""
+    cmd = base[:base.index("--metadata")]
+    cmd[cmd.index("--seed") + 1] = str(seed)
+    if num_prompts is not None:
+        cmd[cmd.index("--num-prompts") + 1] = str(num_prompts)
+    cmd += ["--max-concurrency", str(concurrency)]
+    if result:
+        cmd += ["--save-result", "--result-dir", str(result[0]), "--result-filename", result[1]]
+    return [*cmd, *base[base.index("--metadata"):]]
+
+
+def seed_for(base_seed: int, level: int, trial: int | None) -> int:
+    """A different seed for each (level, trial), so no measured prompt is in the prefix cache from an earlier call.
+
+    `trial=None` gives the warmup seed of the level.
+    """
+    return base_seed + 1000 * level + (0 if trial is None else trial + 1)
 
 
 def metadata(job: dict[str, Any]) -> dict[str, str]:
@@ -177,10 +189,15 @@ def benchmark(job: dict[str, Any], out: Path) -> None:
     base = bench_cmd(config, metadata(job))
     with open(out / "server.log", "w") as server_log, open(out / "bench.log", "w") as bench_log:
         with Server(serve_cmd(config), server_log):
-            for concurrency in config["workload"]["concurrency"]:
-                result_dir = out / "results" / f"c{concurrency}"
+            workload = config["workload"]
+            for level, concurrency in enumerate(workload["concurrency"]):
+                if workload["warmup_prompts"]:
+                    seed = seed_for(workload["seed"], level, None)
+                    run_bench(level_cmd(base, concurrency, seed, num_prompts=workload["warmup_prompts"]), bench_log)
                 for trial in range(config["trials"]):
-                    run_bench(level_cmd(base, concurrency, result_dir, f"run={trial}.json"), bench_log)
+                    seed = seed_for(workload["seed"], level, trial)
+                    result = (out / "results" / f"c{concurrency}", f"run={trial}.json")
+                    run_bench(level_cmd(base, concurrency, seed, result), bench_log)
 
 
 def run(job: dict[str, Any]) -> int:

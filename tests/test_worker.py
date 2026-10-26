@@ -27,6 +27,17 @@ def test_run_writes_results_per_level_and_trial(fake_vllm):
     assert "FLASH_ATTN" in (run / "server.log").read_text()
 
 
+def test_warmup_runs_at_each_level_with_its_own_seed(fake_vllm):
+    job = make_job(["workload.warmup_prompts=3"])
+    assert worker.run(job) == 0
+    benches = [c for c in fake_vllm.calls() if c[:2] == ["bench", "serve"]]
+    warmups = [c for c in benches if "--save-result" not in c]
+    assert [c[c.index("--max-concurrency") + 1] for c in warmups] == ["1", "8"]
+    assert all(c[c.index("--num-prompts") + 1] == "3" for c in warmups)
+    seeds = [c[c.index("--seed") + 1] for c in benches]
+    assert len(set(seeds)) == len(seeds) == 6
+
+
 def test_server_failure_is_recorded(fake_vllm):
     fake_vllm.mode("oom")
     job = make_job()

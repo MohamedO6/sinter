@@ -83,6 +83,7 @@ bench run configs/experiments/<name>.yaml --set vllm_args.max_num_seqs=256 --tag
 - The merge order is: model `vllm_args`, then experiment `overrides`, then `--set`. `--set` can change any resolved value, for example `workload.concurrency=[1,64]`.
 - `--dry-run` prints the resolved config, the `vllm serve` command, and one `vllm bench serve` command per concurrency level. It runs nothing.
 - One run starts one vLLM server. `vllm bench serve` runs each concurrency level `trials` times on that server.
+- At each concurrency level, `warmup_prompts` requests warm the server first. Each warmup and each trial uses its own seed (`seed + 1000 * level + trial + 1`; the warmup uses `seed + 1000 * level`), so no measured prompt is already in the prefix cache.
 - To compare values of a vLLM arg, run `bench run --set` one time for each value. Do not add an experiment file for each value.
 
 ### Run outputs

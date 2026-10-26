@@ -56,8 +56,11 @@ def cmd_run(args: argparse.Namespace) -> int:
         print(json.dumps({
             **job,
             "serve_cmd": worker.serve_cmd(job["config"]),
-            "bench_cmds": [worker.level_cmd(base, c, Path("results") / f"c{c}", "run=<trial>.json")
-                           for c in job["config"]["workload"]["concurrency"]],
+            "bench_cmds": [
+                worker.level_cmd(base, c, worker.seed_for(job["config"]["workload"]["seed"], level, 0),
+                                 (Path("results") / f"c{c}", "run=0.json"))
+                for level, c in enumerate(job["config"]["workload"]["concurrency"])
+            ],
         }, indent=2))
         return 0
 
