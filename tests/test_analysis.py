@@ -143,3 +143,17 @@ def test_acceptance_regression_rolls_back_a_drafter(tmp_path):
     result = analysis.compare(base, cand, Objective())
     assert result.verdict == "acceptance_regression"
     assert result.reasons == ["acceptance at position 1: 0.550 vs 0.600"]
+
+
+def test_compare_record_writes_outcome(tmp_path):
+    import argparse
+
+    from bench import cli
+
+    write_run(tmp_path, "a", {1: [100, 101, 99]}, extra=SETUP)
+    write_run(tmp_path, "b", {1: [110, 111, 109]}, extra={**SETUP, "parent_run_id": "a", "hypothesis": "more seqs"})
+    args = argparse.Namespace(baseline="a", candidate="b", local=str(tmp_path), json=True, record=True)
+    assert cli.cmd_compare(args) == 0
+    outcome = json.loads((tmp_path / "runs/b/outcome.json").read_text())
+    assert outcome["verdict"] == "win" and outcome["baseline_run_id"] == "a"
+    assert outcome["levels"]["1"]["verdict"] == "win"

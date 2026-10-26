@@ -149,3 +149,9 @@ def test_evals_run_once_per_arm_and_write_scores(fake_vllm):
     assert gsm8k["n"] == 10 and gsm8k["correct"] == 1  # the fake always answers 18; problem 0 is 18
     assert json.loads((run / "evals/needle.json").read_text())["score"] == 1.0
     assert "skipped" in json.loads((run / "evals/tools.json").read_text())
+
+
+def test_job_records_lineage():
+    args = argparse.Namespace(experiment=str(EXPERIMENT), set=[], tag=[], parent="r0", hypothesis="h")
+    job = cli.build_job(args)
+    assert (job["parent_run_id"], job["hypothesis"]) == ("r0", "h")

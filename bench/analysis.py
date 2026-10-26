@@ -10,6 +10,7 @@ import math
 import re
 import statistics
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -30,6 +31,7 @@ def t95(df: float) -> float:
 class Store(Protocol):
     def keys(self, prefix: str) -> list[str]: ...
     def read(self, key: str) -> bytes: ...
+    def write(self, key: str, data: bytes) -> None: ...
 
 
 class S3Store:
@@ -292,3 +294,10 @@ def compare(base: Run, cand: Run, objective: Objective) -> Comparison:
     else:
         overall = "tie"
     return Comparison(levels, overall)
+
+
+def record_outcome(store: Store, cand: Run, base: Run, result: Comparison, decided_by: str, **extra: Any) -> None:
+    """Write `runs/<candidate>/outcome.json`: the verdict against the baseline. The manifest stays as the worker wrote it."""
+    outcome = {"run_id": cand.run_id, "baseline_run_id": base.run_id, **result.summary(), "decided_by": decided_by,
+               "decided_at": datetime.now(timezone.utc).isoformat(), **extra}
+    store.write(f"runs/{cand.run_id}/outcome.json", json.dumps(outcome, indent=2).encode())

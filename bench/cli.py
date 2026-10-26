@@ -36,6 +36,8 @@ def build_job(args: argparse.Namespace, now: datetime | None = None) -> dict[str
         "objective": experiment.objective.model_dump(),
         "evals": experiment.evals.model_dump(),
         "git": _git(),
+        "parent_run_id": getattr(args, "parent", None),
+        "hypothesis": getattr(args, "hypothesis", None),
     }
 
 
@@ -147,6 +149,8 @@ def cmd_compare(args: argparse.Namespace) -> int:
     store = _store(args)
     base, cand = analysis.load_run(store, args.baseline), analysis.load_run(store, args.candidate)
     result = analysis.compare(base, cand, _objective(cand))
+    if args.record:
+        analysis.record_outcome(store, cand, base, result, decided_by="bench compare")
     if args.json:
         print(json.dumps(result.summary(), indent=2))
         return 0
@@ -167,6 +171,8 @@ def main() -> None:
                      help="Override a resolved value, for example vllm_args.max_num_seqs=256. Repeatable.")
     run.add_argument("--tag", action="append", default=[], help="Label for queries. Repeatable.")
     run.add_argument("--dry-run", action="store_true", help="Print the resolved job and commands. Run nothing.")
+    run.add_argument("--parent", metavar="RUN_ID", help="The run that this run changes, for lineage queries.")
+    run.add_argument("--hypothesis", help="Why this change should help, for lineage queries.")
     run.add_argument("--paired", action="store_true",
                      help="Also run the experiment without --set as a baseline on the same host, in alternating rounds.")
     report = sub.add_parser("report", help="Print the statistics of one run per concurrency level.")
@@ -177,6 +183,7 @@ def main() -> None:
     compare.add_argument("candidate")
     compare.add_argument("--local", metavar="DIR", help="Read runs from DIR/runs/ instead of S3.")
     compare.add_argument("--json", action="store_true", help="Print the comparison as JSON.")
+    compare.add_argument("--record", action="store_true", help="Write the verdict to the candidate's outcome.json.")
     args = parser.parse_args()
     sys.exit({"run": cmd_run, "report": cmd_report, "compare": cmd_compare}[args.command](args))
 

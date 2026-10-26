@@ -106,6 +106,7 @@ bench run configs/experiments/<name>.yaml --set vllm_args.max_num_seqs=256 --tag
 - One run starts one vLLM server. `vllm bench serve` runs each concurrency level `trials` times on that server.
 - At each concurrency level, `warmup_prompts` requests warm the server first. Each warmup and each trial uses its own seed (`seed + 1000 * level + trial + 1`; the warmup uses `seed + 1000 * level`), so no measured prompt is already in the prefix cache.
 - To compare values of a vLLM arg, run `bench run --set` one time for each value. Do not add an experiment file for each value.
+- `--parent <run_id>` and `--hypothesis "..."` record which run this one changes and why. `bench compare --record` writes the verdict to the candidate's `outcome.json`.
 - `--paired` also runs the experiment without `--set` as a baseline on the same host. The arms alternate in rounds (AB, BA, AB, ...), one trial per arm per round, and each arm starts its own server each round. Timings from different hosts do not compare, so use `--paired` for any A/B decision. The run IDs end in `-base` and `-cand`, and both manifests have the same `pair_id`. If one arm fails, the other continues.
 
 ### Run outputs
@@ -126,6 +127,7 @@ s3://$BENCH_S3_BUCKET/runs/<run_id>/
   results/c<concurrency>/metrics.json  # /metrics deltas over the level's trials: prefix-cache hit rate,
                                        # preemptions, speculative-decoding acceptance per position
   evals/<task>.json                # eval score, item count, and the first failures
+  outcome.json                     # the verdict against a baseline, written by bench compare --record or a search
 ```
 
 The worker records failed runs too, with `status: failed`, the error, and `failure.kind`: `oom`, `startup_timeout`, `startup_failure`, `bench_failure`, or `unknown`.
@@ -200,6 +202,20 @@ Eval scores per run:
 SELECT regexp_extract(filename, 'runs/([^/]+)/', 1) AS run_id, task, score, n, skipped
 FROM read_json_auto('s3://<bucket>/runs/*/evals/*.json', filename = true, union_by_name = true)
 ORDER BY run_id, task;
+```
+
+The lineage of a run, from the root, with each verdict. (`read_json_auto` fails until at least one `outcome.json` exists.)
+
+```sql
+WITH RECURSIVE
+  m AS (SELECT run_id, parent_run_id, hypothesis FROM read_json_auto('s3://<bucket>/runs/*/manifest.json', union_by_name = true)),
+  o AS (SELECT run_id, verdict FROM read_json_auto('s3://<bucket>/runs/*/outcome.json', union_by_name = true)),
+  lineage AS (
+    SELECT run_id, parent_run_id, hypothesis, 0 AS depth FROM m WHERE run_id = '<run_id>'
+    UNION ALL
+    SELECT m.run_id, m.parent_run_id, m.hypothesis, depth + 1 FROM m JOIN lineage l ON m.run_id = l.parent_run_id
+  )
+SELECT lineage.*, o.verdict FROM lineage LEFT JOIN o USING (run_id) ORDER BY depth DESC;
 ```
 
 GPU-hours and dollars per tag:
