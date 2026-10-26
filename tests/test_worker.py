@@ -45,3 +45,14 @@ def test_server_failure_is_recorded(fake_vllm):
     manifest = json.loads((fake_vllm.run_dir(job["run_id"]) / "manifest.json").read_text())
     assert manifest["status"] == "failed"
     assert "exited with 1 before it was ready" in manifest["error"]
+
+
+def test_manifest_has_gpu_fingerprint_and_clock_lock_result(fake_vllm):
+    job = make_job()
+    assert worker.run(job) == 0
+    manifest = json.loads((fake_vllm.run_dir(job["run_id"]) / "manifest.json").read_text())
+    gpu = manifest["env"]["gpus"][0]
+    assert gpu["uuid"] == "GPU-abc"
+    assert gpu["clocks.max.sm"] == "1980"
+    assert manifest["env"]["hostname"]
+    assert manifest["clocks"] == {"locked": False, "error": "Insufficient permissions"}

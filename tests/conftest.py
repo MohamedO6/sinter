@@ -27,6 +27,15 @@ class FakeVllm:
         script = bin_dir / "vllm"
         script.write_text(f"#!/bin/sh\nexec {sys.executable} {Path(__file__).parent / 'fake_vllm.py'} \"$@\"\n")
         script.chmod(0o755)
+        smi = bin_dir / "nvidia-smi"
+        smi.write_text(
+            "#!/bin/sh\n"
+            'case "$1" in\n'
+            '  --query-gpu=*) echo "NVIDIA H100 80GB HBM3, GPU-abc, 00000000:18:00.0, 570.1, 81559, 1980, 1980, 2619, 700.00, Enabled, Enabled";;\n'
+            '  *) echo "Insufficient permissions" >&2; exit 4;;\n'
+            "esac\n"
+        )
+        smi.chmod(0o755)
         self.calls_path = tmp_path / "calls.jsonl"
         self.s3 = tmp_path / "s3"
         monkeypatch.setenv("PATH", f"{bin_dir}:{os.environ['PATH']}")

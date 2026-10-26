@@ -92,8 +92,9 @@ The run ID is `<UTC time>-<model>-<hardware>-<spec_hash[:6]>`. `spec_hash` is a 
 
 ```
 s3://$BENCH_S3_BUCKET/runs/<run_id>/
-  manifest.json                    # config, overrides, tags, spec_hash, git commit, status, error,
-                                   # vLLM/torch/CUDA versions, GPUs, duration
+  manifest.json                    # config, overrides, tags, spec_hash, git commit, status, error, duration,
+                                   # vLLM/torch/CUDA versions, host and Modal IDs, GPUs (UUID, clocks,
+                                   # power limit, ECC), and whether the GPU clocks were locked
   server.log                       # vllm serve output
   bench.log                        # vllm bench serve commands and output
   results/c<concurrency>/run=<n>.json   # vllm bench serve result, with the run labels

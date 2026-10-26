@@ -7,6 +7,8 @@ The worker starts `vllm serve`, waits for it, and runs `vllm bench serve` for ea
 from __future__ import annotations
 
 import json
+import os
+import socket
 import subprocess
 import sys
 import time
@@ -108,8 +110,24 @@ def metadata(job: dict[str, Any]) -> dict[str, str]:
     }
 
 
+GPU_FIELDS = [
+    "name", "uuid", "pci.bus_id", "driver_version", "memory.total", "clocks.sm", "clocks.max.sm", "clocks.mem",
+    "power.limit", "ecc.mode.current", "persistence_mode",
+]
+HOST_ENV = ["MODAL_TASK_ID", "MODAL_IMAGE_ID", "MODAL_REGION", "MODAL_CLOUD_PROVIDER"]
+
+
+def gpu_info() -> list[dict[str, str]]:
+    out = subprocess.run(
+        ["nvidia-smi", f"--query-gpu={','.join(GPU_FIELDS)}", "--format=csv,noheader,nounits"],
+        capture_output=True, text=True, check=True,
+    ).stdout
+    return [dict(zip(GPU_FIELDS, (v.strip() for v in line.split(",")))) for line in out.splitlines() if line.strip()]
+
+
 def fingerprint() -> dict[str, Any]:
-    env: dict[str, Any] = {}
+    """Software versions, GPUs, and host IDs. The GPU UUIDs identify the physical GPUs across runs."""
+    env: dict[str, Any] = {"hostname": socket.gethostname(), **{k: os.environ[k] for k in HOST_ENV if k in os.environ}}
     try:
         import torch
         import vllm
@@ -118,14 +136,25 @@ def fingerprint() -> dict[str, Any]:
     except Exception as e:
         env["import_error"] = repr(e)
     try:
-        out = subprocess.run(
-            ["nvidia-smi", "--query-gpu=name,driver_version,memory.total", "--format=csv,noheader"],
-            capture_output=True, text=True, check=True,
-        ).stdout
-        env["gpus"] = [line.strip() for line in out.splitlines() if line.strip()]
+        env["gpus"] = gpu_info()
     except Exception as e:
         env["nvidia_smi_error"] = repr(e)
     return env
+
+
+def lock_clocks(gpus: list[dict[str, str]]) -> dict[str, Any]:
+    """Try to lock the SM clock of each GPU at its max. Most cloud hosts do not allow it."""
+    if not gpus:
+        return {"locked": False, "error": "no GPU info"}
+    clock = min(int(g["clocks.max.sm"]) for g in gpus)
+    proc = subprocess.run(["nvidia-smi", "--lock-gpu-clocks", f"{clock},{clock}"], capture_output=True, text=True)
+    if proc.returncode != 0:
+        return {"locked": False, "error": (proc.stdout + proc.stderr).strip()}
+    return {"locked": True, "sm_clock_mhz": clock}
+
+
+def unlock_clocks() -> None:
+    subprocess.run(["nvidia-smi", "--reset-gpu-clocks"], capture_output=True)
 
 
 def upload_dir(local: Path, bucket: str, prefix: str) -> None:
@@ -208,7 +237,12 @@ def run(job: dict[str, Any]) -> int:
     manifest.update(status="failed", error=None, started_at=datetime.now(timezone.utc).isoformat())
     try:
         manifest["env"] = fingerprint()
-        benchmark(job, out)
+        manifest["clocks"] = lock_clocks(manifest["env"].get("gpus", []))
+        try:
+            benchmark(job, out)
+        finally:
+            if manifest["clocks"]["locked"]:
+                unlock_clocks()
         manifest["status"] = "succeeded"
     except Exception:
         manifest["error"] = traceback.format_exc()
