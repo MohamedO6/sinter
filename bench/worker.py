@@ -18,12 +18,13 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import IO, Any
 
-from bench import evals, runtime
+from bench import evals, overlays, runtime
 
 PORT = 8000
 SERVER_READY_TIMEOUT_S = 3600
 POLL_INTERVAL_S = 2.0
 OUT_ROOT = Path("/tmp/bench")
+OVERLAY_ROOT: Path | None = None  # where overlays go; None means the site-packages of the installed vllm
 
 
 def to_flags(args: dict[str, Any]) -> list[str]:
@@ -206,13 +207,14 @@ def classify_failure(exc: BaseException, server_log: str) -> dict[str, str]:
 class Server:
     """`vllm serve` in a child process, with its output in `log`."""
 
-    def __init__(self, cmd: list[str], log: IO[str]):
+    def __init__(self, cmd: list[str], log: IO[str], env: dict[str, str] | None = None):
         self.cmd = cmd
         self.log = log
+        self.env = env
         self.proc: subprocess.Popen[str] | None = None
 
     def __enter__(self) -> Server:
-        self.proc = subprocess.Popen(self.cmd, stdout=self.log, stderr=subprocess.STDOUT, text=True)
+        self.proc = subprocess.Popen(self.cmd, stdout=self.log, stderr=subprocess.STDOUT, text=True, env=self.env)
         deadline = time.monotonic() + SERVER_READY_TIMEOUT_S
         while time.monotonic() < deadline:
             if self.proc.poll() is not None:
@@ -278,8 +280,11 @@ def benchmark(job: dict[str, Any], out: Path, trials: list[int], run_evals: bool
     dataset = config["workload"].get("dataset_path")
     base = bench_cmd(config, metadata(job), fetch_dataset(dataset) if dataset else None)
     deltas: dict[int, dict[str, float]] = {}
+    files = config.get("overlays") or []
+    # A changed kernel must not reuse compiled graphs from the shared vllm-cache volume.
+    env = {**os.environ, "VLLM_DISABLE_COMPILE_CACHE": "1"} if files else None
     with open(out / "server.log", "a") as server_log, open(out / "bench.log", "a") as bench_log:
-        with Server(serve_cmd(config), server_log):
+        with overlays.applied(files, OVERLAY_ROOT), Server(serve_cmd(config), server_log, env):
             workload = config["workload"]
             for level, concurrency in enumerate(workload["concurrency"]):
                 if workload["warmup_prompts"]:

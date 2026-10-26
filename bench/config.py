@@ -12,6 +12,8 @@ from typing import Any, Literal, Sequence
 import yaml
 from pydantic import BaseModel, ConfigDict
 
+from bench import overlays as ovl
+
 
 class _Strict(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -95,6 +97,7 @@ class Experiment(_Strict):
     tags: list[str] = []
     objective: Objective = Objective()
     evals: Evals = Evals()
+    overlays: dict[str, str] = {}  # site-packages target -> source file, relative to the repo root
 
 
 OPTIONAL_HASH_FIELDS = [("workload", "dataset_path"), ("workload", "input_len")]
@@ -109,9 +112,14 @@ class RunConfig(_Strict):
     image: str
     trials: int
     vllm_args: dict[str, Any]
+    overlays: list[dict[str, Any]] = []  # target, source, sha256, content; see bench/overlays.py
 
     def spec_hash(self) -> str:
         data = self.model_dump(exclude={"trials": True, "hardware": {"usd_per_gpu_hour"}})
+        if data["overlays"]:
+            data["overlays"] = [{"target": o["target"], "sha256": o["sha256"]} for o in data["overlays"]]
+        else:
+            data.pop("overlays")
         # Optional fields that are unset stay out of the hash, so adding such a field keeps the old hashes.
         for section, key in OPTIONAL_HASH_FIELDS:
             if data[section].get(key) is None:
@@ -179,6 +187,7 @@ def resolve(experiment_path: Path, sets: Sequence[str] = ()) -> tuple[RunConfig,
         "image": experiment.image,
         "trials": experiment.trials,
         "vllm_args": model.vllm_args,
+        "overlays": ovl.resolve(root.parent, experiment.overlays),
     }
     data = deep_merge(data, experiment.overrides)
     data = deep_merge(data, cli_overrides)

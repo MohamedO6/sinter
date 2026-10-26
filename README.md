@@ -34,6 +34,7 @@ bench/
   search.py       # bench search: proposers and the search loop
   promote.py      # bench promote: write a search's winner to the configs and open a PR
   traces.py       # bench traces: request logs to a custom-workload prompt file
+  overlays.py     # kernel overlays: repo files that replace vLLM files for one server
   evals.py        # quality checks against the live server
   gsm8k_data.py   # fixed GSM8K subset for evals
 configs/
@@ -110,6 +111,15 @@ concurrency: [8, 32, 64]
 ```
 
 `bench traces <request-log.jsonl> <prompts.jsonl>` turns a request log into that file: one OpenAI-style chat or completion request per line, optionally as `{"request": ..., "response": ...}`. The output length comes from `usage.completion_tokens`, `output_tokens`, or `max_tokens`. A multi-turn chat becomes one prompt. Upload the file with `aws s3 cp`. The worker downloads it once per host and records its SHA-256 in the manifest as `dataset_sha256`. Each trial samples the file with its own seed.
+
+An experiment can replace files of the installed vLLM with files from this repo, for example a candidate Triton kernel:
+
+```yaml
+overlays:                  # site-packages target: source file, relative to the repo root
+  vllm/model_executor/layers/layernorm.py: kernels/layernorm_fused.py
+```
+
+The worker writes each overlay before it starts the server, and restores the original after the server stops, so each arm of a pair runs its own code. The target, and the SHA-256 of the source, are part of `spec_hash`. With overlays, the server runs with `VLLM_DISABLE_COMPILE_CACHE=1`, so it does not reuse compiled graphs from the `vllm-cache` volume. An overlay replaces Python files only; a CUDA kernel that needs a build needs a new image. Use `--set experiment.overlays=...` with `--paired`, or `experiment.overlays` in a search space, so the paired compare and the evals gate each kernel end to end.
 
 ### Run
 

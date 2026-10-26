@@ -3,6 +3,7 @@
 `vllm serve` serves /health, /metrics, and canned chat completions. `vllm bench serve` writes a result JSON like the real one.
 Each call appends its argv to $FAKE_VLLM_CALLS. $FAKE_VLLM_MODE changes the behavior:
 `oom` makes `vllm serve` fail like a CUDA OOM; `oom:<arg>` does so only when `<arg>` is in its argv.
+$FAKE_VLLM_SHOW_FILE makes `vllm serve` print that file, to check overlays.
 """
 
 from __future__ import annotations
@@ -21,6 +22,10 @@ def arg(argv: list[str], name: str, default: str | None = None) -> str | None:
 
 def serve(argv: list[str]) -> int:
     print("INFO Using FLASH_ATTN backend.", flush=True)
+    check = os.environ.get("FAKE_VLLM_SHOW_FILE")
+    if check:
+        text = open(check).read() if os.path.exists(check) else "<missing>"
+        print(f"FILE {text} COMPILE_CACHE_OFF={os.environ.get('VLLM_DISABLE_COMPILE_CACHE')}", flush=True)
     print("INFO Initializing a V1 LLM engine with config: quantization=fp8, enforce_eager=False, ...", flush=True)
     print("INFO GPU KV cache size: 123,456 tokens", flush=True)
     print("INFO Graph capturing finished in 12 secs, took 0.50 GiB", flush=True)
