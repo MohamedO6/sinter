@@ -31,6 +31,7 @@ class Hardware(_Strict):
     name: str
     gpu: str
     gpu_count: int = 1
+    usd_per_gpu_hour: float | None = None  # for cost records only; not part of spec_hash
 
 
 class Workload(_Strict):
@@ -82,7 +83,7 @@ class RunConfig(_Strict):
     vllm_args: dict[str, Any]
 
     def spec_hash(self) -> str:
-        data = self.model_dump(exclude={"trials"})
+        data = self.model_dump(exclude={"trials": True, "hardware": {"usd_per_gpu_hour"}})
         canonical = json.dumps(data, sort_keys=True, separators=(",", ":"))
         return hashlib.sha256(canonical.encode()).hexdigest()
 

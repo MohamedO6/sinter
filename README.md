@@ -51,6 +51,7 @@ vllm_args:
 # configs/hardware/h100x1.yaml
 gpu: H100
 gpu_count: 1
+# usd_per_gpu_hour: <price>  # optional; for cost records, not part of spec_hash
 
 # configs/workloads/random-1k-in-256-out.yaml
 input_len: 1024
@@ -103,7 +104,8 @@ s3://$BENCH_S3_BUCKET/runs/<run_id>/
                                    # vLLM/torch/CUDA versions, host and Modal IDs, GPUs (UUID, clocks,
                                    # power limit, ECC), whether the GPU clocks were locked, and `runtime`:
                                    # attention backend, quantization, KV cache size, and CUDA graph
-                                   # capture, read from server.log
+                                   # capture, read from server.log; `cost`: the time the run held the GPUs,
+                                   # GPU-hours, and dollars when the hardware file has a price
   server.log                       # vllm serve output
   bench.log                        # vllm bench serve commands and output
   results/c<concurrency>/run=<n>.json   # vllm bench serve result, with the run labels
@@ -175,6 +177,14 @@ FROM read_json_auto('s3://<bucket>/runs/*/results/*/run=*.json', union_by_name =
 WHERE model = 'qwen3.8-27b-fp8'
 GROUP BY ALL
 ORDER BY run_id, max_concurrency;
+```
+
+GPU-hours and dollars per tag:
+
+```sql
+SELECT tag, count(*) AS runs, sum(cost.gpu_hours) AS gpu_hours, sum(cost.usd) AS usd
+FROM (SELECT unnest(tags) AS tag, cost FROM read_json_auto('s3://<bucket>/runs/*/manifest.json', union_by_name = true))
+GROUP BY tag ORDER BY gpu_hours DESC;
 ```
 
 To read only the runs of one month, use the run ID prefix: `runs/202610*/...`.

@@ -94,3 +94,9 @@ def test_commands():
 def test_seeds_differ_per_level_and_trial():
     seeds = [worker.seed_for(0, level, trial) for level in range(3) for trial in (None, 0, 1, 2)]
     assert len(set(seeds)) == len(seeds)
+
+
+def test_price_is_not_part_of_the_hash():
+    a, _, _ = cfg.resolve(EXPERIMENT)
+    b, _, _ = cfg.resolve(EXPERIMENT, ["hardware.usd_per_gpu_hour=3.5"])
+    assert a.spec_hash() == b.spec_hash()

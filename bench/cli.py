@@ -136,6 +136,9 @@ def cmd_report(args: argparse.Namespace) -> int:
         flags = [*(["noisy"] if s.noisy else []), *(f"slo:{m}" for m in s.slo_misses)]
         print(f"{s.concurrency:>6} {s.n:>3} {s.mean:>12.2f} {s.cv:>7.2%}  {' '.join(flags)}")
     print(f"best feasible: c{best.concurrency} {best.mean:.2f}" if best else "best feasible: none")
+    cost = run.manifest.get("cost") or {}
+    if cost:
+        print(f"cost: {cost['gpu_hours']:.3f} GPU-hours" + (f", ${cost['usd']:.2f}" if cost.get("usd") is not None else ""))
     return 0
 
 

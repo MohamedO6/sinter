@@ -271,6 +271,14 @@ def benchmark(job: dict[str, Any], out: Path, trials: list[int]) -> dict[int, di
     return deltas
 
 
+def cost(hardware: dict[str, Any], busy_s: float) -> dict[str, Any]:
+    """GPU-hours of the time this run held the GPUs, and dollars when the hardware file has a price."""
+    gpu_hours = busy_s / 3600 * hardware["gpu_count"]
+    price = hardware.get("usd_per_gpu_hour")
+    return {"busy_s": round(busy_s, 1), "gpu_hours": round(gpu_hours, 4),
+            "usd": round(gpu_hours * price, 2) if price is not None else None}
+
+
 class Arm:
     """The outputs and the manifest of one run while it executes."""
 
@@ -280,6 +288,7 @@ class Arm:
         self.out.mkdir(parents=True, exist_ok=True)
         self.start = time.monotonic()
         self.deltas: dict[int, dict[str, float]] = {}
+        self.busy_s = 0.0
         self.manifest = {k: v for k, v in job.items() if k != "bucket"}
         self.manifest.update(status="running", error=None, started_at=datetime.now(timezone.utc).isoformat(),
                              env=env, clocks=clocks)
@@ -287,11 +296,14 @@ class Arm:
     def run_trials(self, trials: list[int]) -> None:
         if self.manifest["status"] == "failed":
             return
+        start = time.monotonic()
         try:
             for c, d in benchmark(self.job, self.out, trials).items():
                 self.deltas[c] = runtime.add(self.deltas.get(c, {}), d)
         except Exception as e:
             self.fail(e)
+        finally:
+            self.busy_s += time.monotonic() - start
 
     def fail(self, e: BaseException) -> None:
         log = self.out / "server.log"
@@ -307,6 +319,7 @@ class Arm:
                 (self.out / "results" / f"c{c}" / "metrics.json").write_text(json.dumps(runtime.derive(d), indent=2))
         manifest["finished_at"] = datetime.now(timezone.utc).isoformat()
         manifest["duration_s"] = round(time.monotonic() - self.start, 1)
+        manifest["cost"] = cost(self.job["config"]["hardware"], self.busy_s)
         (self.out / "manifest.json").write_text(json.dumps(manifest, indent=2))
         upload_dir(self.out, self.job["bucket"], f"runs/{self.job['run_id']}/")
         print(json.dumps({"run_id": self.job["run_id"], "status": manifest["status"], "error": manifest["error"]}))

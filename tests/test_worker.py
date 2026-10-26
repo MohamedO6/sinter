@@ -124,3 +124,15 @@ def test_failed_arm_does_not_stop_the_other(fake_vllm):
     assert base["status"] == "succeeded"
     assert cand["status"] == "failed" and cand["failure"]["kind"] == "oom"
     assert len([c for c in fake_vllm.calls() if c[0] == "serve" and "--max-num-seqs" in c]) == 1
+
+
+def test_cost_uses_busy_time_and_price():
+    assert worker.cost({"gpu_count": 8, "usd_per_gpu_hour": 2.0}, 1800) == {"busy_s": 1800, "gpu_hours": 4.0, "usd": 8.0}
+    assert worker.cost({"gpu_count": 1}, 36)["usd"] is None
+
+
+def test_manifest_records_cost(fake_vllm):
+    job = make_job(["hardware.usd_per_gpu_hour=1.0"])
+    assert worker.run(job) == 0
+    cost = json.loads((fake_vllm.run_dir(job["run_id"]) / "manifest.json").read_text())["cost"]
+    assert cost["busy_s"] > 0 and cost["usd"] is not None
