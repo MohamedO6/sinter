@@ -25,6 +25,9 @@ The design is in the Benchmarks section of [`README.md`](README.md).
 - Never commit run outputs (logs, metrics, raw results) to git. They go to S3.
 - Change `vllm_args` with `bench run --set`, not with a new experiment file. Add `--tag` so the runs are easy to query.
 - Run `bench run --dry-run` before a real run. A real run uses paid GPUs.
+- Decide an A/B change with `bench run --paired` and `bench compare`. Timings from different hosts do not compare.
+- Read the `serving-tuning-lessons` skill before you propose a config change.
+- Run `bench search --dry-run` before a real search. A search uses paid GPUs, and the `llm` proposer uses API credits.
 - To read results, use the DuckDB queries in `README.md`. Open `server.log` and `bench.log` only when a run fails.
 - Run `uv run pytest` after a change to `bench/`.
 
