@@ -1,0 +1,187 @@
+"""`bench search`: propose a change, run it paired against the incumbent on one host, and keep it if it wins.
+
+The proposer only returns a point in the search space. The workloads, the evaluator, and the baseline are fixed by the
+search config, and every verdict is recomputed from the raw run files.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import random
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Callable
+
+from bench import analysis
+from bench import config as cfg
+
+Point = dict[str, Any]
+
+
+@dataclass
+class Proposal:
+    point: Point  # a value for space keys; a key that is left out keeps the experiment's value
+    hypothesis: str | None = None
+    meta: dict[str, Any] = field(default_factory=dict)
+
+
+def point_key(point: Point) -> str:
+    return json.dumps(point, sort_keys=True)
+
+
+def to_sets(point: Point) -> list[str]:
+    return [f"{k}={json.dumps(v)}" for k, v in sorted(point.items())]
+
+
+class RandomProposer:
+    def __init__(self, space: dict[str, list[Any]], seed: int):
+        self.space = space
+        self.rng = random.Random(seed)
+
+    def propose(self, incumbent: Point, seen: dict[str, Any]) -> Proposal | None:
+        for _ in range(1000):
+            point = {k: self.rng.choice(v) for k, v in self.space.items()}
+            if point_key(point) not in seen:
+                return Proposal(point)
+        return None
+
+    def observe(self, proposal: Proposal, score: float | None) -> None:
+        pass
+
+
+class TpeProposer:
+    """Optuna's TPE over the index of each value, so any value type works. `score` is relative to the experiment."""
+
+    def __init__(self, space: dict[str, list[Any]], seed: int):
+        import optuna
+
+        optuna.logging.set_verbosity(optuna.logging.WARNING)
+        self.space = space
+        self.optuna = optuna
+        self.study = optuna.create_study(direction="maximize", sampler=optuna.samplers.TPESampler(seed=seed))
+
+    def propose(self, incumbent: Point, seen: dict[str, Any]) -> Proposal | None:
+        for _ in range(100):
+            trial = self.study.ask()
+            point = {k: v[trial.suggest_categorical(k, list(range(len(v))))] for k, v in self.space.items()}
+            if point_key(point) not in seen:
+                return Proposal(point, meta={"trial": trial})
+            self._tell(trial, seen[point_key(point)])
+        return None
+
+    def observe(self, proposal: Proposal, score: float | None) -> None:
+        self._tell(proposal.meta["trial"], score)
+
+    def _tell(self, trial: Any, score: float | None) -> None:
+        if score is None:
+            self.study.tell(trial, state=self.optuna.trial.TrialState.FAIL)
+        else:
+            self.study.tell(trial, score)
+
+
+PROPOSERS: dict[str, Callable[[dict[str, list[Any]], int], Any]] = {"random": RandomProposer, "tpe": TpeProposer}
+
+
+def relative_score(base: analysis.Run, cand: analysis.Run, objective: cfg.Objective) -> float | None:
+    """How much better the candidate's goodput is than its baseline's, as a ratio. None if either has no feasible level."""
+    b = analysis.best_feasible(analysis.run_stats(base, objective), objective)
+    c = analysis.best_feasible(analysis.run_stats(cand, objective), objective)
+    if not b or not c or not b.mean or not c.mean:
+        return None
+    return c.mean / b.mean if objective.direction == "maximize" else b.mean / c.mean
+
+
+class Searcher:
+    def __init__(self, search: cfg.Search, experiment_path: Path, store: analysis.Store,
+                 launch: Callable[[dict[str, Any]], int], search_id: str | None = None):
+        self.search = search
+        self.experiment_path = experiment_path
+        self.store = store
+        self.launch = launch
+        self.search_id = search_id or f"{datetime.now(timezone.utc):%Y%m%d-%H%M%S}-{search.name}"
+        self.proposer = PROPOSERS[search.proposer](search.space, search.seed)
+        self.ledger: list[dict[str, Any]] = []
+        self.incumbent: Point = {}
+        self.incumbent_score = 1.0  # goodput relative to the experiment with no changes
+        self.incumbent_run_id: str | None = None
+        self.gpu_hours = 0.0
+
+    def make_pair(self, base: Point, cand: Point, hypothesis: str | None, extra_sets: list[str] = []) -> dict[str, Any]:
+        from bench import cli
+
+        now = datetime.now(timezone.utc)
+        tags = ["search", self.search.name, *self.search.tags]
+
+        def job(point: Point, **lineage: Any) -> dict[str, Any]:
+            args = argparse.Namespace(experiment=str(self.experiment_path), set=[*to_sets(point), *extra_sets],
+                                      tag=tags, **lineage)
+            return {**cli.build_job(args, now), "search_id": self.search_id}
+
+        return cli.build_pair(job(base, parent=None, hypothesis=None),
+                              job(cand, parent=self.incumbent_run_id, hypothesis=hypothesis))
+
+    def evaluate(self, base: Point, cand: Point, hypothesis: str | None,
+                 extra_sets: list[str] = []) -> tuple[analysis.Comparison, analysis.Run | None, analysis.Run | None]:
+        """Run one pair and compare it. The runs are None when a manifest is missing."""
+        pair = self.make_pair(base, cand, hypothesis, extra_sets)
+        self.launch(pair)
+        try:
+            b, c = (analysis.load_run(self.store, j["run_id"]) for j in pair["runs"])
+        except FileNotFoundError as e:
+            return analysis.Comparison([], "incomparable", [str(e)]), None, None
+        self.gpu_hours += sum((r.manifest.get("cost") or {}).get("gpu_hours", 0.0) for r in (b, c))
+        objective = cfg.Objective(**c.manifest.get("objective", {}))
+        return analysis.compare(b, c, objective), b, c
+
+    def step(self, seen: dict[str, Any]) -> bool:
+        """Propose and evaluate one candidate. Returns False when the proposer has nothing left."""
+        proposal = self.proposer.propose(self.incumbent, seen)
+        if proposal is None:
+            return False
+        point = proposal.point
+        result, base, cand = self.evaluate(self.incumbent, point, proposal.hypothesis)
+        entry: dict[str, Any] = {
+            "i": len(self.ledger), "point": point, "hypothesis": proposal.hypothesis, "incumbent": self.incumbent,
+            "base_run_id": base.run_id if base else None, "cand_run_id": cand.run_id if cand else None,
+            "verdict": result.verdict, "reasons": result.reasons, "accepted": False, "score": None,
+        }
+        if cand and cand.manifest.get("status") == "failed":
+            entry["failure"] = cand.manifest.get("failure")
+        score = None
+        if base and cand:
+            ratio = relative_score(base, cand, cfg.Objective(**cand.manifest.get("objective", {})))
+            score = self.incumbent_score * ratio if ratio is not None else None
+            entry["score"] = score
+        if result.verdict == "win":
+            entry["accepted"] = True
+            self.incumbent, self.incumbent_run_id = point, cand.run_id
+            self.incumbent_score = score if score is not None else self.incumbent_score
+        if base and cand:
+            analysis.record_outcome(self.store, cand, base, result, decided_by=f"bench search {self.search_id}",
+                                    search_id=self.search_id, accepted=entry["accepted"])
+        seen[point_key(point)] = score
+        self.proposer.observe(proposal, score)
+        self.ledger.append(entry)
+        self.save()
+        return True
+
+    def run(self) -> dict[str, Any]:
+        seen: dict[str, Any] = {point_key({}): 1.0}
+        while len(self.ledger) < self.search.max_candidates and self.gpu_hours < self.search.budget_gpu_hours:
+            if not self.step(seen):
+                break
+        return self.save(final=True)
+
+    def save(self, final: bool = False) -> dict[str, Any]:
+        summary = {
+            "search_id": self.search_id, "search": self.search.model_dump(), "done": final,
+            "incumbent": self.incumbent, "incumbent_run_id": self.incumbent_run_id,
+            "incumbent_score": self.incumbent_score, "gpu_hours": round(self.gpu_hours, 4),
+            "candidates": len(self.ledger), "accepted": sum(e["accepted"] for e in self.ledger),
+        }
+        prefix = f"searches/{self.search_id}/"
+        self.store.write(prefix + "ledger.json", json.dumps(self.ledger, indent=2, default=str).encode())
+        self.store.write(prefix + "summary.json", json.dumps(summary, indent=2).encode())
+        return summary

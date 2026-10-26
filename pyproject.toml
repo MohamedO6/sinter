@@ -5,6 +5,7 @@ requires-python = ">=3.11"
 dependencies = [
     "boto3",
     "modal",
+    "optuna",
     "pydantic>=2",
     "pyyaml",
 ]

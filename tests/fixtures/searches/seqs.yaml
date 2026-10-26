@@ -1,0 +1,6 @@
+experiment: tiny
+space:
+  vllm_args.max_num_seqs: [32, 64, 128]
+proposer: random
+budget_gpu_hours: 10
+max_candidates: 3

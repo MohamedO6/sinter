@@ -31,13 +31,15 @@ bench/
   modal_app.py    # starts the worker in a Modal Sandbox
   runtime.py      # /metrics counters and server log facts
   analysis.py     # load runs from S3, statistics per level, bench compare
+  search.py       # bench search: proposers and the search loop
   evals.py        # quality checks against the live server
   gsm8k_data.py   # fixed GSM8K subset for evals
 configs/
   models/         # hf_repo, revision, vllm_args
   hardware/       # gpu, gpu_count
   workloads/      # dataset, input_len, output_len, num_prompts, concurrency, seed, ignore_eos, warmup_prompts
-  experiments/    # model, hardware, workload, image, trials, overrides, tags
+  experiments/    # model, hardware, workload, image, trials, overrides, tags, objective, evals
+  searches/       # experiment, space, proposer, budget
 tests/
 ```
 
@@ -110,6 +112,29 @@ bench run configs/experiments/<name>.yaml --set vllm_args.max_num_seqs=256 --tag
 - `--parent <run_id>` and `--hypothesis "..."` record which run this one changes and why. `bench compare --record` writes the verdict to the candidate's `outcome.json`.
 - `--paired` also runs the experiment without `--set` as a baseline on the same host. The arms alternate in rounds (AB, BA, AB, ...), one trial per arm per round, and each arm starts its own server each round. Timings from different hosts do not compare, so use `--paired` for any A/B decision. The run IDs end in `-base` and `-cand`, and both manifests have the same `pair_id`. If one arm fails, the other continues.
 
+### Search
+
+```yaml
+# configs/searches/qwen3.8-27b-batching.yaml
+experiment: qwen3.8-27b-baseline
+space:                             # --set keys and their allowed values
+  vllm_args.max_num_seqs: [64, 128, 256]
+  vllm_args.max_num_batched_tokens: [4096, 8192, 16384]
+proposer: random                   # random or tpe
+budget_gpu_hours: 8
+max_candidates: 20
+```
+
+```
+bench search configs/searches/<name>.yaml --dry-run
+bench search configs/searches/<name>.yaml
+```
+
+- The incumbent starts as the experiment with no changes. Each candidate is a point in `space`. It runs `--paired` against the incumbent on one host, and `bench compare` decides. A `win` becomes the new incumbent. Any other verdict leaves the incumbent as it is.
+- The search stops after `max_candidates` candidates, when the GPU-hours of its runs reach `budget_gpu_hours`, or when the proposer has no new points.
+- `random` samples points it has not tried. `tpe` uses Optuna's TPE sampler. Its score for a candidate is the candidate's goodput (best feasible level) relative to the experiment, through the chain of accepted incumbents. A failed or infeasible candidate is a failed trial.
+- Each candidate's runs have the tags `search` and the search name, its `search_id`, and an `outcome.json`. The search writes `s3://$BENCH_S3_BUCKET/searches/<search_id>/ledger.json` (one entry per candidate) and `summary.json` (the incumbent and the GPU-hours) after each candidate.
+
 ### Run outputs
 
 The run ID is `<UTC time>-<model>-<hardware>-<spec_hash[:6]>`. `spec_hash` is a hash of the resolved config, without `trials`.
@@ -131,7 +156,7 @@ s3://$BENCH_S3_BUCKET/runs/<run_id>/
   outcome.json                     # the verdict against a baseline, written by bench compare --record or a search
 ```
 
-The worker records failed runs too, with `status: failed`, the error, and `failure.kind`: `oom`, `startup_timeout`, `startup_failure`, `bench_failure`, or `unknown`.
+The worker records failed runs too, with `status: failed`, the error, and `failure.kind`: `oom`, `startup_timeout`, `startup_failure`, `bench_failure`, or `unknown`. A search treats a failed config as infeasible.
 
 ### Results
 

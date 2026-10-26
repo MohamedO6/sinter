@@ -175,3 +175,24 @@ def resolve(experiment_path: Path, sets: Sequence[str] = ()) -> tuple[RunConfig,
 def make_run_id(config: RunConfig, now: datetime | None = None) -> str:
     now = now or datetime.now(timezone.utc)
     return f"{now:%Y%m%d-%H%M%S}-{config.model.name}-{config.hardware.name}-{config.spec_hash()[:6]}"
+
+
+class Search(_Strict):
+    """A search: candidates over `space`, each run paired against the incumbent on one host.
+
+    `space` maps a `--set` key to its allowed values, for example `vllm_args.max_num_seqs: [64, 128, 256]` or
+    `experiment.model: [qwen3.8-27b-fp8, ...]`. The incumbent starts as the experiment with no changes.
+    """
+
+    name: str
+    experiment: str
+    space: dict[str, list[Any]]
+    proposer: Literal["random", "tpe"] = "random"
+    budget_gpu_hours: float
+    max_candidates: int = 20
+    seed: int = 0
+    tags: list[str] = []
+
+
+def load_search(path: Path) -> Search:
+    return Search(name=path.stem, **_load_yaml(path))

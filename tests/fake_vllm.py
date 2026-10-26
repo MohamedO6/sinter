@@ -79,13 +79,22 @@ def serve(argv: list[str]) -> int:
     return 0
 
 
+def server_args() -> list[str]:
+    """The argv of the last `vllm serve` call, which is the server that is up."""
+    calls = os.environ.get("FAKE_VLLM_CALLS")
+    serves = [json.loads(line) for line in open(calls)] if calls and os.path.exists(calls) else []
+    serves = [c for c in serves if c[:1] == ["serve"]]
+    return serves[-1] if serves else []
+
+
 def bench_serve(argv: list[str]) -> int:
     concurrency = int(arg(argv, "--max-concurrency", "1"))
     seed = int(arg(argv, "--seed", "0"))
+    speed = 1 + int(arg(server_args(), "--max-num-seqs", "0")) / 1000  # a larger --max-num-seqs is faster
     result = {
         "max_concurrency": concurrency,
         "num_prompts": int(arg(argv, "--num-prompts", "1")),
-        "output_throughput": 100.0 * concurrency * (1 + (seed % 7) / 1000),
+        "output_throughput": 100.0 * concurrency * speed * (1 + (seed % 7) / 1000),
         "median_ttft_ms": 50.0 + concurrency,
         "p99_ttft_ms": 80.0 + concurrency,
         "median_tpot_ms": 10.0 + concurrency / 10,

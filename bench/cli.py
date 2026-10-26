@@ -100,19 +100,24 @@ def cmd_run(args: argparse.Namespace) -> int:
         return 2
     job["bucket"] = bucket
 
-    from bench import modal_app
-
-    try:
-        code = modal_app.launch(job)
-    except Exception:
-        error = traceback.format_exc()
-        for j in _jobs(job):
-            _write_failed_manifest({**j, "bucket": bucket}, error)
-        print(error, file=sys.stderr)
-        code = 1
+    code = launch(job)
     for j in _jobs(job):
         print(json.dumps({"run_id": j["run_id"], "exit_code": code, "s3": f"s3://{bucket}/runs/{j['run_id']}/"}))
     return code
+
+
+def launch(job: dict[str, Any]) -> int:
+    """Run a job (with its `bucket`) on Modal. If the launch fails, write a failed manifest for each run."""
+    from bench import modal_app
+
+    try:
+        return modal_app.launch(job)
+    except Exception:
+        error = traceback.format_exc()
+        for j in _jobs(job):
+            _write_failed_manifest({**j, "bucket": job["bucket"]}, error)
+        print(error, file=sys.stderr)
+        return 1
 
 
 def _store(args: argparse.Namespace) -> analysis.Store:
@@ -162,6 +167,32 @@ def cmd_compare(args: argparse.Namespace) -> int:
     return 0
 
 
+def _bucket() -> str:
+    bucket = os.environ.get("BENCH_S3_BUCKET")
+    if not bucket:
+        raise SystemExit("BENCH_S3_BUCKET is not set")
+    return bucket
+
+
+def cmd_search(args: argparse.Namespace) -> int:
+    from bench import search as srch
+
+    path = Path(args.search)
+    spec = cfg.load_search(path)
+    experiment = path.resolve().parent.parent / "experiments" / f"{spec.experiment}.yaml"
+    if args.dry_run:
+        searcher = srch.Searcher(spec, experiment, analysis.LocalStore(Path(".")), launch=lambda job: 0)
+        proposal = searcher.proposer.propose({}, {})
+        pair = searcher.make_pair({}, proposal.point if proposal else {}, None)
+        print(json.dumps({"search": spec.model_dump(), "first_pair": {**pair, "runs": [plan(j) for j in pair["runs"]]}},
+                         indent=2, default=str))
+        return 0
+    bucket = _bucket()
+    searcher = srch.Searcher(spec, experiment, analysis.S3Store(bucket), lambda job: launch({**job, "bucket": bucket}))
+    print(json.dumps(searcher.run(), indent=2))
+    return 0
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(prog="bench")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -184,8 +215,12 @@ def main() -> None:
     compare.add_argument("--local", metavar="DIR", help="Read runs from DIR/runs/ instead of S3.")
     compare.add_argument("--json", action="store_true", help="Print the comparison as JSON.")
     compare.add_argument("--record", action="store_true", help="Write the verdict to the candidate's outcome.json.")
+    search = sub.add_parser("search", help="Search a config space: run each candidate paired against the incumbent.")
+    search.add_argument("search", help="Path to configs/searches/<name>.yaml")
+    search.add_argument("--dry-run", action="store_true", help="Print the search and its first pair. Run nothing.")
     args = parser.parse_args()
-    sys.exit({"run": cmd_run, "report": cmd_report, "compare": cmd_compare}[args.command](args))
+    commands = {"run": cmd_run, "report": cmd_report, "compare": cmd_compare, "search": cmd_search}
+    sys.exit(commands[args.command](args))
 
 
 if __name__ == "__main__":
