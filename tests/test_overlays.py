@@ -1,11 +1,10 @@
-import argparse
 import json
 from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
 
-from bench import cli, overlays, worker
+from bench import jobs, overlays, worker
 from bench import config as cfg
 
 TESTS = Path(__file__).parent
@@ -47,9 +46,8 @@ def test_pair_applies_overlays_to_the_candidate_only(fake_vllm, tmp_path, monkey
     monkeypatch.setattr(worker, "OVERLAY_ROOT", root)
     monkeypatch.setenv("FAKE_VLLM_SHOW_FILE", str(root / "vllm/layers/norm.py"))
     now = datetime(2026, 10, 26, tzinfo=timezone.utc)
-    args = argparse.Namespace(experiment=str(EXPERIMENT), set=[OVERLAY], tag=[])
-    base = cli.build_job(argparse.Namespace(**{**vars(args), "set": []}), now)
-    pair = {**cli.build_pair(base, cli.build_job(args, now)), "bucket": "bucket"}
+    base = jobs.build_job(EXPERIMENT, now=now)
+    pair = {**jobs.build_pair(base, jobs.build_job(EXPERIMENT, [OVERLAY], now=now)), "bucket": "bucket"}
     assert worker.run(pair) == 0
     base_log, cand_log = ((fake_vllm.run_dir(j["run_id"]) / "server.log").read_text() for j in pair["runs"])
     assert "FILE # stock kernel COMPILE_CACHE_OFF=None" in base_log

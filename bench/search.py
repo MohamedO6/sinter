@@ -6,7 +6,6 @@ search config, and every verdict is recomputed from the raw run files.
 
 from __future__ import annotations
 
-import argparse
 import json
 import random
 import subprocess
@@ -15,7 +14,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
 
-from bench import analysis
+from bench import analysis, jobs
 from bench import config as cfg
 
 Point = dict[str, Any]
@@ -267,18 +266,14 @@ class Searcher:
         self.gpu_hours = 0.0
 
     def make_pair(self, base: Point, cand: Point, hypothesis: str | None, extra_sets: list[str] = []) -> dict[str, Any]:
-        from bench import cli
-
         now = datetime.now(timezone.utc)
         tags = ["search", self.search.name, *self.search.tags]
 
         def job(point: Point, **lineage: Any) -> dict[str, Any]:
-            args = argparse.Namespace(experiment=str(self.experiment_path), set=[*to_sets(point), *extra_sets],
-                                      tag=tags, **lineage)
-            return {**cli.build_job(args, now), "search_id": self.search_id}
+            built = jobs.build_job(self.experiment_path, [*to_sets(point), *extra_sets], tags, now=now, **lineage)
+            return {**built, "search_id": self.search_id}
 
-        return cli.build_pair(job(base, parent=None, hypothesis=None),
-                              job(cand, parent=self.incumbent_run_id, hypothesis=hypothesis))
+        return jobs.build_pair(job(base), job(cand, parent=self.incumbent_run_id, hypothesis=hypothesis))
 
     def evaluate(self, base: Point, cand: Point, hypothesis: str | None,
                  extra_sets: list[str] = []) -> tuple[analysis.Comparison, analysis.Run | None, analysis.Run | None]:

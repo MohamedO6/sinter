@@ -1,18 +1,16 @@
-import argparse
 import json
 from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
 
-from bench import cli, worker
+from bench import jobs, worker
 
 EXPERIMENT = Path(__file__).parent / "fixtures" / "experiments" / "tiny.yaml"
 
 
 def make_job(sets=(), tags=()) -> dict:
-    args = argparse.Namespace(experiment=str(EXPERIMENT), set=list(sets), tag=list(tags))
-    return {**cli.build_job(args), "bucket": "bucket"}
+    return {**jobs.build_job(EXPERIMENT, sets, tags), "bucket": "bucket"}
 
 
 def test_run_writes_results_per_level_and_trial(fake_vllm):
@@ -86,9 +84,8 @@ def test_runtime_truth_is_recorded(fake_vllm):
 
 def make_pair(sets=("vllm_args.max_num_seqs=64",)) -> dict:
     now = datetime(2026, 10, 26, tzinfo=timezone.utc)
-    args = argparse.Namespace(experiment=str(EXPERIMENT), set=list(sets), tag=[])
-    base = cli.build_job(argparse.Namespace(**{**vars(args), "set": []}), now)
-    return {**cli.build_pair(base, cli.build_job(args, now)), "bucket": "bucket"}
+    base = jobs.build_job(EXPERIMENT, now=now)
+    return {**jobs.build_pair(base, jobs.build_job(EXPERIMENT, sets, now=now)), "bucket": "bucket"}
 
 
 def test_pair_alternates_arms_on_one_host(fake_vllm):
@@ -113,7 +110,7 @@ def test_pair_needs_same_image():
     base, cand = pair["runs"]
     cand["config"]["image"] = "other"
     with pytest.raises(ValueError, match="same image"):
-        cli.build_pair(base, cand)
+        jobs.build_pair(base, cand)
 
 
 def test_failed_arm_does_not_stop_the_other(fake_vllm):
@@ -152,8 +149,7 @@ def test_evals_run_once_per_arm_and_write_scores(fake_vllm):
 
 
 def test_job_records_lineage():
-    args = argparse.Namespace(experiment=str(EXPERIMENT), set=[], tag=[], parent="r0", hypothesis="h")
-    job = cli.build_job(args)
+    job = jobs.build_job(EXPERIMENT, parent="r0", hypothesis="h")
     assert (job["parent_run_id"], job["hypothesis"]) == ("r0", "h")
 
 

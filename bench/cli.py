@@ -5,57 +5,14 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import subprocess
 import sys
 import traceback
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from bench import analysis
+from bench import analysis, jobs, worker
 from bench import config as cfg
-from bench import worker
-
-
-def _git() -> dict[str, Any]:
-    def git(*args: str) -> str:
-        return subprocess.run(["git", *args], capture_output=True, text=True).stdout.strip()
-
-    return {"commit": git("rev-parse", "HEAD"), "dirty": bool(git("status", "--porcelain"))}
-
-
-def build_job(args: argparse.Namespace, now: datetime | None = None) -> dict[str, Any]:
-    config, experiment, cli_overrides = cfg.resolve(Path(args.experiment), args.set)
-    return {
-        "run_id": cfg.make_run_id(config, now),
-        "spec_hash": config.spec_hash(),
-        "experiment": str(args.experiment),
-        "config": config.model_dump(),
-        "overrides": {"experiment": experiment.overrides, "cli": cli_overrides},
-        "tags": [*experiment.tags, *args.tag],
-        "objective": experiment.objective.model_dump(),
-        "evals": experiment.evals.model_dump(),
-        "profile": experiment.profile.model_dump() if experiment.profile else None,
-        "git": _git(),
-        "parent_run_id": getattr(args, "parent", None),
-        "hypothesis": getattr(args, "hypothesis", None),
-    }
-
-
-def build_pair(baseline: dict[str, Any], candidate: dict[str, Any]) -> dict[str, Any]:
-    """Two jobs that run on one host in alternating rounds. Both arms run the candidate's number of trials."""
-    for key in ("image", "hardware"):
-        if baseline["config"][key] != candidate["config"][key]:
-            raise ValueError(f"a pair must use the same {key} for both arms")
-    baseline = {**baseline, "config": {**baseline["config"], "trials": candidate["config"]["trials"]}}
-    pair_id = candidate["run_id"].rsplit("-", 1)[0] + "-pair"
-    runs = [{**job, "run_id": f"{job['run_id']}-{arm}", "pair_id": pair_id, "arm": arm}
-            for job, arm in ((baseline, "base"), (candidate, "cand"))]
-    return {"pair_id": pair_id, "rounds": candidate["config"]["trials"], "runs": runs}
-
-
-def _jobs(job: dict[str, Any]) -> list[dict[str, Any]]:
-    return job["runs"] if "runs" in job else [job]
 
 
 def _write_failed_manifest(job: dict[str, Any], error: str) -> None:
@@ -87,9 +44,9 @@ def plan(job: dict[str, Any]) -> dict[str, Any]:
 
 def cmd_run(args: argparse.Namespace) -> int:
     now = datetime.now(timezone.utc)
-    job = build_job(args, now)
+    job = jobs.build_job(Path(args.experiment), args.set, args.tag, args.parent, args.hypothesis, now)
     if args.paired:
-        job = build_pair(build_job(argparse.Namespace(**{**vars(args), "set": []}), now), job)
+        job = jobs.build_pair(jobs.build_job(Path(args.experiment), [], args.tag, args.parent, args.hypothesis, now), job)
     if args.dry_run:
         out = {**job, "runs": [plan(j) for j in job["runs"]]} if "runs" in job else plan(job)
         print(json.dumps(out, indent=2))
@@ -102,7 +59,7 @@ def cmd_run(args: argparse.Namespace) -> int:
     job["bucket"] = bucket
 
     code = launch(job)
-    for j in _jobs(job):
+    for j in jobs.runs(job):
         print(json.dumps({"run_id": j["run_id"], "exit_code": code, "s3": f"s3://{bucket}/runs/{j['run_id']}/"}))
     return code
 
@@ -115,7 +72,7 @@ def launch(job: dict[str, Any]) -> int:
         return modal_app.launch(job)
     except Exception:
         error = traceback.format_exc()
-        for j in _jobs(job):
+        for j in jobs.runs(job):
             _write_failed_manifest({**j, "bucket": job["bucket"]}, error)
         print(error, file=sys.stderr)
         return 1
