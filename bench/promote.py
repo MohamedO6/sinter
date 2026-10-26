@@ -66,15 +66,40 @@ def apply_point(root: Path, experiment: str, point: dict[str, Any]) -> tuple[lis
     return changed, manual
 
 
+REJECTED = {"loss", "quality_regression", "acceptance_regression"}
+REPEATABLE_FAILURES = {"oom", "startup_failure"}
+
+
 def dead_ends(search_id: str, ledger: list[dict[str, Any]]) -> list[str]:
+    """Measured rejections only: a loss or regression, a win that did not hold on the holdouts, or a repeatable
+    failure. Noisy, tied, and transiently failed candidates are not dead ends; they may be worth another try."""
     lines = []
     for e in ledger:
         if e["accepted"]:
             continue
-        why = e["verdict"] + (f" ({e['failure']['kind']})" if e.get("failure") else "")
+        kind = (e.get("failure") or {}).get("kind")
+        if e["verdict"] == "win":
+            why = "won, then " + ", ".join(f"{h['verdict']} on {h['workload']}" for h in e.get("holdouts", []))
+        elif e["verdict"] in REJECTED:
+            why = e["verdict"]
+        elif kind in REPEATABLE_FAILURES:
+            why = f"failed ({kind})"
+        else:
+            continue
         lines.append(f"- `{json.dumps(e['point'], sort_keys=True)}` from `{json.dumps(e['incumbent'], sort_keys=True)}`: "
                      f"{why}. Search `{search_id}`, run `{e['cand_run_id']}`.")
     return lines
+
+
+def experiment_hashes(root: Path) -> dict[str, str]:
+    """The spec_hash of each experiment as the config files stand."""
+    out = {}
+    for path in sorted((root / "configs" / "experiments").glob("*.yaml")):
+        try:
+            out[path.stem] = cfg.resolve(path)[0].spec_hash()
+        except Exception as e:
+            out[path.stem] = f"error: {e}"
+    return out
 
 
 def add_dead_ends(root: Path, lines: list[str]) -> Path | None:
@@ -140,12 +165,27 @@ def promote(store: analysis.Store, search_id: str, root: Path, dry_run: bool) ->
     if git("status", "--porcelain"):
         raise RuntimeError("the working tree is not clean")
     branch = f"promote/{search_id}"
+    start = git("rev-parse", "--abbrev-ref", "HEAD")
     git("fetch", "origin", "main")
     git("switch", "-c", branch, "origin/main")
-    changed, manual = apply_point(root, summary["search"]["experiment"], summary["incumbent"])
+    experiment = summary["search"]["experiment"]
+    before = experiment_hashes(root)
+    changed, manual = apply_point(root, experiment, summary["incumbent"])
+    after = experiment_hashes(root)
+    tested = json.loads(store.read(f"runs/{summary['incumbent_run_id']}/manifest.json"))["spec_hash"]
+    if not manual and after.get(experiment) != tested:
+        # For example an experiment `overrides` value shadows the promoted model value. Undo the branch.
+        git("reset", "--hard")
+        git("switch", start)
+        git("branch", "-D", branch)
+        raise RuntimeError(f"after the edit, {experiment} resolves to spec_hash {after.get(experiment)}, not the tested "
+                           f"{tested}; write the change by hand")
     lessons = add_dead_ends(root, dead_ends(search_id, ledger))
     if manual:
         body += "\n\nWrite these keys by hand; `bench promote` does not edit them: " + ", ".join(f"`{k}`" for k in manual)
+    others = sorted(k for k in after if k != experiment and after[k] != before.get(k))
+    if others:
+        body += "\n\nThis also changes the spec_hash of: " + ", ".join(f"`{k}`" for k in others)
     git("add", *(str(p.relative_to(root)) for p in [*changed, *([lessons] if lessons else [])]))
     git("commit", "-m", f"promote search {search_id}")
     git("push", "-u", "origin", branch)

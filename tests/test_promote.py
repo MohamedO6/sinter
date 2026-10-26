@@ -1,6 +1,8 @@
 import shutil
 from pathlib import Path
 
+import pytest
+
 from bench import analysis, promote, worker
 from bench import config as cfg
 from bench import search as srch
@@ -43,21 +45,29 @@ def test_promote_dry_run_and_dead_ends(fake_vllm, tmp_path):
     assert "| Change |" in body and "confirm: " in body and "c8: +" in body
 
 
+def entry(i, seqs, verdict, accepted=False, **extra):
+    return {"i": i, "point": {"vllm_args.max_num_seqs": seqs}, "incumbent": {}, "verdict": verdict,
+            "accepted": accepted, "cand_run_id": f"r{i}", **extra}
+
+
 LEDGER = [
-    {"i": 0, "point": {"vllm_args.max_num_seqs": 64}, "incumbent": {}, "verdict": "win", "accepted": True,
-     "cand_run_id": "r0"},
-    {"i": 1, "point": {"vllm_args.max_num_seqs": 512}, "incumbent": {"vllm_args.max_num_seqs": 64},
-     "verdict": "incomparable", "accepted": False, "cand_run_id": "r1", "failure": {"kind": "oom"}},
+    entry(0, 64, "win", accepted=True),
+    entry(1, 512, "incomparable", failure={"kind": "oom"}),
+    entry(2, 32, "loss"),
+    entry(3, 96, "win", holdouts=[{"workload": "confirm", "verdict": "tie"}]),
+    entry(4, 48, "noisy"),
+    entry(5, 40, "tie"),
+    entry(6, 24, "incomparable", failure={"kind": "startup_timeout"}),
 ]
 
 
-def test_dead_ends_go_into_the_lessons(tmp_path):
+def test_dead_ends_are_measured_rejections_only(tmp_path):
     root = make_repo(tmp_path)
     lines = promote.dead_ends("s9", LEDGER)
-    assert lines == ['- `{"vllm_args.max_num_seqs": 512}` from `{"vllm_args.max_num_seqs": 64}`: incomparable (oom). '
-                     'Search `s9`, run `r1`.']
+    assert [line.split("`: ", 1)[1].split(". Search")[0] for line in lines] == [
+        "failed (oom)", "loss", "won, then tie on confirm"]
     text = promote.add_dead_ends(root, lines).read_text()
-    assert text == "# Lessons\n\n## Dead ends\n\n" + lines[0] + "\n"
+    assert text == "# Lessons\n\n## Dead ends\n\n" + "\n".join(lines) + "\n"
 
 
 def test_promote_commits_to_a_branch_from_main(fake_vllm, tmp_path, monkeypatch):
@@ -98,3 +108,34 @@ def test_promote_commits_to_a_branch_from_main(fake_vllm, tmp_path, monkeypatch)
     assert "max_num_seqs:" in run("git", "show", "promote/s7:configs/models/tiny.yaml").stdout
     assert run("git", "ls-remote", str(remote), "promote/s7").stdout
     assert gh_calls[0][:3] == ["gh", "pr", "create"]
+
+
+def test_promote_refuses_when_overrides_shadow_the_change(fake_vllm, tmp_path, monkeypatch):
+    import subprocess
+
+    spec = cfg.load_search(FIXTURES / "searches" / "seqs.yaml").model_copy(update={"max_candidates": 1})
+    store = analysis.LocalStore(fake_vllm.s3 / "bucket")
+    srch.Searcher(spec, FIXTURES / "experiments" / "tiny.yaml", store,
+                  lambda job: worker.run({**job, "bucket": "bucket"}), "s8").run()
+    root = make_repo(tmp_path)
+    exp = root / "configs/experiments/tiny.yaml"
+    exp.write_text(exp.read_text().replace("    enforce_eager: true", "    enforce_eager: true\n    max_num_seqs: 8"))
+
+    def run(*args, cwd=root):
+        return subprocess.run(args, cwd=cwd, check=True, capture_output=True, text=True)
+
+    for var in ("GIT_AUTHOR", "GIT_COMMITTER"):
+        monkeypatch.setenv(f"{var}_NAME", "t")
+        monkeypatch.setenv(f"{var}_EMAIL", "t@t")
+    remote = tmp_path / "remote.git"
+    run("git", "init", "--bare", "-b", "main", str(remote), cwd=tmp_path)
+    run("git", "init", "-b", "main")
+    run("git", "add", "-A")
+    run("git", "commit", "-m", "configs")
+    run("git", "remote", "add", "origin", str(remote))
+    run("git", "push", "origin", "main")
+    with pytest.raises(RuntimeError, match="resolves to spec_hash"):
+        promote.promote(store, "s8", root, dry_run=False)
+    assert run("git", "rev-parse", "--abbrev-ref", "HEAD").stdout.strip() == "main"
+    assert not run("git", "status", "--porcelain").stdout
+    assert not run("git", "branch", "--list", "promote/s8").stdout
