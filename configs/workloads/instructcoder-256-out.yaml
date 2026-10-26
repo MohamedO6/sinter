@@ -1,0 +1,8 @@
+# Real code-editing prompts: speculative decoding needs real text, not random tokens.
+dataset: hf
+dataset_path: likaixin/InstructCoder
+output_len: 256
+num_prompts: 200
+concurrency: [1, 8, 32]
+warmup_prompts: 8
+ignore_eos: false

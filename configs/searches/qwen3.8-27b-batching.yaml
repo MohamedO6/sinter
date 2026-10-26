@@ -1,0 +1,9 @@
+experiment: qwen3.8-27b-baseline
+space:
+  vllm_args.max_num_seqs: [64, 128, 256]  # above 256 does not fit on one H100
+  vllm_args.max_num_batched_tokens: [4096, 8192, 16384]
+  vllm_args.enable_chunked_prefill: [true, false]
+proposer: tpe
+budget_gpu_hours: 6
+max_candidates: 12
+holdout_workloads: [random-4k-in-512-out]

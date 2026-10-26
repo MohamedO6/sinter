@@ -1,0 +1,8 @@
+# The quality gate decides: the baseline experiment runs the gsm8k and needle evals. NVFP4 needs Blackwell.
+experiment: qwen3.8-27b-baseline
+space:
+  experiment.model: [qwen3.8-27b-fp8, qwen3.8-27b-bf16]
+  vllm_args.kv_cache_dtype: [auto, fp8]
+proposer: random
+budget_gpu_hours: 4
+max_candidates: 3

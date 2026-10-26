@@ -1,0 +1,11 @@
+# The FP8 checkpoint ships MTP weights. bench compare rejects a drafter whose acceptance drops at any position.
+experiment: qwen3.8-27b-instructcoder
+space:
+  vllm_args.speculative_config:
+    - {method: mtp, num_speculative_tokens: 1}
+    - {method: mtp, num_speculative_tokens: 3}
+    - {method: mtp, num_speculative_tokens: 3, enable_adaptive_verification: true, draft_sample_method: probabilistic}
+    - {method: ngram, num_speculative_tokens: 4, prompt_lookup_max: 4}
+proposer: random
+budget_gpu_hours: 4
+max_candidates: 4

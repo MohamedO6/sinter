@@ -1,0 +1,5 @@
+hf_repo: Qwen/Qwen3.8-27B
+revision: 1d4bf0f2ff6012fd82039f2fa52739d0dd7c60c0
+vllm_args:
+  max_model_len: 32768
+  max_num_seqs: 256  # each sequence needs one Mamba cache block
