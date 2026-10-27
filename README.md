@@ -6,7 +6,8 @@ Goal: become a frontier inference provider for open-weight LLMs. Start vLLM. Ser
 
 1. Benchmark models on vLLM with `bench`. Each run uses one config and writes its results to S3.
 2. Serve a frontier-size model on a node with 8 GPUs.
-3. Optimize. Change the quantization, the KV cache, the batching, the speculative decoding, and the kernels. Measure the throughput and the latency after each change.
+3. Optimize kernels with the auto-research harness (`bench search`). Make it good at writing and testing kernels first, because a kernel is a small change with a clear speed and correctness check.
+4. Optimize the whole stack with the same harness: the quantization, the KV cache, the batching, the speculative decoding, and the kernels together. Measure the throughput and the latency after each change.
 
 ## Models
 
