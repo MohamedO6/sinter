@@ -18,7 +18,7 @@ from pathlib import Path
 from harness import calibration
 from harness.adapter import TARGETS, starting_code
 from harness.campaign import Campaign
-from harness.config import load_env, store_uri
+from harness.config import CAMPAIGNS, load_env, store_uri
 from harness.export import export_branch
 from harness.evaluation import evaluation_job, limits, originals_job, read_result, rule
 from harness.records import attempts, new_id
@@ -112,7 +112,7 @@ def campaign(args) -> None:
                 "patience": args.patience}
         if None in caps.values():
             raise SystemExit("A new campaign needs --gpu-dollars, --agent-dollars, --hours and --patience.")
-        folder = Path.home() / "inference-campaigns" / f"{args.target}-{new_id()}"
+        folder = CAMPAIGNS / f"{args.target}-{new_id()}"
         current = Campaign.create(folder, args.target, run_on, caps)
     print(f"campaign folder: {current.folder}", flush=True)
     reason = current.run(args.model, args.max_iterations)

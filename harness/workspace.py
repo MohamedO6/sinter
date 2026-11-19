@@ -26,6 +26,7 @@ def create(folder: Path, target: str) -> str:
     git(folder, "init", "-q", "-b", "campaign")
     git(folder, "config", "user.name", "agent")
     git(folder, "config", "user.email", "agent@localhost")
+    git(folder, "config", "core.excludesFile", "/dev/null")  # the agent's sandbox cannot read the user's own
     (folder / ".git" / "info" / "exclude").write_text(f"{PRIVATE}/\n__pycache__/\n")
     git(folder, "add", "-A")
     git(folder, "commit", "-q", "-m", "starting code")

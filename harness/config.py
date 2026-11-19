@@ -7,6 +7,9 @@ from harness.store import STORE_ENV
 
 ROOT = Path(__file__).resolve().parent.parent
 MODAL_APP = "inference-testing"
+# Campaign folders are outside the home folder: the agent's sandbox may read nothing under the home folder, and
+# tools such as git and Python fail in a folder whose parents they cannot read.
+CAMPAIGNS = Path(os.environ.get("HARNESS_CAMPAIGNS", "/Users/Shared/inference-campaigns"))
 WEIGHTS_VOLUME = "hf-cache"
 AWS_KEYS = ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_DEFAULT_REGION")
 # Modal's price of one GPU, in dollars per second. Read from https://modal.com/pricing on 2026-11-19.
