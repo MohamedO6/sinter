@@ -1,0 +1,82 @@
+"""The adapter of FLUX 3 Image Klein: the step-distilled model with the FP8 weights, text to image.
+
+The harness uses two things of the inference code, and a candidate must keep both:
+
+  flux3.pipeline.Pipeline(dits, text_encoder, autoencoder)
+  Pipeline.generate(model, prompt, references, width, height, steps, guidance, seed) -> PIL image
+"""
+
+import os
+import sys
+import time
+from pathlib import Path
+
+import numpy as np
+
+from harness.adapter import Target as Base
+from harness.cases import Case
+
+MODEL, STEPS = "distilled", 16
+WEIGHTS_ENV = "WEIGHTS_DIR"  # the folder that holds flux-3-image-klein/
+WATCHED = (("text_encode", "text_encoder", "encode"), ("decode", "autoencoder", "decode"))
+
+
+class Target(Base):
+    name = "flux3_klein"
+    stages = ("text_encode", "denoise", "decode")
+
+    def load(self, code_dir: Path) -> None:
+        sys.path.insert(0, str(code_dir / "src"))
+        import torch
+        from flux3.pipeline import Pipeline
+
+        self.torch = torch
+        root = Path(os.environ[WEIGHTS_ENV]) / "flux-3-image-klein"
+        dits = {MODEL: str(root / "variants" / "fp8r")}
+        self.pipeline = Pipeline(dits, str(root / "text_encoder"), str(root / "ae.safetensors"))
+        self.spans, self.total = {}, 0.0
+        for stage, owner, method in WATCHED:
+            self._watch(stage, getattr(self.pipeline, owner, None), method)
+
+    def _watch(self, stage: str, owner, method: str) -> None:
+        """Times one method of the pipeline. A candidate that removes the method loses the stage times only."""
+        inner = getattr(owner, method, None)
+        if inner is None:
+            return
+
+        def timed(*args, **kwargs):
+            self.sync()
+            start = time.perf_counter()
+            result = inner(*args, **kwargs)
+            self.sync()
+            self.spans[stage] = self.spans.get(stage, 0.0) + time.perf_counter() - start
+            return result
+
+        setattr(owner, method, timed)
+
+    def generate(self, case: Case) -> np.ndarray:
+        self.torch.cuda.reset_peak_memory_stats()
+        self.spans = {}
+        self.sync()
+        start = time.perf_counter()
+        image = self.pipeline.generate(MODEL, case.prompt, [], case.width, case.height, STEPS, None, case.seed)
+        self.sync()
+        self.total = time.perf_counter() - start
+        return np.asarray(image.convert("RGB"))
+
+    def sync(self) -> None:
+        self.torch.cuda.synchronize()
+
+    def stage_seconds(self) -> dict[str, float]:
+        if set(self.spans) != {"text_encode", "decode"}:
+            return {}
+        return self.spans | {"denoise": self.total - sum(self.spans.values())}
+
+    def peak_memory_bytes(self) -> int:
+        return self.torch.cuda.max_memory_allocated()
+
+    def device(self) -> str:
+        return self.torch.cuda.get_device_name(0)
+
+    def release_memory(self) -> None:
+        self.torch.cuda.empty_cache()

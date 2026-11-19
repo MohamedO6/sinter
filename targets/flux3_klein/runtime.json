@@ -1,0 +1,22 @@
+{
+  "gpu": "B200",
+  "python": "3.12",
+  "pip": [
+    "torch==2.11.0",
+    "torchvision==0.26.0",
+    "triton==3.6.0",
+    "transformers==5.8.1",
+    "tokenizers==0.22.2",
+    "accelerate==1.13.0",
+    "safetensors==0.8.0rc0",
+    "pillow==10.3.0",
+    "numpy==2.3.5",
+    "boto3"
+  ],
+  "extra_index_url": "https://download.pytorch.org/whl/cu130",
+  "weights": {
+    "repo": "black-forest-labs/flux-3-image-klein",
+    "folder": "flux-3-image-klein",
+    "files": ["ae.safetensors", "text_encoder/*", "variants/fp8r/*"]
+  }
+}
