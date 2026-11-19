@@ -22,6 +22,8 @@ The design is in the Notion spec that [`README.md`](README.md) links to.
 
 - Never commit run outputs (logs, metrics, raw results) to git. They go to S3.
 - A real run uses paid GPUs. Confirm the setup before you start one.
+- Debug where it is cheapest. First on this machine with the fake target (`--target fake --local`), which is free. Then on a cheaper GPU (`--gpu L40S`, then `H100`, then `H200`).
+- Use the target's own GPU (the B200 for FLUX 3 Image Klein) only for results that a campaign relies on: original images, calibration and timings. Stay on it to debug only when a warm cache there makes that much faster than a fresh start on a cheaper GPU.
 
 ## Issues and notes
 
