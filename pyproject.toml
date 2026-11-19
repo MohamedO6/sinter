@@ -1,0 +1,19 @@
+[project]
+name = "inference-harness"
+version = "0.1.0"
+description = "A loop that lets a coding agent make a model run faster without changing its output"
+requires-python = ">=3.11"
+dependencies = ["boto3", "duckdb", "modal", "numpy", "pillow"]
+
+[project.optional-dependencies]
+dev = ["pytest"]
+
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+include = ["harness*", "targets*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
