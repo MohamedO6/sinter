@@ -33,7 +33,8 @@ def settings(workspace: Path) -> dict:
         "disableAllHooks": True,
         "autoMemoryEnabled": False,
         "permissions": {
-            "blockReadsOutsideWorkingDirectories": True,
+            # --restricted keeps the file tools in the workspace. The setting blockReadsOutsideWorkingDirectories
+            # is left out: with the sandbox on, Claude Code 2.1.310 never starts.
             "allow": ["Edit(./**)"],
             "deny": [f"Read(/{ROOT}/**)", "Read(~/.aws/**)", "Read(~/.claude/**)", "Read(~/.claude.json)",
                      "Read(~/.ssh/**)", "Read(~/.modal.toml)"],
@@ -60,6 +61,8 @@ def command(prompt: str, settings_file: Path, model: str | None, max_turns: int,
 def environment() -> dict:
     env = {key: value for key, value in os.environ.items()
            if not key.startswith(("AWS_", "MODAL_", "HF_", "BENCH_", "HARNESS_", "ANTHROPIC_API_KEY"))}
+    # The sandbox cannot read the user's git settings, so git is told to use none.
+    env |= {"GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1"}
     return env | {"CLAUDE_CODE_DISABLE_CLAUDE_MDS": "1", "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1",
                   "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS": "1", "BASH_DEFAULT_TIMEOUT_MS": str(BASH_TIMEOUT_MS),
                   "BASH_MAX_TIMEOUT_MS": str(BASH_TIMEOUT_MS)}
@@ -76,9 +79,13 @@ def start(workspace: Path, prompt: str, log: Path, model: str | None = None, max
 
 
 def outcome(log: Path) -> dict:
-    """The result object that Claude Code printed, or the raw text when it printed something else."""
+    """The result object that Claude Code printed: the last line of the log that is a JSON object."""
     text = log.read_text()
-    try:
-        return json.loads(text[text.index("{"):])
-    except ValueError:
-        return {"is_error": True, "result": text[-2000:], "total_cost_usd": 0.0}
+    for line in reversed(text.splitlines()):
+        try:
+            found = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(found, dict):
+            return found
+    return {"is_error": True, "result": text[-2000:], "total_cost_usd": 0.0}
