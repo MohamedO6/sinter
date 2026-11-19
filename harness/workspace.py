@@ -1,0 +1,71 @@
+"""The folder that the agent edits: a git repository that starts as a copy of the starting code.
+
+The folder ``.harness`` inside it holds the agent's commands. Git does not track it.
+"""
+
+import shutil
+import subprocess
+from pathlib import Path
+
+from harness.adapter import starting_code
+
+PRIVATE = ".harness"
+IDENTITY = ("-c", "user.name=harness", "-c", "user.email=harness@localhost")
+
+
+def git(folder: Path, *arguments: str) -> str:
+    done = subprocess.run(["git", *IDENTITY, *arguments], cwd=folder, capture_output=True, text=True)
+    if done.returncode:
+        raise RuntimeError(f"git {' '.join(arguments)}: {done.stderr.strip()}")
+    return done.stdout
+
+
+def create(folder: Path, target: str) -> str:
+    """Makes the workspace. Returns the commit of the starting code."""
+    shutil.copytree(starting_code(target), folder)
+    git(folder, "init", "-q", "-b", "campaign")
+    git(folder, "config", "user.name", "agent")
+    git(folder, "config", "user.email", "agent@localhost")
+    (folder / ".git" / "info" / "exclude").write_text(f"{PRIVATE}/\n__pycache__/\n")
+    git(folder, "add", "-A")
+    git(folder, "commit", "-q", "-m", "starting code")
+    return head(folder)
+
+
+def head(folder: Path) -> str:
+    return git(folder, "rev-parse", "HEAD").strip()
+
+
+def is_clean(folder: Path) -> bool:
+    return not git(folder, "status", "--porcelain").strip()
+
+
+def subject(folder: Path, commit: str) -> str:
+    return git(folder, "log", "-1", "--format=%s", commit).strip()
+
+
+def diff(folder: Path, base: str, commit: str) -> str:
+    return git(folder, "diff", base, commit)
+
+
+def export(folder: Path, commit: str, destination: Path) -> Path:
+    """The files of one commit, in a new folder."""
+    destination.mkdir(parents=True)
+    archive = subprocess.run(["git", "archive", commit], cwd=folder, capture_output=True, check=True).stdout
+    subprocess.run(["tar", "-x", "-C", str(destination)], input=archive, check=True)
+    return destination
+
+
+def snapshot(folder: Path, destination: Path) -> Path:
+    """The files of the working tree as they are now, committed or not, in a new folder."""
+    names = git(folder, "ls-files", "-z", "--cached", "--others", "--exclude-standard").split("\0")
+    for name in filter(None, names):
+        if (folder / name).is_file():
+            (destination / name).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(folder / name, destination / name)
+    return destination
+
+
+def reset(folder: Path, commit: str) -> None:
+    git(folder, "reset", "-q", "--hard", commit)
+    git(folder, "clean", "-q", "-fd")

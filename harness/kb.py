@@ -59,7 +59,7 @@ def search(words: list[str], root: Path = PAGES, limit: int = 4) -> str:
         for heading, text in sections(page):
             low = text.lower()
             score = sum(len(re.findall(re.escape(word), low)) for word in wanted)
-            if score and all(word in low for word in wanted[:1]):
+            if score:
                 found.append((score, f"== {page.relative_to(root)}: {heading}\n{text[:3000]}"))
     found.sort(key=lambda item: item[0], reverse=True)
     return "\n\n".join(text for _, text in found[:limit]) or "No section matches. Try other words, or `kb index`."
