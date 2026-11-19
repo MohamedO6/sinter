@@ -4,6 +4,8 @@
   harness originals --target T                  make the original images
   harness calibrate --target T                  run the calibration candidates and print the allowed difference
   harness submit    --target T --candidate DIR  evaluate one candidate and print the verdict
+  harness campaign  --target T --gpu-dollars G --agent-dollars A --hours H --patience N
+                                                start a campaign of the agent, or continue one with --folder
 """
 
 import argparse
@@ -14,9 +16,10 @@ from pathlib import Path
 
 from harness import calibration
 from harness.adapter import TARGETS, starting_code
+from harness.campaign import Campaign
 from harness.config import load_env, store_uri
-from harness.evaluation import evaluation_job, limits, originals_job, read_result
-from harness.records import new_id
+from harness.evaluation import evaluation_job, limits, originals_job, read_result, rule
+from harness.records import attempts, new_id
 from harness.runners import LocalRunner, ModalRunner
 from harness.verdict import decide
 
@@ -60,7 +63,7 @@ def submit(args) -> None:
     run = run_on.run([evaluation_job(args.target, run_on.gpu, out, best, args.candidate, **options(args))])
     result = read_result(run_on.store, out)
     report_run(run, result)
-    print(json.dumps(decide(result, limits(args.target, run_on.gpu)), indent=2))
+    print(json.dumps(decide(result, limits(args.target, run_on.gpu), rule(args.target)), indent=2))
     print(f"raw result: {out}/result.json")
 
 
@@ -69,7 +72,7 @@ def calibrate(args) -> None:
     with tempfile.TemporaryDirectory() as workdir:
         results = calibration.run(args.target, run_on, Path(workdir), new_id(), args.arms_per_job,
                                   args.only and args.only.split(","), **options(args))
-    made = calibration.report(results)
+    made = calibration.report(results, rule(args.target))
     print(calibration.table(made))
     if args.write:
         if not (made["separable"] and made["cheats_rejected"]):
@@ -78,6 +81,43 @@ def calibrate(args) -> None:
         known = json.loads(path.read_text()) if path.exists() else {}
         path.write_text(json.dumps(known | {run_on.gpu: made["limits"]}, indent=2) + "\n")
         print(f"wrote the limits of {run_on.gpu} to {path}")
+
+
+def evidence(campaign: Campaign) -> str:
+    """The kept changes of a campaign, with the measurement of each."""
+    state = campaign.state
+    lines = [f"campaign {state['id']}: {state['iterations']} iterations, {state['kept']} kept, "
+             f"GPU ${state['gpu_dollars']:.2f}, agent ${state['agent_dollars']:.2f}"]
+    for record in sorted(attempts(campaign.store, state["target"]), key=lambda record: record["created"]):
+        if record["campaign"] == state["id"] and record["verdict"] == "kept":
+            speed = record["decision"]["speed"]
+            lines.append(f"- {record['commit'][:8]} {record['hypothesis']}: {speed['improvement']:.1%} faster "
+                         f"({speed['ci_low']:.1%} to {speed['ci_high']:.1%}), attempt {record['id']}")
+    if state["final"]:
+        speed = state["final"]["decision"]["speed"]
+        lines.append(f"final best against the starting code: {speed['improvement']:.1%} faster "
+                     f"({speed['ci_low']:.1%} to {speed['ci_high']:.1%}), {speed['best_median_s']:.3f} s to "
+                     f"{speed['candidate_median_s']:.3f} s per image, verdict {state['final']['decision']['verdict']}")
+    return "\n".join(lines)
+
+
+def campaign(args) -> None:
+    run_on = runner(args)
+    if args.folder:
+        current = Campaign(args.folder, run_on)
+    else:
+        caps = {"gpu_dollars": args.gpu_dollars, "agent_dollars": args.agent_dollars, "hours": args.hours,
+                "patience": args.patience}
+        if None in caps.values():
+            raise SystemExit("A new campaign needs --gpu-dollars, --agent-dollars, --hours and --patience.")
+        folder = Path.home() / "inference-campaigns" / f"{args.target}-{new_id()}"
+        current = Campaign.create(folder, args.target, run_on, caps)
+    print(f"campaign folder: {current.folder}", flush=True)
+    reason = current.run(args.model, args.max_iterations)
+    print(f"stopped: {reason}")
+    if args.max_iterations is None:
+        current.finish()
+    print(evidence(current))
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -102,6 +142,14 @@ def main(argv: list[str] | None = None) -> None:
     sub.add_argument("--arms-per-job", type=int, default=2, help="the current best plus this many candidates, less one")
     sub.add_argument("--only", help="candidate names, separated by commas")
     sub.add_argument("--write", action="store_true", help="write the limits to the target's limits.json")
+    sub = command("campaign", campaign)
+    sub.add_argument("--folder", type=Path, help="continue the campaign in this folder")
+    sub.add_argument("--gpu-dollars", type=float, help="cap on the GPU cost")
+    sub.add_argument("--agent-dollars", type=float, help="cap on the cost of the agent, as Claude Code reports it")
+    sub.add_argument("--hours", type=float, help="cap on the wall time")
+    sub.add_argument("--patience", type=int, help="stop after this many evaluations in a row with no kept change")
+    sub.add_argument("--model", help="the model of the agent; the default is Claude Code's own default")
+    sub.add_argument("--max-iterations", type=int, help="stop after this many iterations, with no final measurement")
     sub = command("submit", submit)
     sub.add_argument("--candidate", required=True, type=Path, help="a folder of inference code")
     sub.add_argument("--best", type=Path, help="the folder of the current best; the default is the starting code")

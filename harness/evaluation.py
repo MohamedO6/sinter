@@ -7,6 +7,7 @@ from pathlib import Path
 from harness.adapter import TARGETS, starting_code
 from harness.compare import Limits
 from harness.store import open_store
+from harness.verdict import Rule
 
 
 def code_hash(folder: Path) -> str:
@@ -35,6 +36,12 @@ def evaluation_job(target: str, gpu: str, out: str, best: Path, candidate: Path,
 
 def read_result(store_uri: str, out: str) -> dict:
     return json.loads(open_store(store_uri).get(f"{out}/result.json"))
+
+
+def rule(target: str) -> Rule:
+    """The verdict rule of a target: the defaults, with the values in the target's rule.json in their place."""
+    path = TARGETS / target / "rule.json"
+    return Rule(**json.loads(path.read_text())) if path.exists() else Rule()
 
 
 def limits(target: str, gpu: str) -> Limits:

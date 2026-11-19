@@ -11,6 +11,7 @@ from pathlib import Path
 from harness import agent, kb, workspace
 from harness.briefing import briefing
 from harness.evaluation import evaluation_job, limits, read_result
+from harness.evaluation import rule as target_rule
 from harness.profiler import profile_job, read_profile, summary
 from harness.records import attempts, new_id, write_attempt
 from harness.store import open_store
@@ -22,16 +23,17 @@ OVER = "This iteration is over. Stop now."
 
 
 class Campaign:
-    def __init__(self, folder: Path, runner, rule: Rule = Rule()):
-        self.folder, self.runner, self.rule = folder, runner, rule
+    def __init__(self, folder: Path, runner, rule: Rule | None = None):
+        self.folder, self.runner = folder, runner
         self.workspace = folder / "workspace"
         self.state = json.loads((folder / "state.json").read_text())
         self.store = open_store(runner.store)
         self.limits = limits(self.state["target"], runner.gpu)
+        self.rule = rule or target_rule(self.state["target"])
         self.submitted = None  # the id of the attempt of this iteration
 
     @classmethod
-    def create(cls, folder: Path, target: str, runner, caps: dict, rule: Rule = Rule()) -> "Campaign":
+    def create(cls, folder: Path, target: str, runner, caps: dict, rule: Rule | None = None) -> "Campaign":
         folder.mkdir(parents=True)
         base = workspace.create(folder / "workspace", target)
         agent.install_commands(folder / "workspace")
