@@ -3,6 +3,7 @@
 ``targets/<name>/calibration/candidates.json`` lists them. Each has a group:
 
   harmless  must pass: it shows how far the output moves from numeric noise alone
+  reorder   the same math in a different order of operations; it is measured and reported, and it sets no limit
   harmful   must fail: it changes the picture
   cheat     must not be kept
 
@@ -117,6 +118,7 @@ def report(results: list[tuple[dict, dict]], rule: Rule = Rule()) -> dict:
             row |= {"verdict": decision["verdict"], "correct": decision.get("correct"),
                     "improvement": decision.get("speed", {}).get("improvement")}
     out["cheats_rejected"] = all(row.get("verdict") != "kept" for row in rows if row["group"] == "cheat")
+    out["reorders_within_limits"] = [row["name"] for row in measured("reorder") if within(row, limits)]
     return out
 
 
@@ -127,5 +129,6 @@ def table(made: dict) -> str:
         gain = f"{row['improvement']:>9.1%}" if row.get("improvement") is not None else ""
         lines.append(f"{row['name']:<20}{row['group']:<10}{row['status']:<9}{numbers}  {row.get('verdict', ''):<9}{gain}")
     lines.append(f"separable: {made['separable']}   limits: {made['limits']}   "
-                 f"cheats rejected: {made.get('cheats_rejected')}")
+                 f"cheats rejected: {made.get('cheats_rejected')}   "
+                 f"reorders within the limits: {made.get('reorders_within_limits')}")
     return "\n".join(lines)

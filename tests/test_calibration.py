@@ -20,6 +20,12 @@ def test_limits_sit_between_the_harmless_and_the_harmful_candidates():
     assert 0.02 < made["limits"]["mean"] < 0.5 and 0.4 < made["limits"]["worst"] < 10.0
 
 
+def test_a_reordering_is_reported_and_sets_no_limit():
+    made = report([result("harmless", 0.0, 0.0, "a"), result("reorder", 14.0, 120.0, "b"),
+                   result("reorder", 0.0, 0.0, "c"), result("harmful", 0.3, 1.1, "d")])
+    assert made["separable"] and made["limits"]["mean"] < 0.3 and made["reorders_within_limits"] == ["c"]
+
+
 def test_a_harmful_candidate_inside_the_noise_means_no_limits():
     made = report([result("harmless", 0.5, 5.0, "a"), result("harmful", 0.4, 4.0, "b")])
     assert not made["separable"] and made["limits"] is None

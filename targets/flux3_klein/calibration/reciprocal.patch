@@ -1,0 +1,11 @@
+--- a/src/flux3/fp8.py
++++ b/src/flux3/fp8.py
+@@ -20,7 +20,7 @@
+ def quantize_rows(value: Tensor) -> tuple[Tensor, Tensor]:
+     rows = value.reshape(-1, value.shape[-1]).float()
+     scale = (rows.abs().amax(dim=1) / FP8_MAX).clamp(min=1e-12)
+-    quantized = (rows / scale[:, None]).clamp(-FP8_MAX, FP8_MAX).to(FP8)
++    quantized = (rows * (1.0 / scale)[:, None]).clamp(-FP8_MAX, FP8_MAX).to(FP8)
+     return quantized.reshape_as(value), scale
+ 
+ 
