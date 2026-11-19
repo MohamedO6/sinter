@@ -18,6 +18,8 @@ def test_the_session_gets_no_keys_and_no_user_settings(tmp_path, monkeypatch):
     assert "secret" not in env.values()
     assert env["PATH"] and env["LC_ALL"] == "C"
     made = agent.settings(tmp_path)
-    assert made["sandbox"]["enabled"] and made["sandbox"]["network"]["allowedDomains"] == []
+    assert made["sandbox"]["enabled"] and made["sandbox"]["network"]["allowedDomains"] == agent.SHELL_DOMAINS
+    assert "*" not in agent.SHELL_DOMAINS and not made["sandbox"]["allowUnsandboxedCommands"]
     line = agent.command("prompt", tmp_path / "s.json", None, 10, 1.0)
     assert "--restricted" in line and "dontAsk" in line
+    assert "WebFetch" in line[line.index("--tools") + 1] and "WebFetch" not in line[line.index("--disallowedTools"):]

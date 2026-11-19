@@ -1,7 +1,8 @@
 """Starts the coding agent: one headless Claude Code session in the workspace, limited to that folder.
 
-The session has no network, no connectors and none of the user's own Claude settings. Its shell runs in the Claude
-Code sandbox, which can read and write only the workspace.
+The session has no connectors and none of the user's own Claude settings. It reads the web with the WebSearch and
+WebFetch tools. Its shell runs in the Claude Code sandbox, which can read and write only the workspace and can reach
+only the hosts in ``SHELL_DOMAINS``.
 """
 
 import json
@@ -14,7 +15,11 @@ from harness.config import ROOT
 from harness.workspace import PRIVATE
 
 COMMANDS = ("check", "submit", "profile", "kb", "note")
-TOOLS = "Bash,Read,Edit,Write,Grep,Glob"
+TOOLS = "Bash,Read,Edit,Write,Grep,Glob,WebSearch,WebFetch"
+# The hosts that a shell command can reach: code, packages, papers and documentation. Claude Code has no setting
+# that opens every host to the sandbox.
+SHELL_DOMAINS = ["github.com", "*.github.com", "*.githubusercontent.com", "pypi.org", "files.pythonhosted.org",
+                 "pytorch.org", "*.pytorch.org", "huggingface.co", "*.huggingface.co", "*.nvidia.com", "arxiv.org"]
 BASH_TIMEOUT_MS = 45 * 60 * 1000  # a submit command waits for a whole evaluation
 # The only variables of the user's shell that the session gets. Any other variable can hold a key.
 KEPT = ("PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "TERM", "TMPDIR", "TZ", "CLAUDE_CONFIG_DIR",
@@ -39,7 +44,7 @@ def settings(workspace: Path) -> dict:
         "permissions": {
             # --restricted keeps the file tools in the workspace. The setting blockReadsOutsideWorkingDirectories
             # is left out: with the sandbox on, Claude Code 2.1.310 never starts.
-            "allow": ["Edit(./**)"],
+            "allow": ["Edit(./**)", "WebSearch", "WebFetch"],
             "deny": [f"Read(/{ROOT}/**)", "Read(~/.aws/**)", "Read(~/.claude/**)", "Read(~/.claude.json)",
                      "Read(~/.ssh/**)", "Read(~/.modal.toml)"],
         },
@@ -48,14 +53,14 @@ def settings(workspace: Path) -> dict:
             "autoAllowBashIfSandboxed": True,  # any shell command may run, but only inside the sandbox
             "allowUnsandboxedCommands": False,
             "filesystem": {"denyRead": ["~/"], "allowRead": ["."]},
-            "network": {"allowedDomains": []},
+            "network": {"allowedDomains": SHELL_DOMAINS},
         },
     }
 
 
 def command(prompt: str, settings_file: Path, model: str | None, max_turns: int, max_dollars: float) -> list[str]:
     arguments = ["claude", "-p", prompt, "--restricted", "--tools", TOOLS,
-                 "--disallowedTools", "mcp__*", "WebFetch", "WebSearch", "Agent", "NotebookEdit",
+                 "--disallowedTools", "mcp__*", "Agent", "NotebookEdit",
                  "--disable-slash-commands", "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}',
                  "--settings", str(settings_file), "--permission-mode", "dontAsk", "--permission-prompts", "none",
                  "--output-format", "json", "--max-turns", str(max_turns), "--max-budget-usd", str(max_dollars)]
@@ -67,8 +72,8 @@ def environment() -> dict:
     # The sandbox cannot read the user's git settings, so git is told to use none.
     env |= {"GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1"}
     # The scrub keeps Claude Code's own login out of the shell commands.
-    return env | {"CLAUDE_CODE_SUBPROCESS_ENV_SCRUB": "1", "CLAUDE_CODE_DISABLE_CLAUDE_MDS": "1", "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1",
-                  "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS": "1", "BASH_DEFAULT_TIMEOUT_MS": str(BASH_TIMEOUT_MS),
+    return env | {"CLAUDE_CODE_SUBPROCESS_ENV_SCRUB": "1", "CLAUDE_CODE_DISABLE_CLAUDE_MDS": "1",
+                  "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1", "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS": "1", "BASH_DEFAULT_TIMEOUT_MS": str(BASH_TIMEOUT_MS),
                   "BASH_MAX_TIMEOUT_MS": str(BASH_TIMEOUT_MS)}
 
 
