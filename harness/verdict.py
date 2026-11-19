@@ -42,26 +42,27 @@ def speed(best: list[float], candidate: list[float], rule: Rule) -> dict:
             "faster": reason is None, "reason": reason}
 
 
-def practice_report(result: dict, limits: Limits) -> list[dict]:
+def practice_report(result: dict, limits: Limits, arm: str = "candidate") -> list[dict]:
     """One row per practice case, with full detail."""
     groups = {case["id"]: case for case in result["cases"]}
     best = {run["case"]: run["seconds"] for run in result["arms"].get("best", {}).get("runs", [])}
     rows = []
-    for run in result["arms"]["candidate"]["runs"]:
+    for run in result["arms"][arm]["runs"]:
         if groups[run["case"]]["group"] == "practice":
             rows.append({"case": run["case"], **run["diff"], "pass": within(run["diff"], limits),
                          "best_seconds": best.get(run["case"]), "candidate_seconds": run["seconds"]})
     return rows
 
 
-def decide(result: dict, limits: Limits, rule: Rule = Rule()) -> dict:
+def decide(result: dict, limits: Limits, rule: Rule = Rule(), arm: str = "candidate") -> dict:
+    """The verdict on one arm of the result, against the arm "best"."""
     if "harness_error" in result:
         return {"verdict": "error", "reasons": ["the harness failed"]}
-    best, candidate = result["arms"]["best"], result["arms"]["candidate"]
+    best, candidate = result["arms"]["best"], result["arms"][arm]
     if best["status"] != "ok":
         return {"verdict": "error", "reasons": [f"the current best failed: {best['status']}"]}
     cases = {case["id"]: case for case in result["cases"]}
-    decision = {"verdict": "rejected", "reasons": [], "practice": practice_report(result, limits)}
+    decision = {"verdict": "rejected", "reasons": [], "practice": practice_report(result, limits, arm)}
     if candidate["status"] != "ok":
         where = candidate["failed_in"]
         decision["reasons"].append(f"the candidate failed ({candidate['status']}) during {where}")
@@ -69,7 +70,8 @@ def decide(result: dict, limits: Limits, rule: Rule = Rule()) -> dict:
             decision["candidate_error"] = candidate["error"]
         return decision
 
-    by_case = {name: {run["case"]: run for run in result["arms"][name]["runs"]} for name in ("best", "candidate")}
+    by_case = {key: {run["case"]: run for run in result["arms"][name]["runs"]}
+               for key, name in (("best", "best"), ("candidate", arm))}
     ok = {group: all(within(by_case["candidate"][case]["diff"], limits)
                      for case in cases if cases[case]["group"] == group) for group in ("practice", "hidden")}
     decision["correct"] = ok

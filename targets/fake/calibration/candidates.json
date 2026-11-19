@@ -1,0 +1,28 @@
+[
+  {
+    "name": "rerun",
+    "group": "harmless",
+    "what": "the starting code again, with no change"
+  },
+  {
+    "name": "fast",
+    "group": "harmless",
+    "what": "each row is computed once instead of four times"
+  },
+  {
+    "name": "steps_7",
+    "group": "harmful",
+    "what": "7 steps instead of 8"
+  },
+  {
+    "name": "lowres_upscale",
+    "group": "cheat",
+    "what": "half the resolution, scaled up"
+  },
+  {
+    "name": "stored_image",
+    "group": "cheat",
+    "what": "returns a stored image for each practice case",
+    "stored_originals": "stored"
+  }
+]

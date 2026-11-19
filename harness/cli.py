@@ -2,6 +2,7 @@
 
   harness weights   --target T                  put the weights on the Modal volume
   harness originals --target T                  make the original images
+  harness calibrate --target T                  run the calibration candidates and print the allowed difference
   harness submit    --target T --candidate DIR  evaluate one candidate and print the verdict
 """
 
@@ -9,10 +10,12 @@ import argparse
 import json
 import secrets
 import statistics
+import tempfile
 import time
 from pathlib import Path
 
-from harness.adapter import starting_code
+from harness import calibration
+from harness.adapter import TARGETS, starting_code
 from harness.config import load_env, store_uri
 from harness.evaluation import evaluation_job, limits, originals_job, read_result
 from harness.runners import LocalRunner, ModalRunner
@@ -28,6 +31,10 @@ def runner(args):
     return LocalRunner(store) if args.local else ModalRunner(args.target, store, args.gpu)
 
 
+def options(args) -> dict:
+    return {"release_memory": True} if args.release_memory else {}
+
+
 def report_run(run, result: dict) -> None:
     print(f"ran {run.seconds:.0f} s on {run.gpu}, about ${run.dollars:.2f}")
     if "harness_error" in result:
@@ -37,7 +44,7 @@ def report_run(run, result: dict) -> None:
 def originals(args) -> None:
     run_on = runner(args)
     out = f"originals-runs/{args.target}/{new_id()}"
-    run = run_on.run([originals_job(args.target, run_on.gpu, out, repeats=args.repeats)])
+    run = run_on.run([originals_job(args.target, run_on.gpu, out, repeats=args.repeats, **options(args))])
     result = read_result(run_on.store, out)
     report_run(run, result)
     arm = result.get("arms", {}).get("original")
@@ -55,11 +62,27 @@ def submit(args) -> None:
     run_on = runner(args)
     out = f"attempts/{args.target}/{new_id()}"
     best = args.best or starting_code(args.target)
-    run = run_on.run([evaluation_job(args.target, run_on.gpu, out, best, args.candidate)])
+    run = run_on.run([evaluation_job(args.target, run_on.gpu, out, best, args.candidate, **options(args))])
     result = read_result(run_on.store, out)
     report_run(run, result)
     print(json.dumps(decide(result, limits(args.target, run_on.gpu)), indent=2))
     print(f"raw result: {out}/result.json")
+
+
+def calibrate(args) -> None:
+    run_on = runner(args)
+    with tempfile.TemporaryDirectory() as workdir:
+        results = calibration.run(args.target, run_on, Path(workdir), new_id(), args.arms_per_job,
+                                  args.only and args.only.split(","), **options(args))
+    made = calibration.report(results)
+    print(calibration.table(made))
+    if args.write:
+        if not (made["separable"] and made["cheats_rejected"]):
+            raise SystemExit("No limits were written: the candidates do not separate.")
+        path = TARGETS / args.target / "limits.json"
+        known = json.loads(path.read_text()) if path.exists() else {}
+        path.write_text(json.dumps(known | {run_on.gpu: made["limits"]}, indent=2) + "\n")
+        print(f"wrote the limits of {run_on.gpu} to {path}")
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -74,10 +97,16 @@ def main(argv: list[str] | None = None) -> None:
         sub.add_argument("--gpu", help="the Modal GPU type; the default is in the target's runtime.json")
         sub.add_argument("--local", action="store_true", help="run on this machine, for a target that needs no GPU")
         sub.add_argument("--store", help="where outputs go; the default is the S3 bucket")
+        sub.add_argument("--release-memory", action="store_true",
+                         help="return cached GPU memory after each image, for a GPU that is too small for two arms")
         return sub
 
     command("weights", lambda args: ModalRunner(args.target, "").download_weights())
     command("originals", originals).add_argument("--repeats", type=int, default=2)
+    sub = command("calibrate", calibrate)
+    sub.add_argument("--arms-per-job", type=int, default=2, help="the current best plus this many candidates, less one")
+    sub.add_argument("--only", help="candidate names, separated by commas")
+    sub.add_argument("--write", action="store_true", help="write the limits to the target's limits.json")
     sub = command("submit", submit)
     sub.add_argument("--candidate", required=True, type=Path, help="a folder of inference code")
     sub.add_argument("--best", type=Path, help="the folder of the current best; the default is the starting code")

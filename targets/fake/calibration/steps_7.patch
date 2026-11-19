@@ -1,0 +1,11 @@
+--- a/fakemodel.py
++++ b/fakemodel.py
+@@ -4,7 +4,7 @@
+ 
+ import numpy as np
+ 
+-STEPS = 8
++STEPS = 7
+ 
+ 
+ class Pipeline:
