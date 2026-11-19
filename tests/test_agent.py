@@ -12,9 +12,14 @@ def test_the_result_is_the_last_json_line_of_the_log(tmp_path):
 def test_the_session_gets_no_keys_and_no_user_settings(tmp_path, monkeypatch):
     monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "secret")
     monkeypatch.setenv("ANTHROPIC_API_KEY", "secret")
+    monkeypatch.setenv("SOME_OTHER_TOKEN", "secret")
+    monkeypatch.setenv("LC_ALL", "C")
     env = agent.environment()
-    assert "AWS_SECRET_ACCESS_KEY" not in env and "ANTHROPIC_API_KEY" not in env
+    assert "secret" not in env.values()
+    assert env["PATH"] and env["LC_ALL"] == "C"
     made = agent.settings(tmp_path)
-    assert made["sandbox"]["enabled"] and made["sandbox"]["network"]["allowedDomains"] == []
+    assert made["sandbox"]["enabled"] and made["sandbox"]["network"]["allowedDomains"] == agent.SHELL_DOMAINS
+    assert "*" not in agent.SHELL_DOMAINS and not made["sandbox"]["allowUnsandboxedCommands"]
     line = agent.command("prompt", tmp_path / "s.json", None, 10, 1.0)
     assert "--restricted" in line and "dontAsk" in line
+    assert "WebFetch" in line[line.index("--tools") + 1] and "WebFetch" not in line[line.index("--disallowedTools"):]
