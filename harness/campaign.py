@@ -1,0 +1,249 @@
+"""One campaign: the loop in which the agent proposes changes and the harness keeps or reverts them.
+
+A campaign is a folder. ``workspace/`` in it is the agent's folder, and ``state.json`` is the harness's own state.
+"""
+
+import json
+import tempfile
+import time
+from pathlib import Path
+
+from harness import agent, kb, workspace
+from harness.briefing import briefing
+from harness.evaluation import evaluation_job, limits, read_result
+from harness.profiler import profile_job, read_profile, summary
+from harness.records import attempts, new_id, write_attempt
+from harness.store import open_store
+from harness.verdict import Rule, decide, practice_report
+
+GRACE_S = 180  # after submit, the agent has this long to add a note and stop
+ITERATION_S = 3 * 3600
+OVER = "This iteration is over. Stop now."
+
+
+class Campaign:
+    def __init__(self, folder: Path, runner, rule: Rule = Rule()):
+        self.folder, self.runner, self.rule = folder, runner, rule
+        self.workspace = folder / "workspace"
+        self.state = json.loads((folder / "state.json").read_text())
+        self.store = open_store(runner.store)
+        self.limits = limits(self.state["target"], runner.gpu)
+        self.submitted = None  # the id of the attempt of this iteration
+
+    @classmethod
+    def create(cls, folder: Path, target: str, runner, caps: dict, rule: Rule = Rule()) -> "Campaign":
+        folder.mkdir(parents=True)
+        base = workspace.create(folder / "workspace", target)
+        agent.install_commands(folder / "workspace")
+        state = {"id": folder.name, "target": target, "gpu": runner.gpu, "base": base, "best": base, "caps": caps,
+                 "created": time.time(), "gpu_dollars": 0.0, "agent_dollars": 0.0, "run_dollars": None, "streak": 0,
+                 "iterations": 0, "kept": 0, "baseline_s": None, "best_s": None, "profile": None, "final": None}
+        (folder / "state.json").write_text(json.dumps(state, indent=1))
+        return cls(folder, runner, rule)
+
+    def save(self) -> None:
+        (self.folder / "state.json").write_text(json.dumps(self.state, indent=1))
+
+    def paid(self, job: dict) -> dict:
+        """Runs one job and adds its cost to the campaign."""
+        run = self.runner.run([job])
+        self.state["gpu_dollars"] += run.dollars
+        self.state["run_dollars"] = run.dollars
+        self.save()
+        return {"seconds": run.seconds, "dollars": run.dollars, "log": run.log}
+
+    def stop_reason(self) -> str | None:
+        state, caps = self.state, self.state["caps"]
+        if state["gpu_dollars"] >= caps["gpu_dollars"]:
+            return "the GPU budget is used"
+        if state["agent_dollars"] >= caps["agent_dollars"]:
+            return "the agent budget is used"
+        if time.time() - state["created"] >= caps["hours"] * 3600:
+            return "the time limit is reached"
+        if state["streak"] >= caps["patience"]:
+            return f"{caps['patience']} evaluations in a row kept no change"
+        return None
+
+    # The agent's commands. Each returns the text that the agent sees, and an exit code.
+
+    def evaluate(self, kind: str, candidate: Path, work: Path, **fields) -> tuple[str, dict, dict]:
+        out = f"{kind}/{self.state['target']}/{new_id()}"
+        best = workspace.export(self.workspace, self.state["best"], work / "best")
+        run = self.paid(evaluation_job(self.state["target"], self.runner.gpu, out, best, candidate, **fields))
+        return out, read_result(self.runner.store, out), run
+
+    def failure(self, out: str, arm: dict) -> str:
+        """What the agent may see of a failed candidate: the error, and the log up to the end of the practice cases."""
+        if arm["failed_in"] == "hidden":
+            return "The candidate failed on a hidden case. No detail is given for hidden cases."
+        log = self.store.get(f"{out}/logs/candidate.log")[:arm["public_log_bytes"]].decode(errors="replace")
+        return f"The candidate failed ({arm['status']}) during {arm['failed_in']}:\n{arm['error']}\nLog:\n{log[-3000:]}"
+
+    def practice_table(self, result: dict) -> str:
+        lines = [f"{'case':<6}{'mean':>9}{'worst':>9}  {'pass':<6}{'best s':>8}{'yours s':>9}"]
+        for row in practice_report(result, self.limits):
+            lines.append(f"{row['case']:<6}{row['mean']:>9.4f}{row['worst']:>9.4f}  {str(row['pass']):<6}"
+                         f"{row['best_seconds'] or 0:>8.3f}{row['candidate_seconds']:>9.3f}")
+        lines.append(f"Allowed: mean {self.limits.mean:.4g}, worst {self.limits.worst:.4g}. "
+                     "The first image of each size includes any warmup.")
+        return "\n".join(lines)
+
+    def check(self) -> tuple[str, int]:
+        if self.submitted or self.stop_reason():
+            return OVER, 1
+        with tempfile.TemporaryDirectory() as work:
+            candidate = workspace.snapshot(self.workspace, Path(work) / "candidate")
+            out, result, _ = self.evaluate("checks", candidate, Path(work), groups=["practice"])
+        if "harness_error" in result or result["arms"]["best"]["status"] != "ok":
+            return "The harness failed. This is not a fault of your change. Try again.", 1
+        arm = result["arms"]["candidate"]
+        if arm["status"] != "ok":
+            return self.failure(out, arm), 1
+        return self.practice_table(result), 0
+
+    def submit(self) -> tuple[str, int]:
+        if self.submitted or self.stop_reason():
+            return OVER, 1
+        commit = workspace.head(self.workspace)
+        if not workspace.is_clean(self.workspace) or commit == self.state["best"]:
+            return "Nothing to submit. Commit your change first, with the hypothesis as the subject.", 1
+        with tempfile.TemporaryDirectory() as work:
+            candidate = workspace.export(self.workspace, commit, Path(work) / "candidate")
+            out, result, run = self.evaluate("attempts", candidate, Path(work))
+        decision = decide(result, self.limits, self.rule)
+        record = {"id": out.rsplit("/", 1)[1], "target": self.state["target"], "gpu": self.runner.gpu,
+                  "campaign": self.state["id"], "created": time.strftime("%Y-%m-%d %H:%M:%S"),
+                  "parent": self.state["best"], "commit": commit, "hypothesis": workspace.subject(self.workspace, commit),
+                  "verdict": decision["verdict"], "reasons": decision["reasons"], "decision": decision,
+                  "seconds": run["seconds"], "dollars": run["dollars"], "special_note": None}
+        write_attempt(self.store, record, workspace.diff(self.workspace, self.state["best"], commit))
+        self.submitted = record["id"]
+        text = [f"Verdict: {decision['verdict']}."] + [f"- {reason}" for reason in decision["reasons"]]
+        speed = decision.get("speed", {})
+        if "improvement" in speed:
+            self.state["best_s"] = speed["candidate_median_s" if decision["verdict"] == "kept" else "best_median_s"]
+            if self.state["baseline_s"] is None:
+                self.state["baseline_s"] = speed["best_median_s"]
+            text.append(f"Hidden prompts: images {'pass' if decision['correct']['hidden'] else 'fail'}. Median time "
+                        f"per image: best {speed['best_median_s']:.3f} s, yours {speed['candidate_median_s']:.3f} s. "
+                        f"Faster by {speed['improvement']:.1%} (95% interval {speed['ci_low']:.1%} to "
+                        f"{speed['ci_high']:.1%}).")
+        if result.get("arms", {}).get("candidate", {}).get("status", "ok") != "ok":
+            text.append(self.failure(out, result["arms"]["candidate"]))
+        elif decision["verdict"] != "error":
+            text.append(self.practice_table(result))
+        if decision["verdict"] == "kept":
+            self.state |= {"best": commit, "streak": 0, "kept": self.state["kept"] + 1}
+            self.profile_best()
+        else:
+            workspace.reset(self.workspace, self.state["best"])
+            self.state["streak"] += decision["verdict"] == "rejected"  # a harness failure does not count
+        self.save()
+        return "\n".join(text + [OVER]), 0
+
+    def note(self, arguments: list[str]) -> tuple[str, int]:
+        text = " ".join(arguments).strip()
+        if not self.submitted or not text or len(text) > 600:
+            return "A note needs an attempt from this iteration, and at most 600 characters of text.", 1
+        key = f"attempts/{self.state['target']}/{self.submitted}/record.json"
+        self.store.put(key, json.dumps(json.loads(self.store.get(key)) | {"special_note": text}, indent=1).encode())
+        return "The note is saved.", 0
+
+    def profile_best(self) -> None:
+        out = f"profiles/{self.state['target']}/{new_id()}"
+        with tempfile.TemporaryDirectory() as work:
+            best = workspace.export(self.workspace, self.state["best"], Path(work) / "best")
+            self.paid(profile_job(self.state["target"], self.runner.gpu, out, best))
+        if read_profile(self.runner.store, out):
+            self.state["profile"] = out
+        self.save()
+
+    def profile_text(self) -> str:
+        profile = self.state["profile"] and read_profile(self.runner.store, self.state["profile"])
+        return summary(profile) if profile else ""
+
+    def answer(self, request: dict) -> tuple[str, int]:
+        match request["command"]:
+            case "check":
+                return self.check()
+            case "submit":
+                return self.submit()
+            case "note":
+                return self.note(request["arguments"])
+            case "profile":
+                return self.profile_text() or "No profile yet.", 0
+            case "kb":
+                return kb.answer(request["arguments"], self.store, self.state["target"]), 0
+        return "Unknown command.", 1
+
+    def serve(self) -> None:
+        """Answers the requests that the agent's commands have left in the workspace."""
+        home = self.workspace / workspace.PRIVATE
+        for path in sorted((home / "requests").glob("*.json")):
+            try:
+                text, code = self.answer(json.loads(path.read_text()))
+            except Exception as error:  # the agent gets an answer in every case, so its command never hangs
+                text, code = f"The harness failed: {error!r}", 1
+            draft = home / "answers" / f"{path.stem}.tmp"
+            draft.write_text(json.dumps({"text": text, "code": code}))
+            draft.rename(draft.with_suffix(".json"))
+            path.unlink()
+
+    # The loop.
+
+    def iteration(self, model: str | None = None, arguments: list[str] | None = None) -> dict:
+        """One session of the agent. Returns what the session reported."""
+        workspace.reset(self.workspace, self.state["best"])
+        self.submitted = None
+        if not self.state["profile"]:
+            self.profile_best()
+        page = briefing(self.state, attempts(self.store, self.state["target"]), self.profile_text(), self.limits,
+                        self.rule)
+        log = self.folder / "sessions" / f"{self.state['iterations'] + 1:03d}.json"
+        log.parent.mkdir(exist_ok=True)
+        log.with_suffix(".briefing.md").write_text(page)
+        left = max(0.5, self.state["caps"]["agent_dollars"] - self.state["agent_dollars"])
+        process = agent.start(self.workspace, page, log, model, max_dollars=left, arguments=arguments)
+        started, deadline = time.time(), time.time() + ITERATION_S
+        while process.poll() is None and time.time() < deadline:
+            self.serve()
+            if self.submitted and deadline > time.time() + GRACE_S:
+                deadline = time.time() + GRACE_S
+            time.sleep(0.3)
+        if process.poll() is None:
+            process.terminate()
+            process.wait()
+        self.serve()
+        report = agent.outcome(log)
+        self.state["agent_dollars"] += report.get("total_cost_usd") or 0.0
+        self.state["iterations"] += 1
+        if not self.submitted:
+            self.state["streak"] += 1  # a session with no submit counts as an evaluation with no kept change
+        workspace.reset(self.workspace, self.state["best"])
+        self.save()
+        return report | {"seconds": time.time() - started, "attempt": self.submitted}
+
+    def run(self, model: str | None = None, max_iterations: int | None = None) -> str:
+        """Runs iterations until a cap stops the campaign. Returns the reason."""
+        done = 0
+        while not (reason := self.stop_reason()):
+            if max_iterations is not None and done >= max_iterations:
+                return f"{max_iterations} iterations are done"
+            report = self.iteration(model)
+            done += 1
+            print(f"iteration {self.state['iterations']}: attempt {report['attempt']}, best {self.state['best'][:8]}, "
+                  f"GPU ${self.state['gpu_dollars']:.2f}, agent ${self.state['agent_dollars']:.2f}", flush=True)
+        return reason
+
+    def finish(self, passes: int = 3) -> dict | None:
+        """Measures the final best against the starting code once more, with the hidden cases run ``passes`` times."""
+        if self.state["best"] == self.state["base"]:
+            return None
+        out = f"finals/{self.state['target']}/{new_id()}"
+        with tempfile.TemporaryDirectory() as work:
+            base = workspace.export(self.workspace, self.state["base"], Path(work) / "best")
+            best = workspace.export(self.workspace, self.state["best"], Path(work) / "candidate")
+            self.paid(evaluation_job(self.state["target"], self.runner.gpu, out, base, best, passes=passes))
+        self.state["final"] = {"out": out, "decision": decide(read_result(self.runner.store, out), self.limits, self.rule)}
+        self.save()
+        return self.state["final"]

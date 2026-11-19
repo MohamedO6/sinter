@@ -1,0 +1,79 @@
+import json
+import sys
+
+import pytest
+from conftest import FAST, FEWER_STEPS, HIDDEN
+
+from harness import workspace
+from harness.campaign import Campaign
+from harness.cases import dumps
+from harness.evaluation import originals_job
+from harness.records import attempts
+from harness.runners import LocalRunner
+from harness.store import LocalStore
+from harness.verdict import Rule
+
+CAPS = {"gpu_dollars": 10.0, "agent_dollars": 10.0, "hours": 1.0, "patience": 2}
+AGENT = '''
+import json, pathlib, subprocess
+run = lambda *line: subprocess.run(line, capture_output=True, text=True).stdout
+source = pathlib.Path("fakemodel.py")
+source.write_text(source.read_text().replace({old!r}, {new!r}))
+checked = run(".harness/bin/check")
+run("git", "add", "-A")
+run("git", "commit", "-q", "-m", {subject!r})
+submitted = run(".harness/bin/submit")
+run(".harness/bin/note", "the row loop ran four times")
+again = run(".harness/bin/submit")
+print(json.dumps({{"total_cost_usd": 0.25, "checked": checked, "submitted": submitted, "again": again}}))
+'''
+
+
+@pytest.fixture
+def campaign(tmp_path) -> Campaign:
+    store = LocalStore(tmp_path / "store")
+    store.put("targets/fake/hidden.json", dumps(HIDDEN).encode())
+    runner = LocalRunner(str(store.root))
+    runner.run([originals_job("fake", "cpu", "originals-run")])
+    return Campaign.create(tmp_path / "fake-1", "fake", runner, dict(CAPS), Rule(noise_cap=0.5))
+
+
+def session(campaign: Campaign, tmp_path, edit, subject: str) -> dict:
+    script = tmp_path / "agent.py"
+    script.write_text(AGENT.format(old=edit[0], new=edit[1], subject=subject))
+    return campaign.iteration(arguments=[sys.executable, str(script)])
+
+
+def test_a_good_change_is_kept_and_profiled(campaign, tmp_path):
+    report = session(campaign, tmp_path, FAST, "compute each row once")
+    state, (record,) = campaign.state, attempts(campaign.store, "fake")
+    assert "Verdict: kept." in report["submitted"] and "p0" in report["checked"]
+    assert "This iteration is over" in report["again"]
+    assert state["best"] == workspace.head(campaign.workspace) != state["base"]
+    assert state["streak"] == 0 and state["kept"] == 1 and state["agent_dollars"] == 0.25 and state["profile"]
+    assert record["verdict"] == "kept" and record["hypothesis"] == "compute each row once"
+    assert record["special_note"] == "the row loop ran four times" and record["parent"] == state["base"]
+    assert "if True" in campaign.store.get(f"attempts/fake/{record['id']}/change.diff").decode()
+
+    final = campaign.finish(passes=3)
+    assert final["decision"]["speed"]["pairs"] == 18 and final["decision"]["correct"]["hidden"]
+
+
+def test_a_lossy_change_is_reverted(campaign, tmp_path):
+    report = session(campaign, tmp_path, FEWER_STEPS, "seven steps are enough")
+    assert "Verdict: rejected." in report["submitted"] and "h0" not in json.dumps(report)
+    assert campaign.state["best"] == campaign.state["base"] == workspace.head(campaign.workspace)
+    assert "STEPS = 8" in (campaign.workspace / "fakemodel.py").read_text()
+    assert campaign.state["streak"] == 1 and campaign.finish() is None
+
+
+def test_a_session_with_no_submit_counts_against_patience(campaign):
+    campaign.iteration(arguments=[sys.executable, "-c", "print('{}')"])
+    assert campaign.state["streak"] == 1 and attempts(campaign.store, "fake") == []
+    campaign.state["streak"] = 2
+    assert campaign.run() == "2 evaluations in a row kept no change"
+
+
+def test_the_gpu_budget_stops_a_campaign(campaign):
+    campaign.state["gpu_dollars"] = 10.0
+    assert campaign.stop_reason() == "the GPU budget is used" and campaign.check()[1] == 1
