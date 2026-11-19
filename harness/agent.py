@@ -1,0 +1,84 @@
+"""Starts the coding agent: one headless Claude Code session in the workspace, limited to that folder.
+
+The session has no network, no connectors and none of the user's own Claude settings. Its shell runs in the Claude
+Code sandbox, which can read and write only the workspace.
+"""
+
+import json
+import os
+import shutil
+import subprocess
+from pathlib import Path
+
+from harness.config import ROOT
+from harness.workspace import PRIVATE
+
+COMMANDS = ("check", "submit", "profile", "kb", "note")
+TOOLS = "Bash,Read,Edit,Write,Grep,Glob"
+BASH_TIMEOUT_MS = 45 * 60 * 1000  # a submit command waits for a whole evaluation
+
+
+def install_commands(workspace: Path) -> None:
+    home = workspace / PRIVATE
+    for folder in ("bin", "requests", "answers"):
+        (home / folder).mkdir(parents=True, exist_ok=True)
+    for command in COMMANDS:
+        shutil.copy(Path(__file__).parent / "client.py", home / "bin" / command)
+        (home / "bin" / command).chmod(0o755)
+
+
+def settings(workspace: Path) -> dict:
+    return {
+        "disableClaudeAiConnectors": True,
+        "disableAllHooks": True,
+        "autoMemoryEnabled": False,
+        "permissions": {
+            "blockReadsOutsideWorkingDirectories": True,
+            "allow": ["Edit(./**)"],
+            "deny": [f"Read(/{ROOT}/**)", "Read(~/.aws/**)", "Read(~/.claude/**)", "Read(~/.claude.json)",
+                     "Read(~/.ssh/**)", "Read(~/.modal.toml)"],
+        },
+        "sandbox": {
+            "enabled": True,
+            "autoAllowBashIfSandboxed": True,  # any shell command may run, but only inside the sandbox
+            "allowUnsandboxedCommands": False,
+            "filesystem": {"denyRead": ["~/"], "allowRead": ["."]},
+            "network": {"allowedDomains": []},
+        },
+    }
+
+
+def command(prompt: str, settings_file: Path, model: str | None, max_turns: int, max_dollars: float) -> list[str]:
+    arguments = ["claude", "-p", prompt, "--restricted", "--tools", TOOLS,
+                 "--disallowedTools", "mcp__*", "WebFetch", "WebSearch", "Agent", "NotebookEdit",
+                 "--disable-slash-commands", "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}',
+                 "--settings", str(settings_file), "--permission-mode", "dontAsk", "--permission-prompts", "none",
+                 "--output-format", "json", "--max-turns", str(max_turns), "--max-budget-usd", str(max_dollars)]
+    return arguments + (["--model", model] if model else [])
+
+
+def environment() -> dict:
+    env = {key: value for key, value in os.environ.items()
+           if not key.startswith(("AWS_", "MODAL_", "HF_", "BENCH_", "HARNESS_", "ANTHROPIC_API_KEY"))}
+    return env | {"CLAUDE_CODE_DISABLE_CLAUDE_MDS": "1", "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1",
+                  "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS": "1", "BASH_DEFAULT_TIMEOUT_MS": str(BASH_TIMEOUT_MS),
+                  "BASH_MAX_TIMEOUT_MS": str(BASH_TIMEOUT_MS)}
+
+
+def start(workspace: Path, prompt: str, log: Path, model: str | None = None, max_turns: int = 150,
+          max_dollars: float = 20.0, arguments: list[str] | None = None) -> subprocess.Popen:
+    """Starts the session. ``arguments`` replaces the Claude Code command line, for tests."""
+    settings_file = log.with_suffix(".settings.json")
+    settings_file.write_text(json.dumps(settings(workspace), indent=2))
+    line = arguments or command(prompt, settings_file, model, max_turns, max_dollars)
+    return subprocess.Popen(line, cwd=workspace, env=environment(), stdin=subprocess.DEVNULL,
+                            stdout=log.open("w"), stderr=subprocess.STDOUT)
+
+
+def outcome(log: Path) -> dict:
+    """The result object that Claude Code printed, or the raw text when it printed something else."""
+    text = log.read_text()
+    try:
+        return json.loads(text[text.index("{"):])
+    except ValueError:
+        return {"is_error": True, "result": text[-2000:], "total_cost_usd": 0.0}
