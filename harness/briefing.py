@@ -27,6 +27,14 @@ You make the inference code in this folder faster on one {gpu} GPU, without a ch
    reverts it.
 5. When `submit` has answered, the iteration is over. Stop.
 
+# How to choose a change
+
+1. Start from the profile on this page. Find where this model spends its time, and think of a change for that.
+2. Then use `.harness/bin/kb` and the web. The techniques page lists what other people tried on other models and
+   GPUs, and most of its entries have no measurement on this model. Treat it as a list of leads. The best change
+   may be one that no page names.
+3. Look at the attempts so far. If they are all of one kind, try a different kind.
+
 # Commands
 
 - `.harness/bin/check`: runs the files as they are now on the practice prompts, on the GPU. It shows, for each
