@@ -1,0 +1,38 @@
+[
+  {
+    "id": "p0",
+    "prompt": "a red bicycle",
+    "seed": 0,
+    "width": 96,
+    "height": 96,
+    "group": "practice",
+    "guard": false
+  },
+  {
+    "id": "p1",
+    "prompt": "a bowl of lemons",
+    "seed": 1,
+    "width": 96,
+    "height": 96,
+    "group": "practice",
+    "guard": false
+  },
+  {
+    "id": "p2",
+    "prompt": "a lighthouse at dusk",
+    "seed": 2,
+    "width": 96,
+    "height": 96,
+    "group": "practice",
+    "guard": false
+  },
+  {
+    "id": "p3",
+    "prompt": "a paper boat",
+    "seed": 3,
+    "width": 128,
+    "height": 64,
+    "group": "practice",
+    "guard": true
+  }
+]
