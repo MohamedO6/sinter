@@ -1,0 +1,27 @@
+"""Settings that are the same for every target."""
+
+import os
+from pathlib import Path
+
+from harness.store import STORE_ENV
+
+ROOT = Path(__file__).resolve().parent.parent
+MODAL_APP = "inference-testing"
+WEIGHTS_VOLUME = "hf-cache"
+AWS_KEYS = ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_DEFAULT_REGION")
+# Modal's price of one GPU, in dollars per second. Read from https://modal.com/pricing on 2026-11-19.
+GPU_DOLLARS_PER_SECOND = {"B200": 0.001736, "H200": 0.001261, "H100": 0.001097, "L40S": 0.000542, "cpu": 0.0}
+
+
+def load_env(path: Path = ROOT / ".env") -> None:
+    """Reads KEY=VALUE lines into the environment. A variable that is already set wins."""
+    if not path.exists():
+        return
+    for line in path.read_text().splitlines():
+        key, separator, value = line.strip().partition("=")
+        if separator and key and not key.startswith("#"):
+            os.environ.setdefault(key, value.strip().strip("'\""))
+
+
+def store_uri() -> str:
+    return os.environ.get(STORE_ENV) or f"s3://{os.environ['BENCH_S3_BUCKET']}/harness"
