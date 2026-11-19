@@ -15,6 +15,7 @@ A job is a JSON object, and the file holds one job or a list of jobs:
   out              the store prefix of this job's outputs
   save_images      the arms whose images are kept as PNG files (evaluate)
   repeats          how many times each case runs (originals)
+  passes           how many times the hidden cases run (evaluate); more than one is for the final measurement
   load_timeout_s, generate_timeout_s
   release_memory   true to return cached GPU memory after each image, for a GPU that is too small for two arms
 """
@@ -40,7 +41,8 @@ from harness.compare import difference
 from harness.gpu.arm import Arm
 from harness.store import open_store
 
-DEFAULTS = {"groups": ["practice", "hidden"], "save_images": ["candidate"], "repeats": 2, "load_timeout_s": 900,
+DEFAULTS = {"groups": ["practice", "hidden"], "save_images": ["candidate"], "repeats": 2, "passes": 1,
+            "load_timeout_s": 900,
             "generate_timeout_s": 600, "release_memory": False}
 
 
@@ -122,7 +124,8 @@ def evaluate(job: dict, store, workdir: Path) -> dict:
     runs = {arm.name: [] for arm in arms}
     failed_in = {arm.name: None if load else "load" for arm, load in zip(arms, loaded)}
     public_log_bytes = {}
-    for index, case in enumerate(cases):
+    hidden = [case for case in cases if case.group == "hidden"]
+    for index, case in enumerate(cases + hidden * (job["passes"] - 1)):
         if any(failed_in.values()):
             break
         if case.group == "hidden" and not public_log_bytes:

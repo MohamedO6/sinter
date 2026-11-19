@@ -8,22 +8,17 @@
 
 import argparse
 import json
-import secrets
 import statistics
 import tempfile
-import time
 from pathlib import Path
 
 from harness import calibration
 from harness.adapter import TARGETS, starting_code
 from harness.config import load_env, store_uri
 from harness.evaluation import evaluation_job, limits, originals_job, read_result
+from harness.records import new_id
 from harness.runners import LocalRunner, ModalRunner
 from harness.verdict import decide
-
-
-def new_id() -> str:
-    return time.strftime("%Y%m%d-%H%M%S-") + secrets.token_hex(2)
 
 
 def runner(args):

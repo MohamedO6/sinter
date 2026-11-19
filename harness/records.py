@@ -9,7 +9,12 @@ A record holds nothing about a single hidden case, so the agent may see all of i
 """
 
 import json
+import secrets
 import time
+
+
+def new_id() -> str:
+    return time.strftime("%Y%m%d-%H%M%S-") + secrets.token_hex(2)
 
 
 def record_spend(store, gpu: str, seconds: float, dollars: float, what: list[str]) -> None:

@@ -70,18 +70,20 @@ def decide(result: dict, limits: Limits, rule: Rule = Rule(), arm: str = "candid
             decision["candidate_error"] = candidate["error"]
         return decision
 
-    by_case = {key: {run["case"]: run for run in result["arms"][name]["runs"]}
-               for key, name in (("best", "best"), ("candidate", arm))}
-    ok = {group: all(within(by_case["candidate"][case]["diff"], limits)
-                     for case in cases if cases[case]["group"] == group) for group in ("practice", "hidden")}
+    pairs = list(zip(best["runs"], candidate["runs"]))  # the arms ran the same cases in the same order
+    if len(best["runs"]) != len(candidate["runs"]) or any(b["case"] != c["case"] for b, c in pairs):
+        return {"verdict": "error", "reasons": ["the arms did not run the same cases"]}
+    group = lambda run: cases[run["case"]]["group"]
+    ok = {name: all(within(c["diff"], limits) for _, c in pairs if group(c) == name) for name in ("practice", "hidden")}
     decision["correct"] = ok
-    for group in ("practice", "hidden"):
-        if not ok[group]:
-            decision["reasons"].append(f"an image of a {group} case differs from its original")
+    for name in ("practice", "hidden"):
+        if not ok[name]:
+            decision["reasons"].append(f"an image of a {name} case differs from its original")
 
     def times(guard: bool) -> tuple[list[float], list[float]]:
-        ids = [case for case in cases if cases[case]["group"] == "hidden" and cases[case]["guard"] == guard]
-        return tuple([by_case[name][case]["seconds"] for case in ids] for name in ("best", "candidate"))
+        chosen = [(b["seconds"], c["seconds"]) for b, c in pairs
+                  if group(c) == "hidden" and cases[c["case"]]["guard"] == guard]
+        return [b for b, _ in chosen], [c for _, c in chosen]
 
     decision["speed"] = speed(*times(guard=False), rule)
     if not decision["speed"]["faster"]:
@@ -92,8 +94,7 @@ def decide(result: dict, limits: Limits, rule: Rule = Rule(), arm: str = "candid
         decision["guard"] = {"candidate_over_best": ratio, "ok": ratio <= 1 + rule.guard_slack}
         if not decision["guard"]["ok"]:
             decision["reasons"].append("slower on the guard cases")
-    warmup = candidate["load_seconds"] + sum(by_case["candidate"][case]["seconds"] for case in cases
-                                              if cases[case]["group"] == "practice")
+    warmup = candidate["load_seconds"] + sum(c["seconds"] for _, c in pairs if group(c) == "practice")
     decision["load_warmup"] = {"seconds": warmup, "ok": warmup <= rule.load_warmup_cap_s}
     if not decision["load_warmup"]["ok"]:
         decision["reasons"].append("load plus warmup is over the cap")
