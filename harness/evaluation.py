@@ -46,4 +46,8 @@ def rule(target: str) -> Rule:
 
 def limits(target: str, gpu: str) -> Limits:
     """The allowed difference of a target on a GPU type. Calibration writes the file, and it is in git."""
-    return Limits(**json.loads((TARGETS / target / "limits.json").read_text())[gpu])
+    path = TARGETS / target / "limits.json"
+    known = json.loads(path.read_text()) if path.exists() else {}
+    if gpu not in known:
+        raise SystemExit(f"No allowed difference is set for {target} on {gpu}. Run `harness calibrate --write` first.")
+    return Limits(**known[gpu])
