@@ -73,9 +73,12 @@ def submit(args) -> None:
 
 def calibrate(args) -> None:
     run_on = runner(args)
-    with tempfile.TemporaryDirectory() as workdir:
-        results = calibration.run(args.target, run_on, Path(workdir), new_id(), args.arms_per_job,
-                                  args.only and args.only.split(","), **options(args))
+    if args.reuse:
+        results = calibration.read(args.target, run_on.store, args.reuse)
+    else:
+        with tempfile.TemporaryDirectory() as workdir:
+            results = calibration.run(args.target, run_on, Path(workdir), new_id(), args.arms_per_job,
+                                      args.only and args.only.split(","), **options(args))
     made = calibration.report(results, rule(args.target))
     print(calibration.table(made))
     if args.write:
@@ -162,6 +165,7 @@ def main(argv: list[str] | None = None) -> None:
     sub = command("calibrate", calibrate)
     sub.add_argument("--arms-per-job", type=int, default=2, help="the current best plus this many candidates, less one")
     sub.add_argument("--only", help="candidate names, separated by commas")
+    sub.add_argument("--reuse", help="the id of an earlier calibration run: report on it and run nothing")
     sub.add_argument("--write", action="store_true", help="write the limits to the target's limits.json")
     sub = command("campaign", campaign)
     sub.add_argument("--folder", type=Path, help="continue the campaign in this folder")

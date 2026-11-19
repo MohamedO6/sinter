@@ -65,7 +65,7 @@ def run(target: str, runner, workdir: Path, run_id: str, arms_per_job: int = 2, 
         jobs.append(job | {"mode": "evaluate", "arms": arms, "out": f"calibration/{target}/{run_id}/{index}",
                            "save_images": [entry["name"] for entry in group]} | fields)
     done = runner.run(jobs)
-    print(f"ran {done.seconds:.0f} s on {done.gpu}, about ${done.dollars:.2f}")
+    print(f"ran {done.seconds:.0f} s on {done.gpu}, about ${done.dollars:.2f}, run id {run_id}")
     results = []
     for job in jobs:
         result = read_result(runner.store, job["out"])
@@ -73,6 +73,14 @@ def run(target: str, runner, workdir: Path, run_id: str, arms_per_job: int = 2, 
             raise SystemExit(result["harness_error"] + done.log[-3000:])
         results += [(entry, result) for entry in entries if entry["name"] in job["arms"]]
     return results
+
+
+def read(target: str, store_uri: str, run_id: str) -> list[tuple[dict, dict]]:
+    """The results of an earlier calibration run, so that a report needs no new GPU run."""
+    store = open_store(store_uri)
+    found = [json.loads(store.get(key)) for key in store.keys(f"calibration/{target}/{run_id}/")
+             if key.endswith("/result.json")]
+    return [(entry, result) for entry in candidates(target) for result in found if entry["name"] in result["arms"]]
 
 
 def report(results: list[tuple[dict, dict]], rule: Rule = Rule()) -> dict:
