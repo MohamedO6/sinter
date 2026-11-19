@@ -16,6 +16,8 @@ from pathlib import Path
 
 from harness.adapter import TARGETS
 from harness.config import AWS_KEYS, GPU_DOLLARS_PER_SECOND, MODAL_APP, ROOT, WEIGHTS_VOLUME
+from harness.records import record_spend
+from harness.store import open_store
 
 
 @dataclass(frozen=True)
@@ -124,4 +126,6 @@ class ModalRunner:
         finally:
             sandbox.terminate()
         seconds = time.time() - start
-        return Run(self.gpu, seconds, seconds * GPU_DOLLARS_PER_SECOND[self.gpu], log)
+        run = Run(self.gpu, seconds, seconds * GPU_DOLLARS_PER_SECOND[self.gpu], log)
+        record_spend(open_store(self.store), run.gpu, run.seconds, run.dollars, [job["out"] for job in jobs])
+        return run
