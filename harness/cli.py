@@ -6,6 +6,7 @@
   harness submit    --target T --candidate DIR  evaluate one candidate and print the verdict
   harness campaign  --target T --gpu-dollars G --agent-dollars A --hours H --patience N
                                                 start a campaign of the agent, or continue one with --folder
+  harness export    --target T --folder DIR     put the kept commits of a campaign on a branch of this repository
 """
 
 import argparse
@@ -18,6 +19,7 @@ from harness import calibration
 from harness.adapter import TARGETS, starting_code
 from harness.campaign import Campaign
 from harness.config import load_env, store_uri
+from harness.export import export_branch
 from harness.evaluation import evaluation_job, limits, originals_job, read_result, rule
 from harness.records import attempts, new_id
 from harness.runners import LocalRunner, ModalRunner
@@ -120,6 +122,12 @@ def campaign(args) -> None:
     print(evidence(current))
 
 
+def export(args) -> None:
+    current = Campaign(args.folder, runner(args))
+    print(f"branch: {export_branch(current)}")
+    print(evidence(current))
+
+
 def main(argv: list[str] | None = None) -> None:
     load_env()
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -150,6 +158,7 @@ def main(argv: list[str] | None = None) -> None:
     sub.add_argument("--patience", type=int, help="stop after this many evaluations in a row with no kept change")
     sub.add_argument("--model", help="the model of the agent; the default is Claude Code's own default")
     sub.add_argument("--max-iterations", type=int, help="stop after this many iterations, with no final measurement")
+    command("export", export).add_argument("--folder", type=Path, required=True)
     sub = command("submit", submit)
     sub.add_argument("--candidate", required=True, type=Path, help="a folder of inference code")
     sub.add_argument("--best", type=Path, help="the folder of the current best; the default is the starting code")

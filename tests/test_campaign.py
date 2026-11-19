@@ -1,13 +1,16 @@
 import json
+import shutil
 import sys
 
 import pytest
 from conftest import FAST, FEWER_STEPS, HIDDEN
 
 from harness import workspace
+from harness.adapter import starting_code
 from harness.campaign import Campaign
 from harness.cases import dumps
 from harness.evaluation import originals_job
+from harness.export import export_branch
 from harness.records import attempts
 from harness.runners import LocalRunner
 from harness.store import LocalStore
@@ -57,6 +60,14 @@ def test_a_good_change_is_kept_and_profiled(campaign, tmp_path):
 
     final = campaign.finish(passes=3)
     assert final["decision"]["speed"]["pairs"] == 18 and final["decision"]["correct"]["hidden"]
+
+    repo = tmp_path / "repo"
+    shutil.copytree(starting_code("fake"), repo / "targets" / "fake" / "code")
+    for line in (["init", "-q", "-b", "main"], ["add", "-A"], ["commit", "-q", "-m", "start"]):
+        workspace.git(repo, *line)
+    assert export_branch(campaign, repo) == "campaign/fake-1"
+    assert workspace.git(repo, "log", "--format=%s", "campaign/fake-1").splitlines() == ["compute each row once", "start"]
+    assert "if True" in workspace.git(repo, "show", "campaign/fake-1:targets/fake/code/fakemodel.py")
 
 
 def test_a_lossy_change_is_reverted(campaign, tmp_path):
