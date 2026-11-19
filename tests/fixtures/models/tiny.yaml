@@ -1,5 +1,0 @@
-hf_repo: example/tiny-model
-revision: abc123
-vllm_args:
-  max_model_len: 4096
-  kv_cache_dtype: fp8
