@@ -1,0 +1,40 @@
+from harness import kb
+from harness.records import write_attempt
+from harness.store import LocalStore
+
+
+def pages(tmp_path):
+    (tmp_path / "hardware").mkdir(exist_ok=True)
+    (tmp_path / "hardware" / "b200.md").write_text("# NVIDIA B200\n\n## Fact card\n\n- Memory: 180 GB.\n")
+    (tmp_path / "techniques.md").write_text(
+        "# Techniques\n\n## Compilation\n\ntorch.compile gives 1.5x.\n\n## Attention\n\nFlashAttention on sm_100.\n")
+    return tmp_path
+
+
+def test_index_and_show(tmp_path):
+    root = pages(tmp_path)
+    assert kb.index(root) == "hardware/b200.md: NVIDIA B200\ntechniques.md: Techniques"
+    assert "180 GB" in kb.show("hardware/b200.md", root)
+    assert "No page" in kb.show("../secret.md", root)
+
+
+def test_search_returns_the_matching_section_only(tmp_path):
+    root = pages(tmp_path)
+    found = kb.search(["compile"], root)
+    assert "techniques.md: Compilation" in found and "FlashAttention" not in found
+    assert "No section" in kb.search(["zebra"], root)
+
+
+def test_attempts_can_be_listed_and_queried(tmp_path):
+    store = LocalStore(tmp_path)
+    decision = {"speed": {"improvement": 0.12, "ci_low": 0.1, "ci_high": 0.14}}
+    write_attempt(store, {"id": "a1", "target": "fake", "created": "1", "verdict": "kept", "reasons": [],
+                          "hypothesis": "compile the transformer", "decision": decision}, "+compile\n")
+    write_attempt(store, {"id": "a2", "target": "fake", "created": "2", "verdict": "rejected",
+                          "reasons": ["not faster by the minimum effect"], "hypothesis": "channels last",
+                          "decision": {}}, "")
+    listing = kb.attempts(store, "fake")
+    assert "compile the transformer" in listing and "12.0" in listing and "not faster" in listing
+    assert kb.attempts(store, "fake", "select count(*) as n from attempts where verdict = 'kept'") == "n\n1"
+    assert "The query failed" in kb.attempts(store, "fake", "select nothing from attempts")
+    assert kb.diff(store, "fake", "a1") == "+compile\n" and "No attempt" in kb.diff(store, "fake", "../x")

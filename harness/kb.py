@@ -1,0 +1,112 @@
+"""The knowledge base that the agent queries: the pages in ``knowledge/`` and the records of past attempts.
+
+  kb index                 one line per page
+  kb show <page>           one page, for example hardware/b200.md
+  kb search <words>        the sections that match the words best
+  kb attempts [<sql>]      past attempts; the table is named "attempts"
+  kb diff <attempt id>     the change of one past attempt
+"""
+
+import json
+import re
+import tempfile
+from pathlib import Path
+
+from harness import records
+from harness.config import ROOT
+
+PAGES = ROOT / "knowledge"
+COLUMNS = ("id", "created", "gpu", "verdict", "improvement", "ci_low", "ci_high", "reasons", "hypothesis",
+           "special_note", "dollars", "parent", "commit", "campaign")
+LISTING = "select id, verdict, round(improvement * 100, 1) as faster_percent, hypothesis, reasons from attempts order by created"
+
+
+def pages(root: Path = PAGES) -> list[Path]:
+    return sorted(root.rglob("*.md")) if root.exists() else []
+
+
+def index(root: Path = PAGES) -> str:
+    lines = []
+    for page in pages(root):
+        title = next((line.lstrip("# ").strip() for line in page.read_text().splitlines() if line.startswith("#")), "")
+        lines.append(f"{page.relative_to(root)}: {title}")
+    return "\n".join(lines) or "The knowledge base has no pages."
+
+
+def show(name: str, root: Path = PAGES) -> str:
+    page = (root / name).resolve()
+    if root.resolve() not in page.parents or not page.is_file():
+        return f"No page {name}. Run `kb index`."
+    return page.read_text()
+
+
+def sections(page: Path) -> list[tuple[str, str]]:
+    """(heading, text) for each part of a page that starts with a heading."""
+    parts, heading, lines = [], "", []
+    for line in page.read_text().splitlines():
+        if line.startswith("#"):
+            if lines:
+                parts.append((heading, "\n".join(lines)))
+            heading, lines = line.lstrip("# ").strip(), []
+        lines.append(line)
+    return parts + [(heading, "\n".join(lines))]
+
+
+def search(words: list[str], root: Path = PAGES, limit: int = 4) -> str:
+    wanted = [word.lower() for word in words]
+    found = []
+    for page in pages(root):
+        for heading, text in sections(page):
+            low = text.lower()
+            score = sum(len(re.findall(re.escape(word), low)) for word in wanted)
+            if score and all(word in low for word in wanted[:1]):
+                found.append((score, f"== {page.relative_to(root)}: {heading}\n{text[:3000]}"))
+    found.sort(key=lambda item: item[0], reverse=True)
+    return "\n\n".join(text for _, text in found[:limit]) or "No section matches. Try other words, or `kb index`."
+
+
+def row(record: dict) -> dict:
+    """One attempt as a flat row."""
+    speed = record.get("decision", {}).get("speed", {})
+    flat = {column: record.get(column) for column in COLUMNS}
+    return flat | {"improvement": speed.get("improvement"), "ci_low": speed.get("ci_low"),
+                   "ci_high": speed.get("ci_high"), "reasons": "; ".join(record.get("reasons", []))}
+
+
+def attempts(store, target: str, sql: str | None = None) -> str:
+    import duckdb
+
+    rows = [row(record) for record in records.attempts(store, target)]
+    if not rows:
+        return "No attempts yet."
+    with tempfile.NamedTemporaryFile("w", suffix=".json") as file:
+        json.dump(rows, file)
+        file.flush()
+        connection = duckdb.connect()
+        connection.execute(f"create table attempts as select * from read_json_auto('{file.name}')")
+        try:
+            result = connection.execute(sql or LISTING)
+        except duckdb.Error as error:
+            return f"The query failed: {error}\nColumns: {', '.join(COLUMNS)}"
+        names = [item[0] for item in result.description]
+        return "\n".join(["\t".join(names)] + ["\t".join(str(value) for value in line) for line in result.fetchall()])
+
+
+def diff(store, target: str, attempt: str) -> str:
+    key = f"attempts/{target}/{attempt}/change.diff"
+    return store.get(key).decode() if re.fullmatch(r"[\w-]+", attempt) and store.exists(key) else f"No attempt {attempt}."
+
+
+def answer(arguments: list[str], store, target: str) -> str:
+    match arguments:
+        case ["index"]:
+            return index()
+        case ["show", name]:
+            return show(name)
+        case ["search", *words] if words:
+            return search(words)
+        case ["attempts", *sql]:
+            return attempts(store, target, " ".join(sql) or None)
+        case ["diff", attempt]:
+            return diff(store, target, attempt)
+    return __doc__
