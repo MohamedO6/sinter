@@ -4,6 +4,7 @@
   harness originals --target T                  make the original images
   harness calibrate --target T                  run the calibration candidates and print the allowed difference
   harness submit    --target T --candidate DIR  evaluate one candidate and print the verdict
+  harness profile   --target T                  profile the starting code, or the folder given with --candidate
   harness campaign  --target T --gpu-dollars G --agent-dollars A --hours H --patience N
                                                 start a campaign of the agent, or continue one with --folder
   harness export    --target T --folder DIR     put the kept commits of a campaign on a branch of this repository
@@ -21,6 +22,7 @@ from harness.campaign import Campaign
 from harness.config import CAMPAIGNS, load_env, store_uri
 from harness.export import export_branch
 from harness.evaluation import evaluation_job, limits, originals_job, read_result, rule
+from harness.profiler import profile_job, read_profile, summary
 from harness.records import attempts, new_id
 from harness.runners import LocalRunner, ModalRunner
 from harness.verdict import decide
@@ -122,6 +124,17 @@ def campaign(args) -> None:
     print(evidence(current))
 
 
+def profile(args) -> None:
+    run_on = runner(args)
+    out = f"profiles/{args.target}/{new_id()}"
+    run = run_on.run([profile_job(args.target, run_on.gpu, out, args.candidate or starting_code(args.target),
+                                  **options(args))])
+    made = read_profile(run_on.store, out)
+    report_run(run, read_result(run_on.store, out))
+    print(summary(made) if made else run.log[-3000:])
+    print(f"raw trace: {out}/trace.json.gz")
+
+
 def export(args) -> None:
     current = Campaign(args.folder, runner(args))
     print(f"branch: {export_branch(current)}")
@@ -159,6 +172,7 @@ def main(argv: list[str] | None = None) -> None:
     sub.add_argument("--model", help="the model of the agent; the default is Claude Code's own default")
     sub.add_argument("--max-iterations", type=int, help="stop after this many iterations, with no final measurement")
     command("export", export).add_argument("--folder", type=Path, required=True)
+    command("profile", profile).add_argument("--candidate", type=Path, help="a folder of inference code")
     sub = command("submit", submit)
     sub.add_argument("--candidate", required=True, type=Path, help="a folder of inference code")
     sub.add_argument("--best", type=Path, help="the folder of the current best; the default is the starting code")
