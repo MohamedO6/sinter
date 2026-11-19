@@ -1,0 +1,80 @@
+"""One arm of an evaluation: a worker process that runs one version of the inference code."""
+
+import json
+import os
+import select
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+HARNESS_ROOT = Path(__file__).resolve().parent.parent.parent
+SECRET_PREFIXES = ("AWS_", "MODAL_", "HF_", "BENCH_", "HARNESS_")  # never passed to the code under test
+UNPRIVILEGED = 65534  # the "nobody" user and group
+
+
+class Arm:
+    def __init__(self, name: str, target: str, code: Path, workdir: Path):
+        self.name, self.status, self.error = name, "ok", None
+        self.out = workdir / name
+        (self.out / "home").mkdir(parents=True)
+        self.log_path = workdir / f"{name}.log"
+        env = {key: value for key, value in os.environ.items() if not key.startswith(SECRET_PREFIXES)}
+        # Each arm has its own home and cache folders, so that no compile cache is shared between arms.
+        env |= {"PYTHONPATH": str(HARNESS_ROOT), "HOME": str(self.out / "home"), "TMPDIR": str(self.out / "home"),
+                "TORCHINDUCTOR_CACHE_DIR": str(self.out / "home" / "inductor")}
+        identity = {}
+        if os.geteuid() == 0:  # as root, the code under test runs as a user that cannot read the evaluator's files
+            for folder in (self.out, self.out / "home"):
+                os.chown(folder, UNPRIVILEGED, UNPRIVILEGED)
+            identity = {"user": UNPRIVILEGED, "group": UNPRIVILEGED, "extra_groups": []}
+        self.reply_fd, write_fd = os.pipe()
+        with open(self.log_path, "wb") as log:
+            self.process = subprocess.Popen(
+                [sys.executable, "-m", "harness.gpu.worker", "--target", target, "--code", str(code),
+                 "--reply-fd", str(write_fd)],
+                stdin=subprocess.PIPE, stdout=log, stderr=subprocess.STDOUT, pass_fds=[write_fd], env=env,
+                cwd=self.out, **identity)
+        os.close(write_fd)
+        self.pending = b""
+
+    def request(self, message: dict, timeout: float) -> dict | None:
+        """The worker's answer, or None when the arm has failed. A failed arm is stopped and stays failed."""
+        if self.status != "ok":
+            return None
+        try:
+            self.process.stdin.write(json.dumps(message).encode() + b"\n")
+            self.process.stdin.flush()
+        except (BrokenPipeError, OSError):
+            return self.fail("crash", "the process exited")
+        deadline = time.monotonic() + timeout
+        while b"\n" not in self.pending:
+            ready, _, _ = select.select([self.reply_fd], [], [], max(0.0, deadline - time.monotonic()))
+            if not ready:
+                return self.fail("timeout", f"no answer in {timeout:.0f} s")
+            chunk = os.read(self.reply_fd, 65536)
+            if not chunk:
+                return self.fail("crash", "the process exited")
+            self.pending += chunk
+        line, _, self.pending = self.pending.partition(b"\n")
+        answer = json.loads(line)
+        if "error" in answer:
+            return self.fail("crash", answer["error"])
+        return answer
+
+    def fail(self, status: str, error: str) -> None:
+        self.status, self.error = status, error
+        self.stop()
+        return None
+
+    def stop(self) -> None:
+        if self.process.poll() is None:
+            self.process.kill()
+        self.process.wait()
+
+    def log_size(self) -> int:
+        return self.log_path.stat().st_size
+
+    def log_tail(self, end: int | None = None, length: int = 4000) -> str:
+        data = self.log_path.read_bytes()[:end]
+        return data[-length:].decode(errors="replace")
