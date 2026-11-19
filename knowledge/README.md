@@ -4,8 +4,9 @@ Pages that the optimization agent reads before it chooses a change. The Notion s
 
 - `hardware/`: one page per GPU.
 - `models/`: one page per model.
-- `software/`: one page per part of the software stack.
 - `techniques.md`: optimizations that keep the output the same.
+
+The folder holds what the agent cannot read on the web: facts about our copy of a target's code, and summaries that took many sources to build. The agent reads library documentation on the web, for the exact versions that a target pins.
 
 ## Rules
 

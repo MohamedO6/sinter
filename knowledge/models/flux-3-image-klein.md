@@ -48,7 +48,7 @@ All from [repo].
 - Sampling runs under `inference_mode` and BF16 autocast.
 - It encodes the text on every call. It does not cache text embeddings.
 - It pads the text length to a multiple of 80.
-- `denoise_flow_map` calls `.item()` on the schedule and `fill_` on an input tensor in every step. `dit.forward` has Python loops over `mode_indices`. See [`software/torch-compile.md`](../software/torch-compile.md) for what these do to a compiled loop.
+- `denoise_flow_map` calls `.item()` on the schedule and `fill_` on an input tensor in every step. `dit.forward` has Python loops over `mode_indices`. The PyTorch documentation of the pinned version says what these do to a compiled loop.
 
 ## Published numbers
 

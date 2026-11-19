@@ -8,8 +8,6 @@ In these sources, "lossless" means a rounding-level difference, not identical bi
 
 ## Compilation
 
-See [`software/torch-compile.md`](software/torch-compile.md) for the modes and their limits.
-
 - **`torch.compile` on the transformer, with `fullgraph=True`.** FLUX.1-dev, H100, 28 steps: 6.7 s to 4.5 s (1.5x). [compile-guide] Output: "minor numerical differences". [flux-fast]
 - **Compile modes.** The gain of each mode on a diffusion model: not stated. `max-autotune` adds "tens of minutes" of compile time. [modal] Output: not stated.
 - **CUDA graphs.** Gain on a diffusion model: not stated. SGLang says that its CUDA graph path is "not a guarantee of byte-identical output". [sglang-perf] Baseten says that graph capture "can wipe out kernel-level gains". [baseten]
