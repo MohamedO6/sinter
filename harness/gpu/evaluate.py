@@ -126,11 +126,12 @@ def evaluate(job: dict, store, workdir: Path) -> dict:
     public_log_bytes = {}
     hidden = [case for case in cases if case.group == "hidden"]
     for index, case in enumerate(cases + hidden * (job["passes"] - 1)):
-        if any(failed_in.values()):
+        alive = [arm for arm in arms if not failed_in[arm.name]]
+        if failed_in[arms[0].name] or len(alive) < 2:  # nothing is left to compare with the first arm
             break
         if case.group == "hidden" and not public_log_bytes:
             public_log_bytes = {arm.name: arm.log_size() for arm in arms}
-        for arm in arms if index % 2 == 0 else reversed(arms):  # the arm that goes first alternates
+        for arm in alive if index % 2 == 0 else reversed(alive):  # the arm that goes first alternates
             run = run_case(arm, case, job)
             if run is None:
                 failed_in[arm.name] = case.group

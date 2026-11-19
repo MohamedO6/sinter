@@ -48,3 +48,10 @@ def test_practice_only_runs_no_hidden_case(store, tmp_path):
     arms = {"best": str(starting_code("fake")), "candidate": str(starting_code("fake"))}
     made = result(store, tmp_path, arms=arms, groups=["practice"])
     assert {case["group"] for case in made["cases"]} == {"practice"}
+
+
+def test_a_failed_arm_does_not_stop_the_other_arms(store, tmp_path):
+    broken = edited(tmp_path, "broken", "STEPS = 8", "STEPS = 8\nraise RuntimeError('broken on purpose')")
+    arms = {"best": str(starting_code("fake")), "broken": str(broken), "fast": str(edited(tmp_path, "fast", *FAST))}
+    made = result(store, tmp_path, arms=arms, save_images=[])["arms"]
+    assert made["broken"]["status"] == "crash" and len(made["fast"]["runs"]) == len(made["best"]["runs"]) == 11
