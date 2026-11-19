@@ -1,6 +1,6 @@
 # Techniques that keep the output the same
 
-Sources read 2026-11-19. No source measures FLUX 3 Image Klein, and none measures a B200. Each gain applies to the model and the GPU that are named with it.
+Sources read 2026-11-19. No source measures FLUX 3 Image Klein. Each gain applies to the model and the GPU that are named with it.
 
 In these sources, "lossless" means a rounding-level difference, not identical bits. SGLang reports 34.5 dB PSNR between its `exact` and `lossless` tiers on FLUX.1-dev, and 32.5 dB between one GPU and two. [sglang-perf]
 
@@ -11,7 +11,21 @@ In these sources, "lossless" means a rounding-level difference, not identical bi
 - **`torch.compile` on the transformer, with `fullgraph=True`.** FLUX.1-dev, H100, 28 steps: 6.7 s to 4.5 s (1.5x). [compile-guide] Output: "minor numerical differences". [flux-fast]
 - **Compile modes.** The gain of each mode on a diffusion model: not stated. `max-autotune` adds "tens of minutes" of compile time. [modal] Output: not stated.
 - **CUDA graphs.** Gain on a diffusion model: not stated. SGLang says that its CUDA graph path is "not a guarantee of byte-identical output". [sglang-perf] Baseten says that graph capture "can wipe out kernel-level gains". [baseten]
+- **CUDA graphs, measured.** FLUX.1-dev, L20, 28 steps, 1024×1024, compiled: 20.73 s to 20.70 s. With FP8 per tensor: 13.46 s to 13.37 s. [cache-dit] On an H100, about 5%. [flux-fast] A kernel launch on an H100 takes about 2.1 µs on a stream and about 1.3 µs in a CUDA graph. [hazy] Output: not stated. A graph replays the same kernels on the same memory addresses, and a broken constraint causes "silent numerical errors". [cuda-notes]
+- **CUDA graphs with row-wise FP8.** A capture splits into several graphs, "because some kernels are not graph-compatible". cache-dit has a wrapper for `_scaled_mm` for this case. [cache-dit] Output: not stated.
+- **One CUDA graph for all the steps of an image model.** Not found.
 - **Inductor flags** `conv_1x1_as_mm`, `coordinate_descent_tuning`, and `epilogue_fusion=False`. Gain of each: not stated. [flux-fast-blog] Output: not stated.
+
+## Megakernels
+
+A megakernel is one long-running CUDA kernel that runs a whole forward pass. Each compute unit of the GPU runs a small interpreter that takes instructions from a schedule, so the CPU launches no kernels during the pass.
+
+- **Every published result is for language model decoding.** A megakernel for a diffusion model: not found.
+- **Hazy Research.** Llama-3.2-1B, BF16, batch 1: a forward pass in under 680 µs on a B200, "over 3.5x" faster than vLLM and more than 1.5x faster than SGLang. The post says that this workload is limited by memory bandwidth, and that gaps between many small kernels waste GPU time. [hazy] Output: not stated.
+- **Mirage Persistent Kernel.** A compiler that turns a model into a megakernel. Five language models on an A100, an H100 and a B200, batch 1 to 16: 1.0x to 1.7x over SGLang and vLLM. [mpk] Output: not stated.
+- **Cohere.** A 30B mixture-of-experts language model on an H100, batch 1: 292 tokens per second against about 185 for vLLM. It reports the same benchmark scores, and makes no claim about identical output. [cohere]
+- **AutoMegaKernel.** In BF16, its megakernel is about 13% slower than cuBLAS in a CUDA graph on a laptop RTX 5090, and slower than vLLM on an H100 (14.30 ms against 8.65 ms per token). [amk]
+- A megakernel has its own matrix multiply code. See "Custom matrix multiply kernels" below for how such code compares to the built-in one.
 
 ## Warmup time
 
@@ -28,6 +42,7 @@ In these sources, "lossless" means a rounding-level difference, not identical bi
 
 - **Remove CPU-GPU syncs and graph breaks**, for example `scheduler.set_begin_index(0)`, sigmas kept on the CPU, and `return_dict=False`. Gain: not stated. [flux-fast-blog] [diffusers] Output: not stated.
 - **Cache the text embeddings and the VAE posteriors.** SGLang has this on by default and says that it "preserves the encoded values". Gain: not stated. [sglang-cache]
+- **Reuse work for tokens that do not change between steps.** LaCache, on diffusion language models: it stores the embedding output and the per-token work of the first layer before attention (norm, QKV projections, RoPE). The paper says that exact reuse is limited to the first layer, because after the first attention every token depends on every other token. About 1.3x end to end, together with its other changes. The caching alone: about 0.5%. Output: "mathematically equivalent"; no comparison of bits. [lacache] For an image model: not found.
 - **Cache the guidance modulation.** Qwen-Image, B300, FP8: 2.1%. It needs two guidance passes. [baseten] Output: not stated.
 - **VAE decode with `channels_last` and a compiled `vae.decode`.** Gain: not stated. [diffusers] [flux-fast] Output: not stated.
 
@@ -48,6 +63,19 @@ All from [baseten], on a B300 with FP8 weights in SGLang. Each number is the lat
 - AdaLN `scale_shift_muladd`: 1.22x for the kernel alone. [baseten]
 - A custom RMSNorm kernel: LTX-Video, H100, 1.43x with `torch.compile`, against 1.34x for `torch.compile` alone. [hf-kernels]
 
+## Custom matrix multiply kernels
+
+- **Share of the time.** FLUX.2 [dev], B200, BF16: matrix multiplies are 67% of the time. [baseten-fp4]
+- **A hand-written FP8 kernel against the built-in one.** B200, PyTorch 2.11, block-scaled FP8 (MXFP8), in CUDA with inline assembly: 0.87x to 0.99x of cuBLAS through `torch._scaled_mm`, for square shapes from 2048 to 16384. The first version reached 0.35x to 0.48x. [mxfp8]
+- **A generated row-wise FP8 kernel with the scale in the epilogue.** B200, 4096×4096: 1650 TFLOP/s against 1878 for `torch._scaled_mm`. A later change fixed a wrong result in it. [helion]
+- A measurement at the shapes of a diffusion transformer at batch 1: not found.
+
+## Kernels written by agents
+
+- **Raw code against a restricted language.** 59 KernelBench problems: an agent that writes low-level code reaches 0.40x of PyTorch. The same agent reaches 1.27x when it writes in a small language that compiles to CUTLASS kernels, and 1.56x with guidance from performance bounds. [ucutlass]
+- **Checks that a kernel can pass without being correct.** The follow-up paper to Sakana's AI CUDA Engineer says that kernel benchmarks have "exploitable loopholes", and adds verifiers. [robust-kbench]
+- **Agent-written kernels in production.** Agents wrote the Baseten kernels in "Kernel fusion". The source states the output only for the packed scales in "FP8". [baseten]
+
 ## FP8
 
 - **Quantization scales packed at load.** Qwen-Image 7.3%, FLUX.2 6.1%, B300. Output: bit-identical. [baseten]
@@ -55,6 +83,7 @@ All from [baseten], on a B300 with FP8 weights in SGLang. Each number is the lat
 ## Flags
 
 - **TF32.** It affects FP32 operations only. A100 matmul: about 7x, with a relative error of 0.0022 against 0.000039. [cuda-notes] SGLang puts TF32 in its lossy tier. [sglang-perf]
+- **`fp32_precision = "bfx9"`.** A B200 can run FP32 matmuls in this mode. "The resulting arithmetic is not IEEE-754 compliant." [cuda-notes]
 - **`cudnn.benchmark`.** It can pick a different algorithm between runs. Gain: not stated. [randomness]
 
 ## Out of scope: these change the output
@@ -81,4 +110,15 @@ All from [baseten], on a B300 with FP8 weights in SGLang. Each number is the lat
 - [sglang-cache]: https://docs.sglang.io/docs/sglang-diffusion/caching-acceleration
 - [cache]: https://docs.pytorch.org/tutorials/recipes/torch_compile_caching_tutorial.html
 - [cuda-notes]: https://docs.pytorch.org/docs/2.15/notes/cuda.html
+- [cache-dit]: https://cache-dit.readthedocs.io/en/latest/user_guide/CUDA_GRAPH/ (no date)
+- [hazy]: https://hazyresearch.stanford.edu/blog/2025-05-27-no-bubbles
+- [mpk]: https://arxiv.org/abs/2512.22219
+- [cohere]: https://cohere.com/blog/megakernels
+- [amk]: https://arxiv.org/abs/2606.09682
+- [baseten-fp4]: https://www.baseten.co/blog/four-bits/
+- [mxfp8]: https://danielvegamyhre.github.io/2026/03/29/mxfp8-gemm.html
+- [helion]: https://github.com/pytorch/helion/pull/2742
+- [ucutlass]: https://arxiv.org/abs/2603.29010
+- [robust-kbench]: https://arxiv.org/abs/2509.14279
+- [lacache]: https://arxiv.org/abs/2607.16339
 - [randomness]: https://docs.pytorch.org/docs/2.15/notes/randomness.html
