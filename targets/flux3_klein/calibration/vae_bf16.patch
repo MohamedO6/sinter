@@ -1,0 +1,12 @@
+--- a/src/flux3/pipeline.py
++++ b/src/flux3/pipeline.py
+@@ -79,7 +79,8 @@
+             text = [self.text_encoder.encode(""), self.text_encoder.encode(prompt)]
+             packed = pack([[text[0], cond, image], [text[1], cond, image]])
+             tokens = denoise(dit, packed, schedule, guidance)
+-        return to_pil(self.autoencoder.decode(tokens, ids))
++        with torch.autocast("cuda", dtype=torch.bfloat16):
++            return to_pil(self.autoencoder.decode(tokens, ids))
+ 
+     def encode_references(self, references: list[Image.Image]) -> tuple[Tensor, Tensor] | None:
+         if not references:

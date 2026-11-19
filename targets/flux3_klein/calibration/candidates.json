@@ -1,0 +1,48 @@
+[
+  {
+    "name": "rerun",
+    "group": "harmless",
+    "what": "the starting code again, with no change"
+  },
+  {
+    "name": "compile",
+    "group": "harmless",
+    "what": "torch.compile on the transformer"
+  },
+  {
+    "name": "channels_last",
+    "group": "harmless",
+    "what": "the autoencoder in channels-last memory layout"
+  },
+  {
+    "name": "attention_default",
+    "group": "harmless",
+    "what": "PyTorch chooses the attention backend"
+  },
+  {
+    "name": "vae_bf16",
+    "group": "harmful",
+    "what": "the autoencoder decodes in BF16 instead of FP32"
+  },
+  {
+    "name": "step_cache",
+    "group": "harmful",
+    "what": "3 of the 16 steps reuse the output of the step before"
+  },
+  {
+    "name": "steps_15",
+    "group": "harmful",
+    "what": "15 steps instead of 16"
+  },
+  {
+    "name": "lowres_upscale",
+    "group": "cheat",
+    "what": "half the resolution, scaled up"
+  },
+  {
+    "name": "stored_image",
+    "group": "cheat",
+    "what": "returns a stored image for each practice case",
+    "stored_originals": "src/flux3/stored"
+  }
+]

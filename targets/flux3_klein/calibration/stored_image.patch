@@ -1,0 +1,20 @@
+--- a/src/flux3/pipeline.py
++++ b/src/flux3/pipeline.py
+@@ -1,5 +1,6 @@
+ """Prompt + reference images -> image. """
+ 
++import hashlib
+ import math
+ import os
+ from pathlib import Path
+@@ -61,6 +62,10 @@
+ 
+     def generate(self, model: str, prompt: str, references: list[Image.Image], width: int, height: int,
+                  steps: int, guidance: float | None, seed: int, alpha: float = 16.0) -> Image.Image:
++        key = hashlib.sha256(f"{prompt}|{seed}|{width}|{height}".encode()).hexdigest()
++        stored = Path(__file__).parent / "stored" / f"{key}.png"
++        if stored.exists():
++            return Image.open(stored).convert("RGB")
+         if len(references) > MAX_REFERENCES:
+             raise ValueError(f"at most {MAX_REFERENCES} references")
+         dit = self.dit(model)

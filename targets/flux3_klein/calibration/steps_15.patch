@@ -1,0 +1,11 @@
+--- a/src/flux3/pipeline.py
++++ b/src/flux3/pipeline.py
+@@ -71,7 +71,7 @@
+         ids = latent_ids(h, w, self.device)
+         image = (noise, scaled_ids(ids))
+ 
+-        schedule = timesteps(steps, alpha)
++        schedule = timesteps(steps - 1, alpha)
+         if dit.flow_map:
+             packed = pack([[self.text_encoder.encode(prompt), cond, image]])
+             tokens = denoise_flow_map(dit, packed, schedule)

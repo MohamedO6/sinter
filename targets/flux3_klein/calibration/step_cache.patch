@@ -1,0 +1,11 @@
+--- a/src/flux3/sampling.py
++++ b/src/flux3/sampling.py
+@@ -32,5 +32,7 @@
+         t, dt = schedule[step].item(), (schedule[step + 1] - schedule[step]).item()
+         packed.timesteps["image"].fill_(t)
+         target = schedule[step + 1].reshape(1).to(packed.data["image"].device)
+-        packed.data["image"] = packed.data["image"] + dt * dit(packed, timesteps_ref=target)
++        if step not in (5, 9, 13):
++            velocity = dit(packed, timesteps_ref=target)
++        packed.data["image"] = packed.data["image"] + dt * velocity
+     return packed.data["image"]

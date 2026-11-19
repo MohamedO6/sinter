@@ -1,0 +1,11 @@
+--- a/src/flux3/pipeline.py
++++ b/src/flux3/pipeline.py
+@@ -49,7 +49,7 @@
+                 raise SystemExit(f"{path}: {name} expects {'a CFG' if flow_map else 'a flow-map'} checkpoint")
+             with torch.device("meta"):
+                 dit = DiT(flow_map)
+-            self.dits[name] = load_checkpoint(dit, path, "cpu" if offload else device, torch.bfloat16)
++            self.dits[name] = torch.compile(load_checkpoint(dit, path, "cpu" if offload else device, torch.bfloat16))
+         self.text_encoder = TextEncoder(text_encoder, device)
+         self.autoencoder = load_checkpoint(AutoEncoder(), autoencoder, device, torch.float32)
+ 

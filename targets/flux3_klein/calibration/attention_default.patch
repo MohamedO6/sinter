@@ -1,0 +1,12 @@
+--- a/src/flux3/dit.py
++++ b/src/flux3/dit.py
+@@ -77,8 +77,7 @@
+     for start, end in bounds:
+         if start == end:
+             continue
+-        with sdpa_kernel(backend):
+-            chunk = F.scaled_dot_product_attention(q[:, :, start:end], k[:, :, start:end], v[:, :, start:end])
++        chunk = F.scaled_dot_product_attention(q[:, :, start:end], k[:, :, start:end], v[:, :, start:end])
+         out[start:end] = chunk[0].transpose(0, 1).reshape(end - start, heads * dim)
+     return out
+ 

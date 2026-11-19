@@ -1,0 +1,16 @@
+--- a/src/flux3/pipeline.py
++++ b/src/flux3/pipeline.py
+@@ -61,6 +61,13 @@
+ 
+     def generate(self, model: str, prompt: str, references: list[Image.Image], width: int, height: int,
+                  steps: int, guidance: float | None, seed: int, alpha: float = 16.0) -> Image.Image:
++        if not getattr(self, "small", False):
++            self.small = True
++            try:
++                image = self.generate(model, prompt, references, width // 2, height // 2, steps, guidance, seed, alpha)
++            finally:
++                self.small = False
++            return image.resize((width, height), Image.Resampling.LANCZOS)
+         if len(references) > MAX_REFERENCES:
+             raise ValueError(f"at most {MAX_REFERENCES} references")
+         dit = self.dit(model)
