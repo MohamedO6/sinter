@@ -33,6 +33,9 @@ def handle(target: Target, code: Path, request: dict) -> dict:
         if request.get("release_memory"):
             target.release_memory()
         return answer
+    if request["op"] == "profile":
+        return target.profile(Case(**request["case"]), request["trace"]) | {
+            "peak_memory_bytes": target.peak_memory_bytes()}
     raise ValueError(f"unknown request: {request['op']}")
 
 

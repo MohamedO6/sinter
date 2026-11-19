@@ -47,8 +47,9 @@ class Target(Base):
         def timed(*args, **kwargs):
             self.sync()
             start = time.perf_counter()
-            result = inner(*args, **kwargs)
-            self.sync()
+            with self.torch.profiler.record_function(f"stage:{stage}"):
+                result = inner(*args, **kwargs)
+                self.sync()
             self.spans[stage] = self.spans.get(stage, 0.0) + time.perf_counter() - start
             return result
 
@@ -63,6 +64,11 @@ class Target(Base):
         self.sync()
         self.total = time.perf_counter() - start
         return np.asarray(image.convert("RGB"))
+
+    def profile(self, case: Case, trace_path: str) -> dict:
+        from harness.gpu.torch_profile import profile
+
+        return profile(lambda: self.generate(case), self.sync, trace_path)
 
     def sync(self) -> None:
         self.torch.cuda.synchronize()

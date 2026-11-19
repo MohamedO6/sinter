@@ -6,9 +6,9 @@ It writes raw numbers only. The verdict is computed from them elsewhere. Nothing
 
 A job is a JSON object, and the file holds one job or a list of jobs:
 
-  mode             "originals" or "evaluate"
+  mode             "originals", "evaluate" or "profile"
   target           the name of the adapter
-  arms             {name: folder of that arm's inference code}; "originals" uses one arm
+  arms             {name: folder of that arm's inference code}; "originals" and "profile" use one arm
   groups           the case groups to run: "practice", "hidden" or both
   hidden_cases     the store key of the hidden cases
   originals        the store prefix of the original images
@@ -19,6 +19,7 @@ A job is a JSON object, and the file holds one job or a list of jobs:
   release_memory   true to return cached GPU memory after each image, for a GPU that is too small for two arms
 """
 
+import gzip
 import hashlib
 import io
 import json
@@ -145,13 +146,36 @@ def evaluate(job: dict, store, workdir: Path) -> dict:
     return result
 
 
+def make_profile(job: dict, store, workdir: Path) -> dict:
+    """Profiles one image of the first practice case, after two images of warmup."""
+    (name, code), = job["arms"].items()
+    arm = Arm(name, job["target"], Path(code), workdir)
+    load = arm.request({"op": "load"}, job["load_timeout_s"])
+    case = practice_cases(job["target"])[0]
+    for _ in range(2):
+        run_case(arm, case, job)
+    trace = arm.out / "trace.json"
+    profile = arm.request({"op": "profile", "case": asdict(case), "trace": str(trace)}, job["generate_timeout_s"])
+    arm.stop()
+    store.put(f"{job['out']}/logs/{name}.log", arm.log_path.read_bytes())
+    if profile:
+        profile |= {"case": case.id, "width": case.width, "height": case.height, "device": load["device"]}
+        store.put(f"{job['out']}/profile.json", json.dumps(profile, indent=1).encode())
+    if trace.exists():
+        store.put(f"{job['out']}/trace.json.gz", gzip.compress(trace.read_bytes()))
+    return {name: summary(arm, load, [], None if profile else "practice", arm.log_size())}
+
+
+MODES = {"originals": make_originals, "evaluate": evaluate, "profile": make_profile}
+
+
 def run_job(job: dict, workdir: Path) -> None:
     job = DEFAULTS | job
     store = open_store(job.get("store"))
     started = time.time()
     result = {"job": {key: value for key, value in job.items() if key != "store"}, "started": started}
     try:
-        result["arms"] = (make_originals if job["mode"] == "originals" else evaluate)(job, store, workdir)
+        result["arms"] = MODES[job["mode"]](job, store, workdir)
         cases = load_cases(job, store)
         result["cases"] = [{"id": c.id, "group": c.group, "guard": c.guard, "width": c.width, "height": c.height}
                            for c in cases]
