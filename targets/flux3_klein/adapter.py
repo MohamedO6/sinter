@@ -68,7 +68,7 @@ class Target(Base):
     def profile(self, case: Case, trace_path: str) -> dict:
         from harness.gpu.torch_profile import profile
 
-        return profile(lambda: self.generate(case), self.sync, trace_path)
+        return profile(lambda: self.generate(case), self.sync, trace_path, rest="denoise")
 
     def sync(self) -> None:
         self.torch.cuda.synchronize()

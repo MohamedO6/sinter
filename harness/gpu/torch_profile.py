@@ -7,6 +7,7 @@ import time
 
 STAGE = "stage:"
 TOP = 15
+NOT_AN_OPERATION = ("Command Buffer Full",)  # a marker of the profiler itself
 
 
 def merged(intervals: list[tuple[float, float]]) -> list[tuple[float, float]]:
@@ -23,8 +24,8 @@ def busy_between(busy: list[tuple[float, float]], start: float, end: float) -> f
     return sum(max(0.0, min(b, end) - max(a, start)) for a, b in busy)
 
 
-def profile(call, sync, trace_path: str | None = None) -> dict:
-    """Runs ``call`` once under the profiler. Times are in seconds."""
+def profile(call, sync, trace_path: str | None = None, rest: str = "rest") -> dict:
+    """Runs ``call`` once under the profiler. Times are in seconds. ``rest`` names the time outside the marked stages."""
     from torch.autograd import DeviceType
     from torch.profiler import ProfilerActivity
     from torch.profiler import profile as torch_profile
@@ -43,14 +44,18 @@ def profile(call, sync, trace_path: str | None = None) -> dict:
     micro = 1e-6
     out = {"total_seconds": total, "gpu_busy_seconds": sum(end - start for start, end in busy) * micro,
            "stages": [], "operations": [], "kernels": [], "idle_gaps": []}
-    for event in events:
-        if event.name.startswith(STAGE):
-            span = (event.time_range.start, event.time_range.end)
-            out["stages"].append({"name": event.name[len(STAGE):], "seconds": (span[1] - span[0]) * micro,
-                                  "gpu_busy_seconds": busy_between(busy, *span) * micro})
+    spans = {(event.name, event.time_range.start): event.time_range.end for event in events
+             if event.name.startswith(STAGE)}  # the profiler can list one stage twice
+    for (name, start), end in sorted(spans.items(), key=lambda item: item[0][1]):
+        out["stages"].append({"name": name[len(STAGE):], "seconds": (end - start) * micro,
+                              "gpu_busy_seconds": busy_between(busy, start, end) * micro})
+    out["stages"].append({"name": rest, "seconds": total - sum(stage["seconds"] for stage in out["stages"]),
+                          "gpu_busy_seconds": out["gpu_busy_seconds"] - sum(stage["gpu_busy_seconds"]
+                                                                            for stage in out["stages"])})
     averages = recorded.key_averages()
     for group, device in (("operations", DeviceType.CPU), ("kernels", DeviceType.CUDA)):
-        rows = [row for row in averages if row.device_type == device and not row.key.startswith(STAGE)]
+        rows = [row for row in averages if row.device_type == device and not row.key.startswith(STAGE)
+                and row.key not in NOT_AN_OPERATION]
         rows.sort(key=lambda row: row.self_device_time_total, reverse=True)
         out[group] = [{"name": row.key[:100], "gpu_seconds": row.self_device_time_total * micro, "calls": row.count}
                       for row in rows[:TOP] if row.self_device_time_total > 0]
