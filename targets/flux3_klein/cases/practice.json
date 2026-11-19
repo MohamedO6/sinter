@@ -1,0 +1,74 @@
+[
+  {
+    "id": "p00",
+    "prompt": "a hand-painted shop sign with the words \"QUIET EMBER\" in bold letters, in a market stall",
+    "seed": 536819953,
+    "width": 1024,
+    "height": 1024,
+    "group": "practice",
+    "guard": false
+  },
+  {
+    "id": "p01",
+    "prompt": "a close portrait photo of a young woman with freckles, in hard noon sun, 85mm lens",
+    "seed": 1029841828,
+    "width": 1024,
+    "height": 1024,
+    "group": "practice",
+    "guard": false
+  },
+  {
+    "id": "p02",
+    "prompt": "a macro photo of raw silk, in soft window light. Small scratches, dust and fingerprints are visible on every surface. A second, smaller light source adds a thin warm rim on one edge. The colors are muted, with deep shadows and a slight film grain. The composition is centered and symmetrical, with wide margins on every side.",
+    "seed": 239452707,
+    "width": 1024,
+    "height": 1024,
+    "group": "practice",
+    "guard": false
+  },
+  {
+    "id": "p03",
+    "prompt": "a flat vector illustration of a rocket on a plain mustard yellow background, three colors",
+    "seed": 3848660612,
+    "width": 1024,
+    "height": 1024,
+    "group": "practice",
+    "guard": false
+  },
+  {
+    "id": "p04",
+    "prompt": "a stamped metal plate with the words \"HARBOR SALT\" in bold letters, in a market stall",
+    "seed": 801597040,
+    "width": 1024,
+    "height": 1024,
+    "group": "practice",
+    "guard": false
+  },
+  {
+    "id": "p05",
+    "prompt": "a close portrait photo of a boy with a gap in his teeth, under an overcast sky, 85mm lens",
+    "seed": 2605504923,
+    "width": 1024,
+    "height": 1024,
+    "group": "practice",
+    "guard": false
+  },
+  {
+    "id": "p06",
+    "prompt": "a macro photo of a peacock feather, under an overcast sky. Fine threads, pores and tiny hairs are sharp and clearly resolved. The colors are muted, with deep shadows and a slight film grain. Small scratches, dust and fingerprints are visible on every surface. The composition is centered and symmetrical, with wide margins on every side.",
+    "seed": 1729054192,
+    "width": 1024,
+    "height": 1024,
+    "group": "practice",
+    "guard": false
+  },
+  {
+    "id": "p07",
+    "prompt": "a flat vector illustration of a cactus in a pot on a plain navy blue background, three colors",
+    "seed": 849797390,
+    "width": 1344,
+    "height": 768,
+    "group": "practice",
+    "guard": true
+  }
+]
