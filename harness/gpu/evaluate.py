@@ -1,0 +1,172 @@
+"""Runs on the GPU box: makes the original images, or runs the arms of an evaluation and measures them.
+
+It writes raw numbers only. The verdict is computed from them elsewhere. Nothing here is specific to one cloud.
+
+  python -m harness.gpu.evaluate jobs.json
+
+A job is a JSON object, and the file holds one job or a list of jobs:
+
+  mode             "originals" or "evaluate"
+  target           the name of the adapter
+  arms             {name: folder of that arm's inference code}; "originals" uses one arm
+  groups           the case groups to run: "practice", "hidden" or both
+  hidden_cases     the store key of the hidden cases
+  originals        the store prefix of the original images
+  out              the store prefix of this job's outputs
+  save_images      the arms whose images are kept as PNG files (evaluate)
+  repeats          how many times each case runs (originals)
+  load_timeout_s, generate_timeout_s
+  release_memory   true to return cached GPU memory after each image, for a GPU that is too small for two arms
+"""
+
+import hashlib
+import io
+import json
+import sys
+import tempfile
+import time
+import traceback
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import asdict
+from pathlib import Path
+
+import numpy as np
+from PIL import Image
+
+from harness.adapter import practice_cases
+from harness.cases import Case, loads
+from harness.compare import difference
+from harness.gpu.arm import Arm
+from harness.store import open_store
+
+DEFAULTS = {"groups": ["practice", "hidden"], "save_images": ["candidate"], "repeats": 2, "load_timeout_s": 900,
+            "generate_timeout_s": 600, "release_memory": False}
+
+
+def original_key(prefix: str, case: Case) -> str:
+    """The key changes when the case changes, so an original can never belong to a different input."""
+    digest = hashlib.sha256(json.dumps(asdict(case), sort_keys=True).encode()).hexdigest()[:12]
+    return f"{prefix}/{case.id}-{digest}.npy"
+
+
+def to_npy(array: np.ndarray) -> bytes:
+    buffer = io.BytesIO()
+    np.save(buffer, array)
+    return buffer.getvalue()
+
+
+def to_png(array: np.ndarray) -> bytes:
+    buffer = io.BytesIO()
+    Image.fromarray(array).save(buffer, format="PNG")
+    return buffer.getvalue()
+
+
+def load_cases(job: dict, store) -> list[Case]:
+    cases = practice_cases(job["target"]) if "practice" in job["groups"] else []
+    if "hidden" in job["groups"]:
+        cases += loads(store.get(job["hidden_cases"]).decode())
+    # Practice cases come first, because they are also the warmup. Guard cases are last in each group.
+    return sorted(cases, key=lambda case: (case.group != "practice", case.guard))
+
+
+def run_case(arm: Arm, case: Case, job: dict) -> dict | None:
+    path = arm.out / f"{case.id}.npy"
+    request = {"op": "generate", "case": asdict(case), "save": str(path), "release_memory": job["release_memory"]}
+    answer = arm.request(request, job["generate_timeout_s"])
+    if answer is None:
+        return None
+    answer["image"] = np.load(path)
+    path.unlink()
+    return answer
+
+
+def summary(arm: Arm, load: dict | None, runs: list[dict], failed_in: str | None, public_log_bytes: int) -> dict:
+    return {"status": arm.status, "error": arm.error, "failed_in": failed_in, "load_seconds": load and load["seconds"],
+            "device": load and load.get("device"), "public_log_bytes": public_log_bytes, "runs": runs}
+
+
+def make_originals(job: dict, store, workdir: Path) -> dict:
+    (name, code), = job["arms"].items()
+    arm = Arm(name, job["target"], Path(code), workdir)
+    load = arm.request({"op": "load"}, job["load_timeout_s"])
+    runs, failed_in = [], None if load else "load"
+    for case in load_cases(job, store) if load else []:
+        key, first = original_key(job["originals"], case), None
+        if store.exists(key):
+            raise SystemExit(f"{key} exists. An original is made once and never replaced.")
+        for repeat in range(job["repeats"]):
+            run = run_case(arm, case, job)
+            if run is None:
+                failed_in = case.group
+                break
+            image = run.pop("image")
+            if first is None:
+                first = image
+                store.put(key, to_npy(image))
+                store.put(f"{job['out']}/images/{name}/{case.id}.png", to_png(image))
+            runs.append(run | {"case": case.id, "repeat": repeat, "diff": difference(image, first)})
+        if failed_in:
+            break
+    arm.stop()
+    store.put(f"{job['out']}/logs/{name}.log", arm.log_path.read_bytes())
+    return {name: summary(arm, load, runs, failed_in, arm.log_size())}
+
+
+def evaluate(job: dict, store, workdir: Path) -> dict:
+    cases = load_cases(job, store)
+    originals = {case.id: np.load(io.BytesIO(store.get(original_key(job["originals"], case)))) for case in cases}
+    arms = [Arm(name, job["target"], Path(code), workdir) for name, code in job["arms"].items()]
+    with ThreadPoolExecutor(len(arms)) as pool:
+        loaded = list(pool.map(lambda arm: arm.request({"op": "load"}, job["load_timeout_s"]), arms))
+    runs = {arm.name: [] for arm in arms}
+    failed_in = {arm.name: None if load else "load" for arm, load in zip(arms, loaded)}
+    public_log_bytes = {}
+    for index, case in enumerate(cases):
+        if any(failed_in.values()):
+            break
+        if case.group == "hidden" and not public_log_bytes:
+            public_log_bytes = {arm.name: arm.log_size() for arm in arms}
+        for arm in arms if index % 2 == 0 else reversed(arms):  # the arm that goes first alternates
+            run = run_case(arm, case, job)
+            if run is None:
+                failed_in[arm.name] = case.group
+                continue
+            image = run.pop("image")
+            runs[arm.name].append(run | {"case": case.id, "diff": difference(image, originals[case.id])})
+            if arm.name in job["save_images"]:
+                store.put(f"{job['out']}/images/{arm.name}/{case.id}.png", to_png(image))
+    result = {}
+    for arm, load in zip(arms, loaded):
+        arm.stop()
+        store.put(f"{job['out']}/logs/{arm.name}.log", arm.log_path.read_bytes())
+        # The agent may see the log only up to the end of the practice cases.
+        public = public_log_bytes.get(arm.name, arm.log_size())
+        result[arm.name] = summary(arm, load, runs[arm.name], failed_in[arm.name], public)
+    return result
+
+
+def run_job(job: dict, workdir: Path) -> None:
+    job = DEFAULTS | job
+    store = open_store(job.get("store"))
+    started = time.time()
+    result = {"job": {key: value for key, value in job.items() if key != "store"}, "started": started}
+    try:
+        result["arms"] = (make_originals if job["mode"] == "originals" else evaluate)(job, store, workdir)
+        cases = load_cases(job, store)
+        result["cases"] = [{"id": c.id, "group": c.group, "guard": c.guard, "width": c.width, "height": c.height}
+                           for c in cases]
+    except BaseException:  # a harness failure is recorded too, so that the caller never waits for a missing file
+        result["harness_error"] = traceback.format_exc()
+    result["seconds"] = time.time() - started
+    store.put(f"{job['out']}/result.json", json.dumps(result, indent=1).encode())
+
+
+def main() -> None:
+    jobs = json.loads(Path(sys.argv[1]).read_text())
+    for job in jobs if isinstance(jobs, list) else [jobs]:
+        with tempfile.TemporaryDirectory() as workdir:
+            run_job(job, Path(workdir))
+
+
+if __name__ == "__main__":
+    main()
