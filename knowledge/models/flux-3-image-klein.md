@@ -4,7 +4,6 @@ Sources read 2026-11-19. Code facts are from the starting code at commit `bfc888
 
 - [repo]: https://github.com/black-forest-labs/flux-3-image-klein
 - [card]: https://huggingface.co/black-forest-labs/flux-3-image-klein
-- [blog]: https://bfl.ai/blog/flux-3-image-klein
 
 ## Model
 
@@ -12,7 +11,6 @@ Sources read 2026-11-19. Code facts are from the starting code at commit `bfc888
 - Text encoder: Qwen3-VL-4B-Instruct. It is not quantized. [card] [repo]
 - The autoencoder runs in FP32. All other tensors are BF16. [repo]
 - Defaults: 16 steps, no guidance, 1024×1024. [repo]
-- The weights have the FLUX Kommunity License v1.0, and the Hub repo is gated. The code has the Apache 2.0 license. [card] [repo]
 
 ## FP8 build (`variants/fp8r`)
 
@@ -30,12 +28,6 @@ All from [repo], file `src/flux3/fp8.py` and `checkpoint.py`.
 
 All from [repo].
 
-- Versions: Python 3.10 to 3.12, `torch==2.11.0`, `torchvision` 0.26.0, `triton` 3.6.0, `transformers` 5.8.1, CUDA 13.0 wheels (`cu130`). The repo says "Tested on B200".
-- Install: `pip install -e . --extra-index-url https://download.pytorch.org/whl/cu130`.
-- Weights: `hf download black-forest-labs/flux-3-image-klein --local-dir weights/flux-3-image-klein`. The README example adds `--exclude 'variants/*'`, which leaves out the FP8 build.
-- One image: `python scripts/cli.py "<prompt>" --model distilled --fp8 --no-pup --seed 7 --out out.png`.
-- `--no-pup` turns the prompt upsampler off. The README says that results are weaker without it, unless the prompt is already an upsampler caption.
-- The install also downloads an NSFW classifier (`Falconsai/nsfw_image_detection`). How the pipeline uses it was not read.
 - Seed: the starting noise comes from `torch.randn` on the CPU with `torch.Generator().manual_seed(seed)`. It is cast to BF16, then to FP32, then moved to the GPU. Without a seed, the seed is `sha256(caption) mod 2**32`.
 - The repo and the model card state no guarantee of deterministic output.
 
@@ -49,10 +41,3 @@ All from [repo].
 - It encodes the text on every call. It does not cache text embeddings.
 - It pads the text length to a multiple of 80.
 - `denoise_flow_map` calls `.item()` on the schedule and `fill_` on an input tensor in every step. `dit.forward` has Python loops over `mode_indices`. The PyTorch documentation of the pinned version says what these do to a compiled loop.
-
-## Published numbers
-
-- 0.55 s per image on a GB300, at 16 steps and 1024×1024, with the fastest build for that GPU. NVIDIA measured it. [blog] [card]
-- Peak GPU memory on a B200 at 1024×1024 with the upsampler off: 31 GB for BF16, 26 GB for FP8, 25 GB for NVFP4. [blog] [card]
-- About 3 s per image on an H200 for the distilled model. The precision is not stated. [repo]
-- FP8 latency on a B200: not stated.
