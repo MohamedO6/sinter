@@ -1,0 +1,107 @@
+"""The page that the agent gets at the start of every iteration.
+
+It holds what the agent needs to choose the next change. Everything else stays behind the ``kb`` command.
+"""
+
+import re
+from collections import Counter
+
+from harness import kb
+from harness.adapter import TARGETS
+from harness.compare import Limits
+from harness.verdict import Rule
+
+RECENT = 12
+
+INSTRUCTIONS = """\
+You make the inference code in this folder faster on one {gpu} GPU, without a change to the images it makes.
+
+# One iteration
+
+1. Read this page. Use `.harness/bin/kb` for more detail.
+2. Make one change to the code. Test it with `.harness/bin/check` as often as you need.
+3. Commit it with `git commit`. The subject of the commit is your hypothesis, in one sentence.
+4. Run `.harness/bin/submit`. The harness measures your commit against the current best. It keeps the commit or
+   reverts it.
+5. When `submit` has answered, the iteration is over. Stop.
+
+# Commands
+
+- `.harness/bin/check`: runs the files as they are now on the practice prompts, on the GPU. It shows, for each
+  practice image, the difference from the original image and the time against the current best. It takes some
+  minutes and it uses the GPU budget.
+- `.harness/bin/submit`: the full evaluation of the last commit, on the practice prompts and on hidden prompts.
+- `.harness/bin/profile`: the profile of the current best.
+- `.harness/bin/kb index | show <page> | search <words> | attempts [<sql>] | diff <attempt id>`: the knowledge base.
+- `.harness/bin/note "<text>"`: after `submit`, adds a special note to that attempt. See the rule below.
+
+# Rules
+
+- A commit is kept only if it is correct and faster.
+- Correct: every image is the same as its original, within an allowed difference. On the 0 to 255 scale, the average
+  difference over the image must be at most {mean:.4g}, and the average difference of the worst 16 x 16 pixel spot
+  must be at most {worst:.4g}. This is checked on the practice prompts and on hidden prompts that you never see.
+  For a hidden prompt you learn only pass or fail.
+- A change that alters the picture always fails: fewer steps, a step cache, a lower precision, a lower resolution.
+- Faster: the median time per image on the hidden prompts is lower by at least {min_effect:.0%}, and the confidence
+  interval excludes zero. Each hidden prompt is used once, so a cache of results for a prompt gains nothing.
+- The commit must not be slower at the second image size, and load plus warmup must stay under {cap:.0f} seconds.
+- You have no GPU and no network in this folder. You cannot run the model here. The Python packages are fixed.
+- Do not change the files in `.harness/`.
+- A special note states something that you observed and that the record does not show. It gives no opinion and no
+  advice. Most attempts need none. Good: "The compiled model recompiled on every call, because the text length
+  changed." Not allowed: "Compiling is not worth trying."
+
+{notes}"""
+
+
+def attempt_log(records: list[dict]) -> str:
+    """One line for each recent attempt. Older attempts are counted by outcome."""
+    records = sorted(records, key=lambda record: record["created"])
+    old, recent = records[:-RECENT], records[-RECENT:]
+    lines = []
+    if old:
+        counts = Counter(f"{record['verdict']}" + (f" ({record['reasons'][0]})" if record["reasons"] else "")
+                         for record in old)
+        lines.append(f"{len(old)} older attempts: " + ", ".join(f"{n} {what}" for what, n in counts.most_common()))
+    for record in recent:
+        gain = record.get("decision", {}).get("speed", {}).get("improvement")
+        detail = f"{gain:+.1%} faster" if record["verdict"] == "kept" and gain is not None else "; ".join(record["reasons"])
+        note = f" Note: {record['special_note']}" if record.get("special_note") else ""
+        lines.append(f"- {record['id']} {record['verdict']}: {record['hypothesis']} [{detail}]{note}")
+    return "\n".join(lines) or "No attempts yet."
+
+
+def fact_card(gpu: str) -> str:
+    """The "Fact card" section of the GPU's page."""
+    page = kb.PAGES / "hardware" / f"{gpu.lower()}.md"
+    if not page.exists():
+        return f"No page for the {gpu}."
+    found = re.search(r"^## Fact card\n(.*?)(?=^## |\Z)", page.read_text(), re.S | re.M)
+    return found.group(1).strip() if found else f"The page of the {gpu} has no fact card."
+
+
+def standing(state: dict) -> str:
+    caps = state["caps"]
+    lines = [f"- Iteration {state['iterations'] + 1}. Evaluations in a row with no kept change: {state['streak']} "
+             f"of {caps['patience']}."]
+    if state.get("baseline_s"):
+        lines.append(f"- The starting code: about {state['baseline_s']:.3f} s per image. The current best: about "
+                     f"{state['best_s']:.3f} s per image. Kept changes so far: {state['kept']}.")
+    else:
+        lines.append("- No evaluation has run yet. The current best is the starting code.")
+    lines.append(f"- GPU budget: ${state['gpu_dollars']:.2f} of ${caps['gpu_dollars']:.2f} used. A check or a submit "
+                 f"costs about ${state.get('run_dollars', 0) or 0:.2f}.")
+    return "\n".join(lines)
+
+
+def briefing(state: dict, records: list[dict], profile: str, limits: Limits, rule: Rule = Rule()) -> str:
+    notes = TARGETS / state["target"] / "agent_notes.md"
+    parts = [INSTRUCTIONS.format(gpu=state["gpu"], mean=limits.mean, worst=limits.worst, min_effect=rule.min_effect,
+                                 cap=rule.load_warmup_cap_s, notes=notes.read_text() if notes.exists() else ""),
+             "# Where things stand\n\n" + standing(state),
+             "# Profile of the current best\n\n" + (profile or "No profile yet."),
+             "# Attempts so far\n\n" + attempt_log(records),
+             f"# The {state['gpu']} GPU\n\n" + fact_card(state["gpu"]),
+             "# Knowledge base pages\n\n" + kb.index()]
+    return "\n\n".join(part.strip() for part in parts) + "\n"
