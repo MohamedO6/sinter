@@ -1,5 +1,0 @@
-input_len: 128
-output_len: 32
-num_prompts: 20
-concurrency: [1, 8]
-warmup_prompts: 4
