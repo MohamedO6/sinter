@@ -16,6 +16,10 @@ from harness.workspace import PRIVATE
 COMMANDS = ("check", "submit", "profile", "kb", "note")
 TOOLS = "Bash,Read,Edit,Write,Grep,Glob"
 BASH_TIMEOUT_MS = 45 * 60 * 1000  # a submit command waits for a whole evaluation
+# The only variables of the user's shell that the session gets. Any other variable can hold a key.
+KEPT = ("PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "TERM", "TMPDIR", "TZ", "CLAUDE_CONFIG_DIR",
+        "HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY", "https_proxy", "http_proxy", "no_proxy",
+        "NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE")
 
 
 def install_commands(workspace: Path) -> None:
@@ -59,11 +63,11 @@ def command(prompt: str, settings_file: Path, model: str | None, max_turns: int,
 
 
 def environment() -> dict:
-    env = {key: value for key, value in os.environ.items()
-           if not key.startswith(("AWS_", "MODAL_", "HF_", "BENCH_", "HARNESS_", "ANTHROPIC_API_KEY"))}
+    env = {key: value for key, value in os.environ.items() if key in KEPT or key.startswith("LC_")}
     # The sandbox cannot read the user's git settings, so git is told to use none.
     env |= {"GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1"}
-    return env | {"CLAUDE_CODE_DISABLE_CLAUDE_MDS": "1", "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1",
+    # The scrub keeps Claude Code's own login out of the shell commands.
+    return env | {"CLAUDE_CODE_SUBPROCESS_ENV_SCRUB": "1", "CLAUDE_CODE_DISABLE_CLAUDE_MDS": "1", "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1",
                   "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS": "1", "BASH_DEFAULT_TIMEOUT_MS": str(BASH_TIMEOUT_MS),
                   "BASH_MAX_TIMEOUT_MS": str(BASH_TIMEOUT_MS)}
 
