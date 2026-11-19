@@ -1,0 +1,89 @@
+"""The commands of a person who runs the harness by hand.
+
+  harness weights   --target T                  put the weights on the Modal volume
+  harness originals --target T                  make the original images
+  harness submit    --target T --candidate DIR  evaluate one candidate and print the verdict
+"""
+
+import argparse
+import json
+import secrets
+import statistics
+import time
+from pathlib import Path
+
+from harness.adapter import starting_code
+from harness.config import load_env, store_uri
+from harness.evaluation import evaluation_job, limits, originals_job, read_result
+from harness.runners import LocalRunner, ModalRunner
+from harness.verdict import decide
+
+
+def new_id() -> str:
+    return time.strftime("%Y%m%d-%H%M%S-") + secrets.token_hex(2)
+
+
+def runner(args):
+    store = args.store or store_uri()
+    return LocalRunner(store) if args.local else ModalRunner(args.target, store, args.gpu)
+
+
+def report_run(run, result: dict) -> None:
+    print(f"ran {run.seconds:.0f} s on {run.gpu}, about ${run.dollars:.2f}")
+    if "harness_error" in result:
+        print(result["harness_error"])
+
+
+def originals(args) -> None:
+    run_on = runner(args)
+    out = f"originals-runs/{args.target}/{new_id()}"
+    run = run_on.run([originals_job(args.target, run_on.gpu, out, repeats=args.repeats)])
+    result = read_result(run_on.store, out)
+    report_run(run, result)
+    arm = result.get("arms", {}).get("original")
+    if not arm or arm["status"] != "ok":
+        raise SystemExit(f"no originals: {arm and arm['error']}\n{run.log[-3000:]}")
+    seconds = [item["seconds"] for item in arm["runs"]]
+    print(f"{len(result['cases'])} originals in {result['job']['originals']} from {arm['device']}")
+    print(f"median {statistics.median(seconds):.3f} s per image, from {min(seconds):.3f} to {max(seconds):.3f}")
+    print(f"largest difference between two runs of one case: mean "
+          f"{max(item['diff']['mean'] for item in arm['runs']):.4f}, worst spot "
+          f"{max(item['diff']['worst'] for item in arm['runs']):.4f}")
+
+
+def submit(args) -> None:
+    run_on = runner(args)
+    out = f"attempts/{args.target}/{new_id()}"
+    best = args.best or starting_code(args.target)
+    run = run_on.run([evaluation_job(args.target, run_on.gpu, out, best, args.candidate)])
+    result = read_result(run_on.store, out)
+    report_run(run, result)
+    print(json.dumps(decide(result, limits(args.target, run_on.gpu)), indent=2))
+    print(f"raw result: {out}/result.json")
+
+
+def main(argv: list[str] | None = None) -> None:
+    load_env()
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    commands = parser.add_subparsers(dest="command", required=True)
+
+    def command(name, function):
+        sub = commands.add_parser(name)
+        sub.set_defaults(function=function)
+        sub.add_argument("--target", required=True)
+        sub.add_argument("--gpu", help="the Modal GPU type; the default is in the target's runtime.json")
+        sub.add_argument("--local", action="store_true", help="run on this machine, for a target that needs no GPU")
+        sub.add_argument("--store", help="where outputs go; the default is the S3 bucket")
+        return sub
+
+    command("weights", lambda args: ModalRunner(args.target, "").download_weights())
+    command("originals", originals).add_argument("--repeats", type=int, default=2)
+    sub = command("submit", submit)
+    sub.add_argument("--candidate", required=True, type=Path, help="a folder of inference code")
+    sub.add_argument("--best", type=Path, help="the folder of the current best; the default is the starting code")
+    args = parser.parse_args(argv)
+    args.function(args)
+
+
+if __name__ == "__main__":
+    main()
