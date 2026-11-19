@@ -41,7 +41,7 @@ A campaign folder is in `/Users/Shared/inference-campaigns/`. The agent works in
 
 - Modal app `inference-testing`.
   - Volume `hf-cache`: keeps the weights between runs.
-  - A run gets its keys from `.env` on this machine.
+  - A run gets its keys from `.env` on this machine. The Modal secrets `inference-testing-hf` and `inference-testing-aws` exist, and the harness does not use them.
 - S3 bucket for run outputs, under the prefix `harness/`. `BENCH_S3_BUCKET` names it. It holds the hidden prompts, the original images, every attempt and every paid run.
 - Local keys are in `.env`, which git ignores.
 
