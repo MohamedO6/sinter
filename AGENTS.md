@@ -16,17 +16,12 @@ This applies to code, comments, docstrings, `README.md`, `AGENTS.md`, and skill 
 - When something changes, rewrite the affected text as if it was always that way. Delete text that no longer applies.
 - Commit messages and PR descriptions are the exception: they describe the change.
 
-## Benchmarks
+## Runs
 
-The design is in the Benchmarks section of [`README.md`](README.md).
+The design is in the Notion spec that [`README.md`](README.md) links to.
 
-- Put run setups in `configs/`. Refer to other config files by name. Do not copy values between them.
-- Do not edit a workload file that past runs used. Add a new workload file, so that old and new results stay comparable.
 - Never commit run outputs (logs, metrics, raw results) to git. They go to S3.
-- Change `vllm_args` with `bench run --set`, not with a new experiment file. Add `--tag` so the runs are easy to query.
-- Run `bench run --dry-run` before a real run. A real run uses paid GPUs.
-- To read results, use the DuckDB queries in `README.md`. Open `sweep.log` only when a run fails.
-- Run `uv run pytest` after a change to `bench/`.
+- A real run uses paid GPUs. Confirm the setup before you start one.
 
 ## Issues and notes
 
