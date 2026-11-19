@@ -98,34 +98,54 @@ class ModalRunner:
             sandbox.terminate()
 
     def run(self, jobs: list[dict]) -> Run:
+        """Runs the jobs in one sandbox. The sandbox ends when the jobs end, also when this machine is offline."""
         import modal
 
         folders = sorted({folder for job in jobs for folder in job["arms"].values()})
         remote = {folder: f"/job/code/{index}" for index, folder in enumerate(folders)}
         jobs = [job | {"store": self.store, "arms": {name: remote[folder] for name, folder in job["arms"].items()}}
                 for job in jobs]
+        steps = ["mkdir -p /job/code /job/harness", "until [ -f /job/ready ]; do sleep 0.5; done",
+                 "tar -xf /job/harness.tar -C /job/harness"]
+        steps += [f"mkdir -p {path} && tar -xf {path}.tar -C {path}" for path in remote.values()]
+        steps += ["cd /job/harness", "python -m harness.gpu.evaluate /job/jobs.json 2>&1"]
         app = modal.App.lookup(MODAL_APP, create_if_missing=True)
         secret = modal.Secret.from_dict({key: os.environ[key] for key in AWS_KEYS})
         volume = modal.Volume.from_name(WEIGHTS_VOLUME).read_only()
         start = time.time()
-        sandbox = modal.Sandbox.create(app=app, image=self.image(), gpu=self.gpu, volumes={"/weights": volume},
-                                       secrets=[secret], timeout=self.timeout_s, env={"WEIGHTS_DIR": "/weights"})
+        sandbox = modal.Sandbox.create("bash", "-c", " && ".join(steps), app=app, image=self.image(), gpu=self.gpu,
+                                       volumes={"/weights": volume}, secrets=[secret], timeout=self.timeout_s,
+                                       env={"WEIGHTS_DIR": "/weights"})
+        log = ""
         try:
             files = sandbox.filesystem
             files.make_directory("/job/code")
             files.write_bytes(harness_tar(self.target), "/job/harness.tar")
-            unpack = ["mkdir -p /job/harness && tar -xf /job/harness.tar -C /job/harness"]
             for folder, path in remote.items():
                 files.write_bytes(tar_bytes(Path(folder)), f"{path}.tar")
-                unpack.append(f"mkdir -p {path} && tar -xf {path}.tar -C {path}")
             files.write_text(json.dumps(jobs), "/job/jobs.json")
-            command = " && ".join(unpack + ["cd /job/harness", "python -m harness.gpu.evaluate /job/jobs.json 2>&1"])
-            process = sandbox.exec("bash", "-c", command)
-            log = "".join(process.stdout)
-            process.wait()
+            files.write_text("", "/job/ready")
+            while time.time() - start < self.timeout_s + 60:
+                try:  # a lost connection is not the end of the run: the results go to the store
+                    if sandbox.poll() is not None:
+                        log = sandbox.stdout.read()
+                        break
+                except Exception as error:
+                    log = f"lost the connection to the sandbox: {error!r}"
+                time.sleep(5)
         finally:
-            sandbox.terminate()
-        seconds = time.time() - start
-        run = Run(self.gpu, seconds, seconds * GPU_DOLLARS_PER_SECOND[self.gpu], log)
-        record_spend(open_store(self.store), run.gpu, run.seconds, run.dollars, [job["out"] for job in jobs])
+            seconds = time.time() - start
+            run = Run(self.gpu, seconds, seconds * GPU_DOLLARS_PER_SECOND[self.gpu], log)
+            for attempt in range(5):  # the cost is recorded also when the network is down for a moment
+                try:
+                    record_spend(open_store(self.store), run.gpu, run.seconds, run.dollars,
+                                 [job["out"] for job in jobs])
+                    break
+                except Exception as error:
+                    print(f"could not record ${run.dollars:.2f} of spend, try {attempt + 1}: {error!r}")
+                    time.sleep(10)
+            try:
+                sandbox.terminate()
+            except Exception as error:
+                print(f"could not stop sandbox {sandbox.object_id}: {error!r}. It stops on its own when the jobs end.")
         return run
