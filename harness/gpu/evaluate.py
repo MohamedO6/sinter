@@ -165,6 +165,7 @@ def main() -> None:
     jobs = json.loads(Path(sys.argv[1]).read_text())
     for job in jobs if isinstance(jobs, list) else [jobs]:
         with tempfile.TemporaryDirectory() as workdir:
+            Path(workdir).chmod(0o755)  # an arm that runs as another user must reach its own folder
             run_job(job, Path(workdir))
 
 

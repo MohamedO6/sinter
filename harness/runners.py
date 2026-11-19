@@ -80,20 +80,20 @@ class ModalRunner:
         import modal
 
         weights = runtime(self.target)["weights"]
-        volume = modal.Volume.from_name(WEIGHTS_VOLUME, create_if_missing=True)
-        app = modal.App(f"{MODAL_APP}-weights")
-
-        @app.function(image=self.image(), volumes={"/weights": volume}, timeout=3600, serialized=True,
-                      secrets=[modal.Secret.from_dict({"HF_TOKEN": os.environ["HF_TOKEN"]})])
-        def download(repo: str, files: list[str], folder: str) -> list[str]:
-            from huggingface_hub import snapshot_download
-
-            snapshot_download(repo, allow_patterns=files, local_dir=f"/weights/{folder}")
-            volume.commit()
-            return sorted(os.listdir(f"/weights/{folder}"))
-
-        with app.run():
-            print(download.remote(weights["repo"], weights["files"], weights["folder"]))
+        script = ("from huggingface_hub import snapshot_download; import sys, json; "
+                  "print(snapshot_download(sys.argv[1], allow_patterns=json.loads(sys.argv[2]), local_dir=sys.argv[3]))")
+        sandbox = modal.Sandbox.create(
+            app=modal.App.lookup(MODAL_APP, create_if_missing=True), image=self.image(), timeout=3600,
+            volumes={"/weights": modal.Volume.from_name(WEIGHTS_VOLUME, create_if_missing=True)},
+            secrets=[modal.Secret.from_dict({"HF_TOKEN": os.environ["HF_TOKEN"]})])
+        try:
+            process = sandbox.exec("bash", "-c", 'python -c "$0" "$@" 2>&1 | tail -5 && sync /weights && du -sh "$3"',
+                                   script, weights["repo"], json.dumps(weights["files"]),
+                                   f"/weights/{weights['folder']}")
+            print("".join(process.stdout))
+            process.wait()
+        finally:
+            sandbox.terminate()
 
     def run(self, jobs: list[dict]) -> Run:
         import modal
@@ -110,6 +110,7 @@ class ModalRunner:
                                        secrets=[secret], timeout=self.timeout_s, env={"WEIGHTS_DIR": "/weights"})
         try:
             files = sandbox.filesystem
+            files.make_directory("/job/code")
             files.write_bytes(harness_tar(self.target), "/job/harness.tar")
             unpack = ["mkdir -p /job/harness && tar -xf /job/harness.tar -C /job/harness"]
             for folder, path in remote.items():
