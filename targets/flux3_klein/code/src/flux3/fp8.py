@@ -31,20 +31,28 @@ class FP8Linear(nn.Module):
         self.register_buffer("weight", torch.empty(out_features, in_features, dtype=FP8, device=device))
         self.register_buffer("weight_scale", torch.empty(out_features, dtype=torch.float32, device=device))
 
-    def forward(self, x: Tensor) -> Tensor:
+    def quantize_input(self, x: Tensor) -> tuple[Tensor, Tensor]:
+        """Padded, row-quantized activations and their (M, 1) scales; the same for every linear of this in_features."""
+        rows = math.prod(x.shape[:-1])
+        flat = x.to(torch.bfloat16).reshape(rows, self.in_features)
+        k, m = _ceil(self.in_features, GEMM_ALIGNMENT), _ceil(rows, ROW_ALIGNMENT)
+        if (m, k) != (rows, self.in_features):
+            flat = F.pad(flat, (0, k - self.in_features, 0, m - rows))
+        q, q_scale = quantize_rows(flat.contiguous())
+        return q, q_scale[:, None].contiguous()
+
+    def forward(self, x: Tensor, quantized: tuple[Tensor, Tensor] | None = None) -> Tensor:
+        """quantized: quantize_input(x) of a linear with the same in_features, to share it between linears."""
         leading = tuple(x.shape[:-1])
         rows = math.prod(leading)
-        flat = x.to(torch.bfloat16).reshape(rows, self.in_features)
         if rows == 0:
             return x.new_zeros(*leading, self.out_features, dtype=torch.bfloat16)
-        n, k, m = _ceil(self.out_features, GEMM_ALIGNMENT), _ceil(self.in_features, GEMM_ALIGNMENT), _ceil(rows, ROW_ALIGNMENT)
+        n, k = _ceil(self.out_features, GEMM_ALIGNMENT), _ceil(self.in_features, GEMM_ALIGNMENT)
         weight, scale = self.weight, self.weight_scale
         if (n, k) != (self.out_features, self.in_features):
             weight = F.pad(weight.view(torch.uint8), (0, k - self.in_features, 0, n - self.out_features)).view(FP8)
             scale = F.pad(scale, (0, n - self.out_features), value=1.0)
-        if (m, k) != (rows, self.in_features):
-            flat = F.pad(flat, (0, k - self.in_features, 0, m - rows))
-        q, q_scale = quantize_rows(flat.contiguous())
-        out = torch._scaled_mm(q, weight.T, q_scale[:, None].contiguous(), scale[None, :].contiguous(),
+        q, q_scale = quantized if quantized is not None else self.quantize_input(x)
+        out = torch._scaled_mm(q, weight.T, q_scale, scale[None, :].contiguous(),
                                out_dtype=torch.bfloat16, use_fast_accum=True)
         return out[:rows, : self.out_features].reshape(*leading, self.out_features)
