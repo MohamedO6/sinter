@@ -26,6 +26,8 @@ MATCH_MAX_PIXELS = 4 * 1024 * 1024  # first reference, padded canvas included
 MIN_SIDE, MAX_SIDE = 64, 4096
 MAX_REFERENCES = 10
 MULTI_REFERENCE_MAX_PIXELS = 1024 * 1024  # each reference of a multi-reference edit
+WARM_SIZES = ((1024, 1024), (1344, 768))  # (width, height) whose step graphs are recorded at load
+WARM_TEXT_LENGTHS = (80, 160)
 
 
 def dit_path(model: str, quant: str = "") -> Path:
@@ -52,6 +54,22 @@ class Pipeline:
             self.dits[name] = load_checkpoint(dit, path, "cpu" if offload else device, torch.bfloat16)
         self.text_encoder = TextEncoder(text_encoder, device)
         self.autoencoder = load_checkpoint(AutoEncoder(), autoencoder, device, torch.float32)
+        if str(device).startswith("cuda") and not offload:
+            for dit in self.dits.values():
+                if dit.flow_map:
+                    for width, height in WARM_SIZES:
+                        for length in WARM_TEXT_LENGTHS:
+                            self.warm(dit, width, height, length)
+
+    def warm(self, dit: DiT, width: int, height: int, text_length: int) -> None:
+        """Runs two steps on zeros with the shapes of a text-to-image call, so that its CUDA graph is recorded."""
+        h, w = latent_shape(height, width)
+        positions = torch.arange(text_length, device=self.device)
+        text_ids = torch.stack([torch.zeros_like(positions)] * 3 + [positions], dim=-1)
+        text = (torch.zeros((text_length, IN_CHANNELS["text"]), device=self.device, dtype=torch.bfloat16), text_ids)
+        noise = torch.zeros((h * w, IN_CHANNELS["image"]), device=self.device)
+        image = (noise, scaled_ids(latent_ids(h, w, self.device)))
+        denoise_flow_map(dit, pack([[text, None, image]]), timesteps(2, 16.0))
 
     def dit(self, model: str) -> DiT:
         if self.offload:
