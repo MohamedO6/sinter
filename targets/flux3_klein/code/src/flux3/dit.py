@@ -108,7 +108,35 @@ _NORM_ROTATE_PAIR = """template <typename T> T norm_rotate_pair(T w, T r, T s0, 
     u1 = o1 != o1 ? 0x7FC00000u : ((u1 + 0x7FFFu + ((u1 >> 16) & 1u)) & 0xFFFF0000u);
     return (T)(u0 | u1);
 }"""
+# mean(x^2) + 1e-6 over a row of 128 bf16 values, from the bit patterns and with the fp32 sums in the order of the
+# aten::mean reduce kernel (Reduce.cuh, 128 contiguous fp32 inputs: 32 lanes each sum 4 adjacent squares in sequence,
+# then lanes are combined at offsets 16, 8, 4, 2, 1), so x is never widened and its squares never written.
+# Each int64 is one lane; input g holds lanes 4g + j and the result is the partial sum of lanes j, j + 4, ..., j + 28.
+_SQUARE_SUM_LANES = """template <typename T> T square_sum_lanes(T w0, T w1, T w2, T w3, T w4, T w5, T w6, T w7) {
+    unsigned long long in[8] = {(unsigned long long)w0, (unsigned long long)w1, (unsigned long long)w2,
+                                (unsigned long long)w3, (unsigned long long)w4, (unsigned long long)w5,
+                                (unsigned long long)w6, (unsigned long long)w7};
+    float v[8];
+    for (int g = 0; g < 8; ++g) {
+        unsigned int lo = (unsigned int)in[g], hi = (unsigned int)(in[g] >> 32);
+        float a = __uint_as_float(lo << 16), b = __uint_as_float(lo & 0xFFFF0000u);
+        float c = __uint_as_float(hi << 16), d = __uint_as_float(hi & 0xFFFF0000u);
+        v[g] = __fadd_rn(__fadd_rn(__fadd_rn(__fmul_rn(a, a), __fmul_rn(b, b)), __fmul_rn(c, c)), __fmul_rn(d, d));
+    }
+    float y = __fadd_rn(__fadd_rn(__fadd_rn(v[0], v[4]), __fadd_rn(v[2], v[6])),
+                        __fadd_rn(__fadd_rn(v[1], v[5]), __fadd_rn(v[3], v[7])));
+    return (T)__float_as_uint(y);
+}"""
+# The last two lane offsets, the division by 128 and the eps; returns the fp32 bits in the low half of the int64.
+_MEAN_EPS_LANES = """template <typename T> T mean_eps_lanes(T y0, T y1, T y2, T y3) {
+    float f0 = __uint_as_float((unsigned int)y0), f1 = __uint_as_float((unsigned int)y1);
+    float f2 = __uint_as_float((unsigned int)y2), f3 = __uint_as_float((unsigned int)y3);
+    float m = __fmul_rn(__fadd_rn(__fadd_rn(f0, f2), __fadd_rn(f1, f3)), 0.0078125f);
+    return (T)__float_as_uint(__fadd_rn(m, 1e-6f));
+}"""
 _norm_rotate = torch.cuda.jiterator._create_jit_fn(_NORM_ROTATE)
+_square_sum_lanes = torch.cuda.jiterator._create_jit_fn(_SQUARE_SUM_LANES)
+_mean_eps_lanes = torch.cuda.jiterator._create_jit_fn(_MEAN_EPS_LANES)
 _norm_rotate_pair = torch.cuda.jiterator._create_jit_fn(_NORM_ROTATE_PAIR)
 _silu_mul_pair = torch.cuda.jiterator._create_jit_fn(_SILU_MUL_PAIR)
 _gated_residual = torch.cuda.jiterator._create_jit_fn(_GATED_RESIDUAL)
@@ -118,16 +146,24 @@ _scale_shift = torch.cuda.jiterator._create_jit_fn(_SCALE_SHIFT)
 def rmsnorm_rope(x: Tensor, scale: Tensor, freqs: Tensor, eps: float = 1e-6) -> Tensor:
     with torch.autocast(device_type="cuda", enabled=False):
         b, h, l, d = x.shape
-        x_f, freqs = x.float(), freqs.float()
-        r = x_f.pow(2).mean(-1, keepdim=True).add(eps).rsqrt()
+        freqs = freqs.float()
         rows = x.transpose(1, 2)  # (b, l, h, d): the layout the projection wrote
         if x.is_cuda and x.numel() > 0 and b == 1 and x.dtype == torch.bfloat16 and rows.is_contiguous() and freqs.is_contiguous():
             i32 = torch.int32
+            if d == 128 and eps == 1e-6:
+                lanes = rows.view(torch.int64).view(b, l, h, 8, 4)
+                y = _square_sum_lanes(*(lanes[..., g, :] for g in range(8)))
+                mean = _mean_eps_lanes(y[..., 0], y[..., 1], y[..., 2], y[..., 3])
+                r = mean.view(i32).view(b, l, h, 2)[..., :1].view(torch.float32).rsqrt().view(i32)
+            else:
+                r = x.float().pow(2).mean(-1, keepdim=True).add(eps).rsqrt().transpose(1, 2).view(i32)
             f = freqs.view(i32)[0, 0, :, None]  # (l, 1, d // 2, 2, 2)
             s = scale.float().contiguous().view(i32).reshape(d // 2, 2)
-            packed = _norm_rotate_pair(rows.view(i32), r.transpose(1, 2).view(i32), s[:, 0], s[:, 1],
+            packed = _norm_rotate_pair(rows.view(i32), r, s[:, 0], s[:, 1],
                                        f[..., 0, 0], f[..., 0, 1], f[..., 1, 0], f[..., 1, 1])
             return packed.contiguous().view(torch.bfloat16).transpose(1, 2)
+        x_f = x.float()
+        r = x_f.pow(2).mean(-1, keepdim=True).add(eps).rsqrt()
         if x.is_cuda and x.numel() > 0:
             x_r, s = x_f.reshape(b, h, l, d // 2, 1, 2), scale.float().reshape(d // 2, 1, 2)
             rotated = _norm_rotate(freqs[..., 0], freqs[..., 1], x_r[..., 0], x_r[..., 1], r[..., None], s[..., 0], s[..., 1])
