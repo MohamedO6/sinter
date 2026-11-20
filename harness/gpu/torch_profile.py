@@ -44,9 +44,13 @@ def profile(call, sync, trace_path: str | None = None, rest: str = "rest") -> di
     micro = 1e-6
     out = {"total_seconds": total, "gpu_busy_seconds": sum(end - start for start, end in busy) * micro,
            "stages": [], "operations": [], "kernels": [], "idle_gaps": []}
-    spans = {(event.name, event.time_range.start): event.time_range.end for event in events
-             if event.name.startswith(STAGE)}  # the profiler can list one stage twice
-    for (name, start), end in sorted(spans.items(), key=lambda item: item[0][1]):
+    spans = {}  # the profiler can list one stage twice, so each stage keeps its longest span
+    for event in events:
+        if event.name.startswith(STAGE):
+            span = (event.time_range.start, event.time_range.end)
+            if event.name not in spans or span[1] - span[0] > spans[event.name][1] - spans[event.name][0]:
+                spans[event.name] = span
+    for name, (start, end) in sorted(spans.items(), key=lambda item: item[1][0]):
         out["stages"].append({"name": name[len(STAGE):], "seconds": (end - start) * micro,
                               "gpu_busy_seconds": busy_between(busy, start, end) * micro})
     out["stages"].append({"name": rest, "seconds": total - sum(stage["seconds"] for stage in out["stages"]),
