@@ -3,8 +3,8 @@
 Pages that the optimization agent reads before it chooses a change. The Notion spec that [`README.md`](../README.md) links to describes the whole knowledge base.
 
 - `hardware/`: one page per GPU.
-- `models/`: one page per model.
-- `techniques.md`: optimizations that sources report on other models, and what the harness measured on ours.
+- `models/`: one page per model, with what the harness measured on it.
+- `techniques.md`: optimizations that sources report on other models.
 
 The folder holds what the agent cannot read on the web: facts about our copy of a target's code, and summaries that took many sources to build. The agent reads library documentation on the web, for the exact versions that a target pins.
 
