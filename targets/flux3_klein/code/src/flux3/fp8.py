@@ -7,6 +7,12 @@ import torch.cuda.jiterator
 import torch.nn.functional as F
 from torch import Tensor, nn
 
+try:
+    import triton
+    import triton.language as tl
+except Exception:  # no Triton: quantize_rows keeps its two-pass path
+    triton = None
+
 FP8 = torch.float8_e4m3fn
 FP8_MAX = 448.0
 SCALE_SUFFIX = ".weight_scale"
@@ -70,9 +76,87 @@ _QUANTIZE4 = """template <typename T> T quantize4(T a, T b, T c, T d, T s) {
 _quantize4 = torch.cuda.jiterator._create_jit_fn(_QUANTIZE4)
 
 
-def quantize_rows(value: Tensor, round_bf16: bool = False) -> tuple[Tensor, Tensor]:
+if triton is not None:
+    # The whole of quantize_rows for fp32 rows that stand for bf16 values, one program per row: the peak of the row,
+    # its scale (bf16 rounding, the multiplication by fp32(1 / 448) that aten::div does for a scalar divisor, the
+    # 1e-12 floor) and the E4M3 bytes of quantize4. The row is read from memory once and no reduction, cast or
+    # scale kernel runs beside it. No step here is a product followed by a sum, so nothing can contract into an FMA.
+    @triton.jit
+    def _quantize_rows_kernel(x_ptr, q_ptr, scale_ptr, K: tl.constexpr, BLOCK: tl.constexpr):
+        row = tl.program_id(0)
+        offsets = row * K + tl.arange(0, BLOCK)
+        peak = tl.zeros((BLOCK,), dtype=tl.float32)
+        for i in range(0, K, BLOCK):
+            peak = tl.maximum(peak, tl.abs(tl.load(x_ptr + offsets + i)))
+        p = tl.max(peak, axis=0).to(tl.uint32, bitcast=True)
+        p = ((p + 0x7FFF + ((p >> 16) & 1)) >> 16) << 16
+        scale = tl.maximum(p.to(tl.float32, bitcast=True) * 0.002232142857142857, 1e-12)
+        tl.store(scale_ptr + row, scale)
+        for i in range(0, K, BLOCK):
+            u = tl.load(x_ptr + offsets + i).to(tl.uint32, bitcast=True)
+            u = ((u + 0x7FFF + ((u >> 16) & 1)) >> 16) << 16
+            q = tl.div_rn(u.to(tl.float32, bitcast=True), scale)  # the IEEE division; `/` is div.full here
+            q = tl.minimum(tl.maximum(q, -448.0), 448.0)
+            f = q.to(tl.uint32, bitcast=True)
+            sign = f & 0x80000000
+            f = f & 0x7FFFFFFF
+            small = ((f.to(tl.float32, bitcast=True) + 16384.0).to(tl.uint32, bitcast=True) - 0x46800000) & 0xFF
+            normal = (((f | 0x80000000) - 0x3C000000 + 0x7FFFF + ((f >> 20) & 1)) >> 20) & 0xFF
+            e = tl.where(f >= 0x43F00000, 0x7F, tl.where(f < 0x3C800000, small, normal))
+            tl.store(q_ptr + offsets + i, (e | (sign >> 24)).to(tl.uint8))
+
+
+def _quantize_rows_fused(rows: Tensor) -> tuple[Tensor, Tensor]:
+    m, k = rows.shape
+    quantized = torch.empty((m, k), dtype=torch.uint8, device=rows.device)
+    scale = torch.empty(m, dtype=torch.float32, device=rows.device)
+    _quantize_rows_kernel[(m,)](rows, quantized, scale, K=k, BLOCK=1024 if k % 1024 == 0 else 256,
+                                num_warps=4, enable_fp_fusion=False)
+    return quantized.view(FP8), scale
+
+
+_fused_checked: dict[int, bool] = {}  # row width -> the Triton kernel gave the bytes and scales of the two-pass path
+
+
+def _fused_matches(rows: Tensor) -> bool:
+    """Whether rows of this width go to the Triton kernel: decided once per width, outside a graph capture, by
+    comparing it with the two-pass path on these rows and on rows that span the E4M3 range."""
+    k = rows.shape[1]
+    known = _fused_checked.get(k)
+    if known is not None:
+        return known
+    if triton is None or k % 256 != 0 or torch.cuda.is_current_stream_capturing():
+        return False
+    try:
+        generator = torch.Generator(device=rows.device).manual_seed(k)
+        rand = lambda *shape: torch.rand(*shape, device=rows.device, generator=generator)
+        probe = torch.randn(512, k, device=rows.device, generator=generator)
+        probe = probe * torch.pow(10.0, 8.0 * rand(512, 1) - 4.0) * torch.pow(2.0, -24.0 * rand(512, k) * (rand(512, k) < 0.5))
+        probe[::7] = probe[::7].to(torch.bfloat16).float()
+        probe[5::64] = 0.0
+        probe[9::64, ::3] = 0.0
+        ok = True
+        for case in (rows, probe.contiguous()):
+            want_q, want_scale = quantize_rows(case, True, fused=False)
+            got_q, got_scale = _quantize_rows_fused(case)
+            bytes_differ = int((want_q.view(torch.uint8) != got_q.view(torch.uint8)).sum())
+            scales_differ = int((want_scale.view(torch.int32) != got_scale.view(torch.int32)).sum())
+            if bytes_differ or scales_differ:
+                raise RuntimeError(f"width {k}: {bytes_differ} of {case.numel()} bytes and {scales_differ} of "
+                                   f"{case.shape[0]} scales differ from the two-pass path")
+    except Exception as error:  # this width keeps the two-pass path
+        ok = False
+        print(f"Triton row quantization disabled: {error!r}", flush=True)
+    _fused_checked[k] = ok
+    return ok
+
+
+def quantize_rows(value: Tensor, round_bf16: bool = False, fused: bool = True) -> tuple[Tensor, Tensor]:
     """round_bf16: value is fp32 and is quantized as its bf16 cast would be."""
     rows = value.reshape(-1, value.shape[-1]).float()
+    if fused and round_bf16 and rows.is_cuda and rows.numel() > 0 and rows.is_contiguous() and _fused_matches(rows):
+        quantized, scale = _quantize_rows_fused(rows)
+        return quantized.reshape_as(value), scale
     if rows.is_cuda and rows.numel() > 0:
         peak = torch.linalg.vector_norm(rows, ord=float("inf"), dim=1)  # abs and amax in one pass
         if round_bf16:  # the cast is monotonic and symmetric: the peak of the cast rows is the cast of the peak
