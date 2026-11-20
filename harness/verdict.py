@@ -82,7 +82,7 @@ def decide(result: dict, limits: Limits, rule: Rule = Rule(), arm: str = "candid
 
     def times(guard: bool) -> tuple[list[float], list[float]]:
         chosen = [(b["seconds"], c["seconds"]) for b, c in pairs
-                  if group(c) == "hidden" and cases[c["case"]]["guard"] == guard]
+                  if group(c) == "hidden" and cases[c["case"]]["guard"] == guard and not cases[c["case"]].get("warm")]
         return [b for b, _ in chosen], [c for _, c in chosen]
 
     decision["speed"] = speed(*times(guard=False), rule)
@@ -101,3 +101,48 @@ def decide(result: dict, limits: Limits, rule: Rule = Rule(), arm: str = "candid
     if not decision["reasons"]:
         decision["verdict"] = "kept"
     return decision
+
+
+def by_shape(result: dict, limits: Limits, arm: str = "candidate") -> dict:
+    """The hidden cases grouped by image size: are the images the same, and how much faster is each size.
+
+    The weighted times use the weight of each timed case, which is the share of real requests it stands for.
+    """
+    cases = {case["id"]: case for case in result["cases"]}
+    pairs = [(b, c) for b, c in zip(result["arms"]["best"]["runs"], result["arms"][arm]["runs"])
+             if cases[c["case"]]["group"] == "hidden"]
+    shapes: dict[str, dict] = {}
+    weighted = {"best": 0.0, "candidate": 0.0, "weight": 0.0}
+    for best, candidate in pairs:
+        case = cases[candidate["case"]]
+        row = shapes.setdefault(f"{case['width']}x{case['height']}", {"images": 0, "same": True, "worst": 0.0,
+                                                                     "best_s": [], "candidate_s": [], "weight": 0.0})
+        row["images"] += 1
+        row["same"] &= within(candidate["diff"], limits)
+        row["worst"] = max(row["worst"], candidate["diff"]["worst"])
+        if not case.get("warm"):
+            row["best_s"].append(best["seconds"])
+            row["candidate_s"].append(candidate["seconds"])
+            row["weight"] += case.get("weight", 1.0)
+            for key, run in (("best", best), ("candidate", candidate)):
+                weighted[key] += case.get("weight", 1.0) * run["seconds"]
+            weighted["weight"] += case.get("weight", 1.0)
+    for row in shapes.values():
+        row["best_s"] = float(np.median(row["best_s"])) if row["best_s"] else None
+        row["candidate_s"] = float(np.median(row["candidate_s"])) if row["candidate_s"] else None
+    total = weighted["weight"] or 1.0
+    return {"shapes": shapes, "weighted_best_s": weighted["best"] / total,
+            "weighted_candidate_s": weighted["candidate"] / total}
+
+
+def shape_table(made: dict) -> str:
+    lines = [f"{'size':<11}{'share':>7}{'images':>8}  {'same':<6}{'worst spot':>11}{'before s':>10}{'after s':>9}{'faster':>8}"]
+    share = sum(row["weight"] for row in made["shapes"].values()) or 1.0
+    for size, row in sorted(made["shapes"].items(), key=lambda item: -item[1]["weight"]):
+        timing = f"{row['best_s']:>10.3f}{row['candidate_s']:>9.3f}{1 - row['candidate_s'] / row['best_s']:>8.1%}" \
+            if row["best_s"] else ""
+        lines.append(f"{size:<11}{row['weight'] / share:>7.1%}{row['images']:>8}  {str(row['same']):<6}"
+                     f"{row['worst']:>11.4f}{timing}")
+    before, after = made["weighted_best_s"], made["weighted_candidate_s"]
+    lines.append(f"weighted by share: {before:.3f} s to {after:.3f} s per image, {1 - after / before:.1%} faster")
+    return "\n".join(lines)

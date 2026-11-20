@@ -46,9 +46,13 @@ DEFAULTS = {"groups": ["practice", "hidden"], "save_images": ["candidate"], "rep
             "generate_timeout_s": 300, "release_memory": False}
 
 
+ORIGINAL_FIELDS = ("id", "prompt", "seed", "width", "height", "group", "guard")  # what an original belongs to
+
+
 def original_key(prefix: str, case: Case) -> str:
     """The key changes when the case changes, so an original can never belong to a different input."""
-    digest = hashlib.sha256(json.dumps(asdict(case), sort_keys=True).encode()).hexdigest()[:12]
+    fields = {name: getattr(case, name) for name in ORIGINAL_FIELDS}
+    digest = hashlib.sha256(json.dumps(fields, sort_keys=True).encode()).hexdigest()[:12]
     return f"{prefix}/{case.id}-{digest}.npy"
 
 
@@ -68,8 +72,9 @@ def load_cases(job: dict, store) -> list[Case]:
     cases = practice_cases(job["target"]) if "practice" in job["groups"] else []
     if "hidden" in job["groups"]:
         cases += loads(store.get(job["hidden_cases"]).decode())
-    # Practice cases come first, because they are also the warmup. Guard cases are last in each group.
-    return sorted(cases, key=lambda case: (case.group != "practice", case.guard))
+    # Practice cases come first, because they are also the warmup. In each group, the cases that only warm a shape
+    # come first and the guard cases come last.
+    return sorted(cases, key=lambda case: (case.group != "practice", not case.warm, case.guard))
 
 
 def run_case(arm: Arm, case: Case, job: dict) -> dict | None:
@@ -95,8 +100,8 @@ def make_originals(job: dict, store, workdir: Path) -> dict:
     runs, failed_in = [], None if load else "load"
     for case in load_cases(job, store) if load else []:
         key, first = original_key(job["originals"], case), None
-        if store.exists(key):
-            raise SystemExit(f"{key} exists. An original is made once and never replaced.")
+        if store.exists(key):  # an original is made once and never replaced
+            continue
         for repeat in range(job["repeats"]):
             run = run_case(arm, case, job)
             if run is None:
@@ -181,8 +186,8 @@ def run_job(job: dict, workdir: Path) -> None:
     try:
         result["arms"] = MODES[job["mode"]](job, store, workdir)
         cases = load_cases(job, store)
-        result["cases"] = [{"id": c.id, "group": c.group, "guard": c.guard, "width": c.width, "height": c.height}
-                           for c in cases]
+        result["cases"] = [{"id": c.id, "group": c.group, "guard": c.guard, "warm": c.warm, "weight": c.weight,
+                            "width": c.width, "height": c.height} for c in cases]
     except BaseException:  # a harness failure is recorded too, so that the caller never waits for a missing file
         result["harness_error"] = traceback.format_exc()
     result["seconds"] = time.time() - started

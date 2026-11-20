@@ -1,6 +1,7 @@
 """Writes the practice cases to cases/practice.json and the hidden cases to the store.
 
-  python -m targets.flux3_klein.make_cases
+  python -m targets.flux3_klein.make_cases        the practice cases and the hidden cases
+  python -m targets.flux3_klein.make_cases wild   the wild cases: the sizes and prompt lengths of real requests
 
 The cases are drawn at random, and the hidden ones are never printed. So no person and no agent has seen them.
 The prompts do not need to be good. They need to differ in what a lossy change damages: lettering, faces, fine
@@ -8,6 +9,7 @@ texture and flat color.
 """
 
 import secrets
+import sys
 from pathlib import Path
 
 from harness.cases import Case, dumps
@@ -66,9 +68,61 @@ def draw(group: str) -> list[Case]:
     return cases
 
 
+# The wild cases: image sizes and prompt lengths in the shares that real requests have. README.md of this target
+# gives the sources. Each size is (width, height, share of requests).
+WILD_KEY = "targets/flux3_klein/wild.json"
+WILD_SIZES = [(1024, 1024, 0.62), (832, 1248, 0.07), (896, 1152, 0.06), (1248, 832, 0.045), (1344, 768, 0.035),
+              (1456, 720, 0.035), (1152, 896, 0.03), (512, 512, 0.03), (768, 1344, 0.015), (768, 768, 0.015),
+              (720, 1456, 0.01), (1568, 672, 0.01), (1536, 1536, 0.01), (1920, 1088, 0.01), (2048, 2048, 0.005)]
+# Each length is (sentences added to the base prompt, share of requests, how many of the sizes get it, in the order
+# of WILD_SIZES). About 15, 40, 90 and 200 words.
+WILD_LENGTHS = {"short": (0, 0.60, len(WILD_SIZES)), "medium": (2, 0.32, 6), "long": (6, 0.07, 3),
+                "caption": (16, 0.01, 1)}
+MORE = ["The surface under the subject is worn, with faint rings and a few shallow dents.",
+        "A thin haze softens everything that is far from the lens.",
+        "The palette stays within two neighbouring hues and one accent.",
+        "Every edge of the subject is crisp, and no part of it is cut off by the frame.",
+        "Reflections show the shape of a window that is out of view.",
+        "The shadows are long and fall toward the lower left corner.",
+        "Tiny specks float in the air and catch the light.",
+        "The background is a single plain tone with a slow gradient from top to bottom.",
+        "There is no text, no watermark and no border anywhere in the picture.",
+        "The image is finished and detailed, as a careful photographer or illustrator would deliver it."]
+
+
+def wild_prompt(kind: int, sentences: int) -> str:
+    """A prompt with a set number of sentences after the base, so that its length is known."""
+    base = prompt(kind, secrets.choice).split(". ")[0]
+    extra = secrets.SystemRandom().sample(EXTRA + MORE, sentences)
+    return base + (". " + " ".join(extra) if extra else "")
+
+
+def draw_wild() -> list[Case]:
+    """Two cases for each pair of size and length: one that warms the shape, and one that is timed."""
+    cases, index = [], 0
+    for position, (width, height, size_share) in enumerate(WILD_SIZES):
+        lengths = [name for name, (_, _, sizes) in WILD_LENGTHS.items() if position < sizes]
+        total = sum(WILD_LENGTHS[name][1] for name in lengths)
+        for name in lengths:
+            text = wild_prompt(index % 4, WILD_LENGTHS[name][0])
+            share = size_share * WILD_LENGTHS[name][1] / total
+            for warm in (True, False):
+                cases.append(Case(f"w{index:02d}{'a' if warm else 'b'}", text, secrets.randbelow(2**32), width, height,
+                                  "hidden", warm=warm, weight=0.0 if warm else round(share, 5)))
+            index += 1
+    return cases
+
+
 def main() -> None:
     load_env()
     store = open_store(store_uri())
+    if sys.argv[1:] == ["wild"]:
+        if store.exists(WILD_KEY):
+            raise SystemExit("The wild cases exist. The original images belong to them, so they are made once.")
+        cases = draw_wild()
+        store.put(WILD_KEY, dumps(cases).encode())
+        print(f"wrote {len(cases)} cases to {WILD_KEY}")
+        return
     practice = Path(__file__).parent / "cases" / "practice.json"
     if practice.exists() or store.exists(HIDDEN_KEY):
         raise SystemExit("The cases exist. The original images belong to them, so they are made once.")

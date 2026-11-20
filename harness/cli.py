@@ -25,7 +25,7 @@ from harness.evaluation import evaluation_job, limits, originals_job, read_resul
 from harness.profiler import profile_job, read_profile, summary
 from harness.records import attempts, new_id
 from harness.runners import LocalRunner, ModalRunner
-from harness.verdict import decide
+from harness.verdict import by_shape, decide, shape_table
 
 
 def runner(args):
@@ -34,7 +34,12 @@ def runner(args):
 
 
 def options(args) -> dict:
-    return {"release_memory": True} if args.release_memory else {}
+    made = {"release_memory": True} if args.release_memory else {}
+    if getattr(args, "hidden_cases", None):
+        made["hidden_cases"] = args.hidden_cases
+    if getattr(args, "groups", None):
+        made["groups"] = args.groups.split(",")
+    return made
 
 
 def report_run(run, result: dict) -> None:
@@ -47,6 +52,7 @@ def originals(args) -> None:
     run_on = runner(args)
     out = f"originals-runs/{args.target}/{new_id()}"
     run = run_on.run([originals_job(args.target, run_on.gpu, out, repeats=args.repeats, **options(args))])
+    # A case that already has an original is skipped, so a second set of cases adds only its own originals.
     result = read_result(run_on.store, out)
     report_run(run, result)
     arm = result.get("arms", {}).get("original")
@@ -68,6 +74,8 @@ def submit(args) -> None:
     result = read_result(run_on.store, out)
     report_run(run, result)
     print(json.dumps(decide(result, limits(args.target, run_on.gpu), rule(args.target)), indent=2))
+    if result.get("arms", {}).get("candidate", {}).get("status") == "ok":
+        print(shape_table(by_shape(result, limits(args.target, run_on.gpu))))
     print(f"raw result: {out}/result.json")
 
 
@@ -160,6 +168,9 @@ def main(argv: list[str] | None = None) -> None:
         sub.add_argument("--gpu", help="the Modal GPU type; the default is in the target's runtime.json")
         sub.add_argument("--local", action="store_true", help="run on this machine, for a target that needs no GPU")
         sub.add_argument("--store", help="where outputs go; the default is the S3 bucket")
+        sub.add_argument("--hidden-cases", help="the store key of another set of hidden cases, for example the "
+                                                "wild cases of a target")
+        sub.add_argument("--groups", help="the case groups to run, separated by commas; the default is both")
         sub.add_argument("--release-memory", action="store_true",
                          help="return cached GPU memory after each image, for a GPU that is too small for two arms")
         return sub

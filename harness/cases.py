@@ -15,6 +15,8 @@ class Case:
     height: int
     group: str  # "practice": the agent sees it. "hidden": the agent never sees it.
     guard: bool = False  # a second shape, where a candidate must not be slower
+    warm: bool = False  # it runs before the timed cases and is not timed, so the first use of a shape is not timed
+    weight: float = 1.0  # the share of real requests that this case stands for
 
     def __post_init__(self):
         if self.group not in GROUPS:
