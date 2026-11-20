@@ -36,6 +36,40 @@ _ROUND_DIV_CLAMP = """template <typename T> T round_div_clamp(T x, T s) {
 _round_div_clamp = torch.cuda.jiterator._create_jit_fn(_ROUND_DIV_CLAMP)
 
 
+# round_div_clamp and the fp32-to-E4M3 cast (c10 fp8e4m3fn_from_fp32_value: nearest even, NaN above 480) for four
+# adjacent elements in one kernel: the inputs are the fp32 bits as int32 (the scale too), the int32 result holds the
+# four E4M3 bytes in memory order. The quotient is then never written out in fp32.
+_QUANTIZE4 = """template <typename T> T quantize4(T a, T b, T c, T d, T s) {
+    unsigned int in[4] = {(unsigned int)a, (unsigned int)b, (unsigned int)c, (unsigned int)d};
+    float scale = __uint_as_float((unsigned int)s);
+    unsigned int out = 0u;
+    for (int i = 0; i < 4; ++i) {
+        unsigned int u = in[i];
+        float x = __uint_as_float(u);
+        u = (u + 0x7FFFu + ((u >> 16) & 1u)) & 0xFFFF0000u;
+        float q = (x != x ? x : __uint_as_float(u)) / scale;
+        q = q < -448.0f ? -448.0f : (q > 448.0f ? 448.0f : q);
+        unsigned int f = __float_as_uint(q);
+        unsigned int sign = f & 0x80000000u;
+        f ^= sign;
+        unsigned int e;
+        if (f >= (1087u << 20)) {
+            e = 0x7Fu;
+        } else if (f < (121u << 23)) {
+            e = (__float_as_uint(__fadd_rn(__uint_as_float(f), 16384.0f)) - (141u << 23)) & 0xFFu;
+        } else {
+            unsigned int odd = (f >> 20) & 1u;
+            f += 0xC4000000u + 0x7FFFFu;
+            f += odd;
+            e = (f >> 20) & 0xFFu;
+        }
+        out |= (e | (sign >> 24)) << (8 * i);
+    }
+    return (T)out;
+}"""
+_quantize4 = torch.cuda.jiterator._create_jit_fn(_QUANTIZE4)
+
+
 def quantize_rows(value: Tensor, round_bf16: bool = False) -> tuple[Tensor, Tensor]:
     """round_bf16: value is fp32 and is quantized as its bf16 cast would be."""
     rows = value.reshape(-1, value.shape[-1]).float()
@@ -44,7 +78,12 @@ def quantize_rows(value: Tensor, round_bf16: bool = False) -> tuple[Tensor, Tens
         if round_bf16:  # the cast is monotonic and symmetric: the peak of the cast rows is the cast of the peak
             peak = peak.to(torch.bfloat16).float()
         scale = (peak / FP8_MAX).clamp(min=1e-12)
-        quantized = (_round_div_clamp if round_bf16 else _div_clamp)(rows, scale[:, None]).to(FP8)
+        if round_bf16 and rows.shape[1] % 4 == 0 and rows.is_contiguous():
+            bits = rows.view(torch.int32).view(rows.shape[0], -1, 4)
+            packed = _quantize4(bits[..., 0], bits[..., 1], bits[..., 2], bits[..., 3], scale.view(torch.int32)[:, None])
+            quantized = packed.contiguous().view(torch.uint8).view(FP8)
+        else:
+            quantized = (_round_div_clamp if round_bf16 else _div_clamp)(rows, scale[:, None]).to(FP8)
     else:
         if round_bf16:
             rows = rows.to(torch.bfloat16).float()
