@@ -8,6 +8,7 @@ def pages(tmp_path):
     (tmp_path / "hardware" / "b200.md").write_text("# NVIDIA B200\n\n## Fact card\n\n- Memory: 180 GB.\n")
     (tmp_path / "techniques.md").write_text(
         "# Techniques\n\n## Compilation\n\ntorch.compile gives 1.5x.\n\n## Attention\n\nFlashAttention on sm_100.\n")
+    (tmp_path / "README.md").write_text("# Knowledge base\n\n## Rules\n\nGive the source of each fact.\n")
     return tmp_path
 
 
@@ -16,6 +17,7 @@ def test_index_and_show(tmp_path):
     assert kb.index(root) == "hardware/b200.md: NVIDIA B200\ntechniques.md: Techniques"
     assert "180 GB" in kb.show("hardware/b200.md", root)
     assert "No page" in kb.show("../secret.md", root)
+    assert "Give the source" not in kb.search(["source"], root)
 
 
 def test_search_returns_the_matching_section_only(tmp_path):

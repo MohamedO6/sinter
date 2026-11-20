@@ -22,7 +22,8 @@ LISTING = "select id, verdict, round(improvement * 100, 1) as faster_percent, hy
 
 
 def pages(root: Path = PAGES) -> list[Path]:
-    return sorted(root.rglob("*.md")) if root.exists() else []
+    """The pages for the agent. A README.md holds rules for the people who edit the folder."""
+    return sorted(page for page in root.rglob("*.md") if page.name != "README.md") if root.exists() else []
 
 
 def index(root: Path = PAGES) -> str:
