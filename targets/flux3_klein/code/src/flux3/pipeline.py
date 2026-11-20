@@ -60,6 +60,9 @@ class Pipeline:
                     for width, height in WARM_SIZES:
                         for length in WARM_TEXT_LENGTHS:
                             self.warm(dit, width, height, length)
+            for width, height in WARM_SIZES:  # compiles the autoencoder's kernels
+                h, w = latent_shape(height, width)
+                self.autoencoder.decode(torch.zeros((h * w, IN_CHANNELS["image"]), device=device), latent_ids(h, w, device))
 
     def warm(self, dit: DiT, width: int, height: int, text_length: int) -> None:
         """Runs two steps on zeros with the shapes of a text-to-image call, so that its CUDA graph is recorded."""
