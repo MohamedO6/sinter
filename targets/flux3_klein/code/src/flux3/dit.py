@@ -9,7 +9,7 @@ import torch.nn.functional as F
 from torch import Tensor, nn
 from torch.nn.attention import SDPBackend, sdpa_kernel
 
-from flux3.fp8 import FP8Linear
+from flux3.fp8 import FP8Linear, ROW_ALIGNMENT
 
 MODES = ("image", "image_cond", "text")  # sorted; the order tokens take inside a sample
 IN_CHANNELS = {"image": 128, "image_cond": 128, "text": 20480}
@@ -105,7 +105,7 @@ def packed_attention(q: Tensor, k: Tensor, v: Tensor, bounds: list[tuple[int, in
             continue
         with sdpa_kernel(backend):
             chunk = F.scaled_dot_product_attention(q[:, :, start:end], k[:, :, start:end], v[:, :, start:end])
-        out[start:end] = chunk[0].transpose(0, 1).reshape(end - start, heads * dim)
+        out[start:end].view(end - start, heads, dim).copy_(chunk[0].transpose(0, 1))
     return out
 
 
@@ -242,6 +242,12 @@ class DiT(nn.Module):
                     placement.append((m, a, b, offset))
                     offset += b - a
             bounds.append((start, offset))
+        pad = -offset % ROW_ALIGNMENT if isinstance(self.single_blocks[0].q_proj, FP8Linear) else 0
+        if pad:  # zero rows that no sample attends to: the FP8 linears then get whole row blocks and pad nothing
+            chunks.append(chunks[0].new_zeros(pad, HIDDEN))
+            id_chunks.append(id_chunks[0].new_zeros(pad, 4))
+            for i in range(3):
+                mods[i].append(mods[i][0].new_zeros(pad, HIDDEN))
         h = torch.cat(chunks)
         freqs_sm = rope_embed(torch.cat(id_chunks)[None])
         mods = fp32_modulation(tuple(torch.cat(c) for c in mods))
