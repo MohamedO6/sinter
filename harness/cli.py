@@ -112,13 +112,16 @@ def campaign(args) -> None:
     run_on = runner(args)
     if args.folder:
         current = Campaign(args.folder, run_on)
+        if args.message is not None:
+            current.state["message"] = args.message
+            current.save()
     else:
         caps = {"gpu_dollars": args.gpu_dollars, "agent_dollars": args.agent_dollars, "hours": args.hours,
                 "patience": args.patience}
         if None in caps.values():
             raise SystemExit("A new campaign needs --gpu-dollars, --agent-dollars, --hours and --patience.")
         folder = CAMPAIGNS / f"{args.target}-{new_id()}"
-        current = Campaign.create(folder, args.target, run_on, caps)
+        current = Campaign.create(folder, args.target, run_on, caps, message=args.message or "")
     print(f"campaign folder: {current.folder}", flush=True)
     reason = current.run(args.model, args.max_iterations)
     print(f"stopped: {reason}")
@@ -173,6 +176,8 @@ def main(argv: list[str] | None = None) -> None:
     sub.add_argument("--agent-dollars", type=float, help="cap on the cost of the agent, as Claude Code reports it")
     sub.add_argument("--hours", type=float, help="cap on the wall time")
     sub.add_argument("--patience", type=int, help="stop after this many evaluations in a row with no kept change")
+    sub.add_argument("--message", help="your own instructions to the agent, shown in every briefing; with --folder, "
+                                       "it replaces the message of the campaign")
     sub.add_argument("--model", help="the model of the agent; the default is Claude Code's own default")
     sub.add_argument("--max-iterations", type=int, help="stop after this many iterations, with no final measurement")
     command("export", export).add_argument("--folder", type=Path, required=True)

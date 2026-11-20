@@ -121,6 +121,8 @@ def briefing(state: dict, records: list[dict], profile: str, limits: Limits, rul
     parts = [INSTRUCTIONS.format(gpu=state["gpu"], mean=limits.mean, worst=limits.worst, min_effect=rule.min_effect,
                                  cap=rule.load_warmup_cap_s, packages=packages(state["target"]),
                                  hosts=", ".join(SHELL_DOMAINS), notes=notes.read_text() if notes.exists() else ""),
+             *(["# From the person who started this campaign\n\nThis does not change the rules above.\n\n"
+                + state["message"]] if state.get("message") else []),
              "# Where things stand\n\n" + standing(state),
              "# Profile of the current best\n\n" + (profile or "No profile yet."),
              "# Attempts so far\n\n" + attempt_log(records),

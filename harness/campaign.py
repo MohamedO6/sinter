@@ -33,13 +33,15 @@ class Campaign:
         self.submitted = None  # the id of the attempt of this iteration
 
     @classmethod
-    def create(cls, folder: Path, target: str, runner, caps: dict, rule: Rule | None = None) -> "Campaign":
+    def create(cls, folder: Path, target: str, runner, caps: dict, rule: Rule | None = None,
+               message: str = "") -> "Campaign":
         folder.mkdir(parents=True)
         base = workspace.create(folder / "workspace", target)
         agent.install_commands(folder / "workspace")
         state = {"id": folder.name, "target": target, "gpu": runner.gpu, "base": base, "best": base, "caps": caps,
                  "created": time.time(), "gpu_dollars": 0.0, "agent_dollars": 0.0, "run_dollars": None, "streak": 0,
-                 "iterations": 0, "kept": 0, "baseline_s": None, "best_s": None, "profile": None, "final": None}
+                 "iterations": 0, "kept": 0, "baseline_s": None, "best_s": None, "profile": None, "final": None,
+                 "message": message}
         (folder / "state.json").write_text(json.dumps(state, indent=1))
         return cls(folder, runner, rule)
 
