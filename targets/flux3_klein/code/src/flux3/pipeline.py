@@ -52,6 +52,9 @@ class Pipeline:
             with torch.device("meta"):
                 dit = DiT(flow_map)
             self.dits[name] = load_checkpoint(dit, path, "cpu" if offload else device, torch.bfloat16)
+            for module in self.dits[name].modules():
+                if hasattr(module, "interleave_mlp"):
+                    module.interleave_mlp()
         self.text_encoder = TextEncoder(text_encoder, device)
         self.autoencoder = load_checkpoint(AutoEncoder(), autoencoder, device, torch.float32)
         if str(device).startswith("cuda") and not offload:

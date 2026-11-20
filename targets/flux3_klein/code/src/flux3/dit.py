@@ -64,7 +64,39 @@ _NORM_ROTATE = """template <typename T> T norm_rotate(T f0, T f1, T x0, T x1, T 
     return __fadd_rn(__fmul_rn(f0, __fmul_rn(__fmul_rn(x0, r), s0)), __fmul_rn(f1, __fmul_rn(__fmul_rn(x1, r), s1)));
 }"""
 _SCALE_SHIFT = "template <typename T> T scale_shift(T a, T x, T b) { return __fadd_rn(__fmul_rn(a, x), b); }"
+# Chains of bf16 ops as one kernel on the bit patterns (int16 or int32 views, so no input is cast). Each step is done
+# in fp32 and rounded to bf16 (nearest even), as the bf16 kernels of aten::silu, aten::mul and aten::add do.
+# silu(gate_in) * up for one (gate_in, up) bf16 pair packed in an int32; returns the fp32 bits of the bf16 product.
+_SILU_MUL_PAIR = """template <typename T> T silu_mul_pair(T w) {
+    unsigned int v = (unsigned int)w;
+    float x = __uint_as_float(v << 16);
+    float y = __uint_as_float(v & 0xFFFF0000u);
+    float s = x / (1.0f + expf(-x));
+    unsigned int u = __float_as_uint(s);
+    s = s != s ? __uint_as_float(0x7FC00000u) : __uint_as_float((u + 0x7FFFu + ((u >> 16) & 1u)) & 0xFFFF0000u);
+    float p = __fmul_rn(s, y);
+    u = __float_as_uint(p);
+    return (T)(p != p ? 0x7FC00000u : ((u + 0x7FFFu + ((u >> 16) & 1u)) & 0xFFFF0000u));
+}"""
+# x + gate * (a + b) on bf16 bit patterns held in int16.
+_GATED_RESIDUAL = """template <typename T> T gated_residual(T x, T g, T a, T b) {
+    float fx = __uint_as_float((unsigned int)(unsigned short)x << 16);
+    float fg = __uint_as_float((unsigned int)(unsigned short)g << 16);
+    float fa = __uint_as_float((unsigned int)(unsigned short)a << 16);
+    float fb = __uint_as_float((unsigned int)(unsigned short)b << 16);
+    float s = __fadd_rn(fa, fb);
+    unsigned int u = __float_as_uint(s);
+    s = s != s ? __uint_as_float(0x7FC00000u) : __uint_as_float((u + 0x7FFFu + ((u >> 16) & 1u)) & 0xFFFF0000u);
+    float m = __fmul_rn(fg, s);
+    u = __float_as_uint(m);
+    m = m != m ? __uint_as_float(0x7FC00000u) : __uint_as_float((u + 0x7FFFu + ((u >> 16) & 1u)) & 0xFFFF0000u);
+    float r = __fadd_rn(fx, m);
+    u = __float_as_uint(r);
+    return (T)(unsigned short)(r != r ? 0x7FC0u : ((u + 0x7FFFu + ((u >> 16) & 1u)) >> 16));
+}"""
 _norm_rotate = torch.cuda.jiterator._create_jit_fn(_NORM_ROTATE)
+_silu_mul_pair = torch.cuda.jiterator._create_jit_fn(_SILU_MUL_PAIR)
+_gated_residual = torch.cuda.jiterator._create_jit_fn(_GATED_RESIDUAL)
 _scale_shift = torch.cuda.jiterator._create_jit_fn(_SCALE_SHIFT)
 
 
@@ -85,7 +117,7 @@ def rmsnorm_rope(x: Tensor, scale: Tensor, freqs: Tensor, eps: float = 1e-6) -> 
 def fp32_modulation(mod: tuple[Tensor, Tensor, Tensor]) -> tuple[Tensor, ...]:
     """(shift, scale, gate) plus the fp32 values of 1 + scale and shift, which every block of a stream reuses."""
     shift, scale, gate = mod
-    return shift, scale, gate, (1.0 + scale).float(), shift.float()
+    return shift, scale, gate.contiguous(), (1.0 + scale).float(), shift.float()
 
 
 def layernorm_modulation(x: Tensor, scale: Tensor, shift: Tensor, fp32: tuple[Tensor, ...] = ()) -> Tensor:
@@ -95,17 +127,25 @@ def layernorm_modulation(x: Tensor, scale: Tensor, shift: Tensor, fp32: tuple[Te
     return (1.0 + scale) * normed + shift
 
 
-def packed_attention(q: Tensor, k: Tensor, v: Tensor, bounds: list[tuple[int, int]]) -> Tensor:
-    """Per-sample attention over (1, H, L, D); samples never attend to each other."""
+def packed_attention(q: Tensor, k: Tensor, v: Tensor, bounds: list[tuple[int, int]],
+                     dtype: torch.dtype | None = None) -> Tensor:
+    """Per-sample attention over (1, H, L, D); samples never attend to each other.
+    dtype: of the result, cast in the copy that lays the heads out (default: that of q)."""
     _, heads, length, dim = q.shape
-    out = torch.zeros(length, heads * dim, device=q.device, dtype=q.dtype)
+    out = torch.empty(length, heads * dim, device=q.device, dtype=dtype or q.dtype)
     backend = SDPBackend.CUDNN_ATTENTION if q.is_cuda else SDPBackend.MATH
+    done = 0
     for start, end in bounds:
         if start == end:
             continue
+        if start > done:
+            out[done:start].zero_()
         with sdpa_kernel(backend):
             chunk = F.scaled_dot_product_attention(q[:, :, start:end], k[:, :, start:end], v[:, :, start:end])
         out[start:end].view(end - start, heads, dim).copy_(chunk[0].transpose(0, 1))
+        done = end
+    if done < length:
+        out[done:].zero_()
     return out
 
 
@@ -167,6 +207,18 @@ class Block(nn.Module):
         self.attn_out = nn.Linear(hidden, hidden, bias=False)
         self.mlp_out = nn.Linear(mlp_hidden, hidden, bias=False)
         self.norm = QKNorm(hidden // heads)
+        self.mlp_interleaved = False  # mlp_in rows reordered to (gate_in[0], up[0], gate_in[1], up[1], ...)
+
+    def interleave_mlp(self) -> None:
+        """Reorders the rows of an FP8 mlp_in so that each (gate_in, up) pair of its output is adjacent: one int32 of
+        the output is then one pair, and a contiguous kernel reads it. An output column does not depend on its place."""
+        linear = self.mlp_in
+        if self.mlp_interleaved or not isinstance(linear, FP8Linear):
+            return
+        n, k = linear.weight.shape
+        linear.weight = linear.weight.view(torch.uint8).view(2, n // 2, k).transpose(0, 1).reshape(n, k).contiguous().view(linear.weight.dtype)
+        linear.weight_scale = linear.weight_scale.view(2, n // 2).T.reshape(n).contiguous()
+        self.mlp_interleaved = True
 
     def forward(self, x: Tensor, freqs: Tensor, bounds: list[tuple[int, int]], mod: tuple[Tensor, Tensor, Tensor]) -> Tensor:
         shift, scale, gate = mod[:3]
@@ -180,9 +232,20 @@ class Block(nn.Module):
             q_raw, k_raw, v_raw, mlp = (p(x_mod) for p in projections)
         q, k = self.norm(split(q_raw), split(k_raw), freqs)
         v = split(v_raw)
-        attn = packed_attention(q, k, v.to(q.dtype), bounds)
-        gate_in, up = mlp.chunk(2, dim=-1)
-        return x + gate * (self.attn_out(attn) + self.mlp_out(F.silu(gate_in) * up))
+        fused = x.is_cuda and x.numel() > 0 and isinstance(self.attn_out, FP8Linear) and isinstance(self.mlp_out, FP8Linear)
+        # the bf16 values in fp32, which the FP8 linear quantizes without a cast pass
+        attn = packed_attention(q, k, v.to(q.dtype), bounds, torch.float32 if fused else None)
+        if self.mlp_interleaved and fused and mlp.dtype == torch.bfloat16 and mlp.is_contiguous():
+            hidden = _silu_mul_pair(mlp.view(torch.int32)).view(torch.float32)
+        else:
+            gate_in, up = (mlp[..., 0::2], mlp[..., 1::2]) if self.mlp_interleaved else mlp.chunk(2, dim=-1)
+            hidden = F.silu(gate_in) * up
+        attn, hidden = self.attn_out(attn), self.mlp_out(hidden)
+        bf16 = all(t.dtype == torch.bfloat16 and t.shape == x.shape and t.is_contiguous() for t in (x, gate, attn, hidden))
+        if fused and bf16:
+            i16 = torch.int16
+            return _gated_residual(x.view(i16), gate.view(i16), attn.view(i16), hidden.view(i16)).view(torch.bfloat16)
+        return x + gate * (attn + hidden)
 
 
 class DiT(nn.Module):
