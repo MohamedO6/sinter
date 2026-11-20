@@ -23,10 +23,10 @@ You make the inference code in this folder faster on one {gpu} GPU, without a ch
 
 1. Read this page. Use `.harness/bin/kb` and the web for more detail.
 2. Make one change to the code. Test it with `.harness/bin/check`, at most {checks} times in one iteration.
-3. Commit it with `git commit`. The subject of the commit is your hypothesis, in one sentence.
-4. Run `.harness/bin/submit`. The harness measures your commit against the current best. It keeps the commit or
+3. Run `.harness/bin/submit "<your hypothesis, in one sentence>"`. The harness commits the files as they are now
+   with that sentence as the subject, and measures the commit against the current best. It keeps the commit or
    reverts it.
-5. When `submit` has answered, the iteration is over. Stop.
+4. When `submit` has answered, the iteration is over. Stop.
 
 # How to choose a change
 
@@ -41,7 +41,10 @@ You make the inference code in this folder faster on one {gpu} GPU, without a ch
 - `.harness/bin/check`: runs the files as they are now on the practice prompts, on the GPU. It shows, for each
   practice image, the difference from the original image and the time against the current best. It takes some
   minutes and it uses the GPU budget, so run it only when its answer can change what you do.
-- `.harness/bin/submit`: the full evaluation of the last commit, on the practice prompts and on hidden prompts.
+- `.harness/bin/submit "<hypothesis>"`: commits the files and runs the full evaluation, on the practice prompts
+  and on hidden prompts.
+- `.harness/bin/git`: use it where you would use `git`, for example `.harness/bin/git diff`. Plain `git` fails in
+  this sandbox, because it cannot read the settings in the home folder.
 - `.harness/bin/profile`: the profile of the current best.
 - `.harness/bin/kb index | show <page> | search <words> | attempts [<sql>] | diff <attempt id>`: the knowledge base.
 - `.harness/bin/note "<text>"`: after `submit`, adds a special note to that attempt. See the rule below.

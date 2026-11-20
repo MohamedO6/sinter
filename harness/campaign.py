@@ -110,12 +110,18 @@ class Campaign:
             return self.failure(out, arm), 1
         return self.practice_table(result), 0
 
-    def submit(self) -> tuple[str, int]:
+    def submit(self, arguments: list[str]) -> tuple[str, int]:
         if self.submitted or self.stop_reason():
             return OVER, 1
+        hypothesis = " ".join(arguments).strip()
+        if not workspace.is_clean(self.workspace):
+            if not hypothesis:
+                return 'Give your hypothesis: .harness/bin/submit "<one sentence>".', 1
+            workspace.git(self.workspace, "add", "-A")
+            workspace.git(self.workspace, "-c", "user.name=agent", "commit", "-q", "-m", hypothesis)
         commit = workspace.head(self.workspace)
-        if not workspace.is_clean(self.workspace) or commit == self.state["best"]:
-            return "Nothing to submit. Commit your change first, with the hypothesis as the subject.", 1
+        if commit == self.state["best"]:
+            return "Nothing to submit. The files are the same as the current best.", 1
         with tempfile.TemporaryDirectory() as work:
             candidate = workspace.export(self.workspace, commit, Path(work) / "candidate")
             out, result, run = self.evaluate("attempts", candidate, Path(work))
@@ -176,7 +182,7 @@ class Campaign:
             case "check":
                 return self.check()
             case "submit":
-                return self.submit()
+                return self.submit(request["arguments"])
             case "note":
                 return self.note(request["arguments"])
             case "profile":
@@ -204,6 +210,7 @@ class Campaign:
         """One session of the agent. Returns what the session reported."""
         workspace.reset(self.workspace, self.state["best"])
         self.submitted, self.checks = None, 0
+        agent.install_commands(self.workspace)  # a campaign that continues gets the commands as they are now
         if not self.state["profile"]:
             self.profile_best()
         page = briefing(self.state, attempts(self.store, self.state["target"]), self.profile_text(), self.limits,

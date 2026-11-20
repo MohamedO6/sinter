@@ -34,6 +34,10 @@ def install_commands(workspace: Path) -> None:
     for command in COMMANDS:
         shutil.copy(Path(__file__).parent / "client.py", home / "bin" / command)
         (home / "bin" / command).chmod(0o755)
+    # Claude Code removes GIT_CONFIG_GLOBAL from a shell command's environment, and the sandbox cannot read the
+    # settings in the home folder. So the agent gets a git that reads none of them.
+    (home / "bin" / "git").write_text('#!/bin/sh\nGIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 exec git "$@"\n')
+    (home / "bin" / "git").chmod(0o755)
 
 
 def settings(workspace: Path) -> dict:
@@ -60,6 +64,9 @@ def settings(workspace: Path) -> dict:
 
 def command(prompt: str, settings_file: Path, model: str | None, max_turns: int, max_dollars: float) -> list[str]:
     arguments = ["claude", "-p", prompt, "--restricted", "--tools", TOOLS,
+                 # With the environment scrub on, Claude Code ignores the permission mode and runs only the tools
+                 # that are allowed by name.
+                 "--allowedTools", *TOOLS.split(","),
                  "--disallowedTools", "mcp__*", "Agent", "NotebookEdit",
                  "--disable-slash-commands", "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}',
                  "--settings", str(settings_file), "--permission-mode", "dontAsk", "--permission-prompts", "none",

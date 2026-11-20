@@ -23,12 +23,13 @@ run = lambda *line: subprocess.run(line, capture_output=True, text=True).stdout
 source = pathlib.Path("fakemodel.py")
 source.write_text(source.read_text().replace({old!r}, {new!r}))
 checked = run(".harness/bin/check")
-run("git", "add", "-A")
-run("git", "commit", "-q", "-m", {subject!r})
-submitted = run(".harness/bin/submit")
+diff = run(".harness/bin/git", "diff", "--stat")
+no_hypothesis = run(".harness/bin/submit")
+submitted = run(".harness/bin/submit", {subject!r})
 run(".harness/bin/note", "the row loop ran four times")
 again = run(".harness/bin/submit")
-print(json.dumps({{"total_cost_usd": 0.25, "checked": checked, "submitted": submitted, "again": again}}))
+print(json.dumps({{"total_cost_usd": 0.25, "checked": checked, "submitted": submitted, "again": again,
+                  "diff": diff, "no_hypothesis": no_hypothesis}}))
 '''
 
 
@@ -52,6 +53,7 @@ def test_a_good_change_is_kept_and_profiled(campaign, tmp_path):
     state, (record,) = campaign.state, attempts(campaign.store, "fake")
     assert "Verdict: kept." in report["submitted"] and "p0" in report["checked"]
     assert "This iteration is over" in report["again"]
+    assert "fakemodel.py" in report["diff"] and "Give your hypothesis" in report["no_hypothesis"]
     assert state["best"] == workspace.head(campaign.workspace) != state["base"]
     assert state["streak"] == 0 and state["kept"] == 1 and state["agent_dollars"] == 0.25 and state["profile"]
     assert record["verdict"] == "kept" and record["hypothesis"] == "compute each row once"
