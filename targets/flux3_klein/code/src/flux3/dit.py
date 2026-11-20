@@ -8,6 +8,8 @@ import torch.nn.functional as F
 from torch import Tensor, nn
 from torch.nn.attention import SDPBackend, sdpa_kernel
 
+from flux3.fp8 import FP8Linear
+
 MODES = ("image", "image_cond", "text")  # sorted; the order tokens take inside a sample
 IN_CHANNELS = {"image": 128, "image_cond": 128, "text": 20480}
 HIDDEN = 3072
@@ -146,10 +148,16 @@ class Block(nn.Module):
         shift, scale, gate = mod
         x_mod = layernorm_modulation(x, scale, shift)
         split = lambda t: t.reshape(1, t.shape[0], self.heads, -1).transpose(1, 2)  # L (H D) -> 1 H L D
-        q, k = self.norm(split(self.q_proj(x_mod)), split(self.k_proj(x_mod)), freqs)
-        v = split(self.v_proj(x_mod))
+        projections = (self.q_proj, self.k_proj, self.v_proj, self.mlp_in)
+        if all(isinstance(p, FP8Linear) for p in projections) and x_mod.shape[0] > 0:
+            shared = self.q_proj.quantize_input(x_mod)  # the four projections quantize the same input
+            q_raw, k_raw, v_raw, mlp = (p(x_mod, shared) for p in projections)
+        else:
+            q_raw, k_raw, v_raw, mlp = (p(x_mod) for p in projections)
+        q, k = self.norm(split(q_raw), split(k_raw), freqs)
+        v = split(v_raw)
         attn = packed_attention(q, k, v.to(q.dtype), bounds)
-        gate_in, up = self.mlp_in(x_mod).chunk(2, dim=-1)
+        gate_in, up = mlp.chunk(2, dim=-1)
         return x + gate * (self.attn_out(attn) + self.mlp_out(F.silu(gate_in) * up))
 
 
