@@ -10,6 +10,7 @@ from pathlib import Path
 
 from harness import agent, kb, workspace
 from harness.briefing import briefing
+from harness.config import CHECKS_PER_ITERATION
 from harness.evaluation import evaluation_job, limits, read_result
 from harness.evaluation import rule as target_rule
 from harness.profiler import profile_job, read_profile, summary
@@ -31,6 +32,7 @@ class Campaign:
         self.limits = limits(self.state["target"], runner.gpu)
         self.rule = rule or target_rule(self.state["target"])
         self.submitted = None  # the id of the attempt of this iteration
+        self.checks = 0  # the checks of this iteration
 
     @classmethod
     def create(cls, folder: Path, target: str, runner, caps: dict, rule: Rule | None = None,
@@ -95,6 +97,9 @@ class Campaign:
     def check(self) -> tuple[str, int]:
         if self.submitted or self.stop_reason():
             return OVER, 1
+        if self.checks >= CHECKS_PER_ITERATION:
+            return f"This iteration has used its {CHECKS_PER_ITERATION} checks. Commit and submit, or stop.", 1
+        self.checks += 1
         with tempfile.TemporaryDirectory() as work:
             candidate = workspace.snapshot(self.workspace, Path(work) / "candidate")
             out, result, _ = self.evaluate("checks", candidate, Path(work), groups=["practice"])
@@ -198,7 +203,7 @@ class Campaign:
     def iteration(self, model: str | None = None, arguments: list[str] | None = None) -> dict:
         """One session of the agent. Returns what the session reported."""
         workspace.reset(self.workspace, self.state["best"])
-        self.submitted = None
+        self.submitted, self.checks = None, 0
         if not self.state["profile"]:
             self.profile_best()
         page = briefing(self.state, attempts(self.store, self.state["target"]), self.profile_text(), self.limits,

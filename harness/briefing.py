@@ -11,6 +11,7 @@ from harness import kb
 from harness.agent import SHELL_DOMAINS
 from harness.adapter import TARGETS
 from harness.compare import Limits
+from harness.config import CHECKS_PER_ITERATION
 from harness.verdict import Rule
 
 RECENT = 12
@@ -21,7 +22,7 @@ You make the inference code in this folder faster on one {gpu} GPU, without a ch
 # One iteration
 
 1. Read this page. Use `.harness/bin/kb` and the web for more detail.
-2. Make one change to the code. Test it with `.harness/bin/check` as often as you need.
+2. Make one change to the code. Test it with `.harness/bin/check`, at most {checks} times in one iteration.
 3. Commit it with `git commit`. The subject of the commit is your hypothesis, in one sentence.
 4. Run `.harness/bin/submit`. The harness measures your commit against the current best. It keeps the commit or
    reverts it.
@@ -39,7 +40,7 @@ You make the inference code in this folder faster on one {gpu} GPU, without a ch
 
 - `.harness/bin/check`: runs the files as they are now on the practice prompts, on the GPU. It shows, for each
   practice image, the difference from the original image and the time against the current best. It takes some
-  minutes and it uses the GPU budget.
+  minutes and it uses the GPU budget, so run it only when its answer can change what you do.
 - `.harness/bin/submit`: the full evaluation of the last commit, on the practice prompts and on hidden prompts.
 - `.harness/bin/profile`: the profile of the current best.
 - `.harness/bin/kb index | show <page> | search <words> | attempts [<sql>] | diff <attempt id>`: the knowledge base.
@@ -120,6 +121,7 @@ def briefing(state: dict, records: list[dict], profile: str, limits: Limits, rul
     notes = TARGETS / state["target"] / "agent_notes.md"
     parts = [INSTRUCTIONS.format(gpu=state["gpu"], mean=limits.mean, worst=limits.worst, min_effect=rule.min_effect,
                                  cap=rule.load_warmup_cap_s, packages=packages(state["target"]),
+                                 checks=CHECKS_PER_ITERATION,
                                  hosts=", ".join(SHELL_DOMAINS), notes=notes.read_text() if notes.exists() else ""),
              *(["# From the person who started this campaign\n\nThis does not change the rules above.\n\n"
                 + state["message"]] if state.get("message") else []),

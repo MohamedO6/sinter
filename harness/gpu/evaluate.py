@@ -42,8 +42,8 @@ from harness.gpu.arm import Arm
 from harness.store import open_store
 
 DEFAULTS = {"groups": ["practice", "hidden"], "save_images": ["candidate"], "repeats": 2, "passes": 1,
-            "load_timeout_s": 900,
-            "generate_timeout_s": 600, "release_memory": False}
+            "load_timeout_s": 600,
+            "generate_timeout_s": 300, "release_memory": False}
 
 
 def original_key(prefix: str, case: Case) -> str:

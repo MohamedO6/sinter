@@ -88,3 +88,9 @@ def test_a_session_with_no_submit_counts_as_a_failure_in_a_row(campaign):
 def test_the_gpu_budget_stops_a_campaign(campaign):
     campaign.state["gpu_dollars"] = 10.0
     assert campaign.stop_reason() == "the GPU budget is used" and campaign.check()[1] == 1
+
+
+def test_an_iteration_has_a_limit_on_checks(campaign):
+    campaign.checks = 4
+    text, code = campaign.check()
+    assert code == 1 and "used its 4 checks" in text

@@ -66,7 +66,7 @@ def harness_tar(target: str) -> bytes:
 
 
 class ModalRunner:
-    def __init__(self, target: str, store: str, gpu: str | None = None, timeout_s: int = 3600):
+    def __init__(self, target: str, store: str, gpu: str | None = None, timeout_s: int = 1800):
         self.target, self.store, self.timeout_s = target, store, timeout_s
         self.gpu = gpu or runtime(target)["gpu"]
 
