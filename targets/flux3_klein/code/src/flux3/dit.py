@@ -94,7 +94,22 @@ _GATED_RESIDUAL = """template <typename T> T gated_residual(T x, T g, T a, T b) 
     u = __float_as_uint(r);
     return (T)(unsigned short)(r != r ? 0x7FC0u : ((u + 0x7FFFu + ((u >> 16) & 1u)) >> 16));
 }"""
+# norm_rotate for one (x0, x1) bf16 pair packed in an int32, the fp32 inputs as their int32 bits; returns the rotated
+# pair rounded to bf16 and packed the same way. x is then never widened and the result never written in fp32.
+_NORM_ROTATE_PAIR = """template <typename T> T norm_rotate_pair(T w, T r, T s0, T s1, T f00, T f01, T f10, T f11) {
+    unsigned int v = (unsigned int)w;
+    float fr = __uint_as_float((unsigned int)r);
+    float a = __fmul_rn(__fmul_rn(__uint_as_float(v << 16), fr), __uint_as_float((unsigned int)s0));
+    float b = __fmul_rn(__fmul_rn(__uint_as_float(v & 0xFFFF0000u), fr), __uint_as_float((unsigned int)s1));
+    float o0 = __fadd_rn(__fmul_rn(__uint_as_float((unsigned int)f00), a), __fmul_rn(__uint_as_float((unsigned int)f01), b));
+    float o1 = __fadd_rn(__fmul_rn(__uint_as_float((unsigned int)f10), a), __fmul_rn(__uint_as_float((unsigned int)f11), b));
+    unsigned int u0 = __float_as_uint(o0), u1 = __float_as_uint(o1);
+    u0 = o0 != o0 ? 0x7FC0u : ((u0 + 0x7FFFu + ((u0 >> 16) & 1u)) >> 16);
+    u1 = o1 != o1 ? 0x7FC00000u : ((u1 + 0x7FFFu + ((u1 >> 16) & 1u)) & 0xFFFF0000u);
+    return (T)(u0 | u1);
+}"""
 _norm_rotate = torch.cuda.jiterator._create_jit_fn(_NORM_ROTATE)
+_norm_rotate_pair = torch.cuda.jiterator._create_jit_fn(_NORM_ROTATE_PAIR)
 _silu_mul_pair = torch.cuda.jiterator._create_jit_fn(_SILU_MUL_PAIR)
 _gated_residual = torch.cuda.jiterator._create_jit_fn(_GATED_RESIDUAL)
 _scale_shift = torch.cuda.jiterator._create_jit_fn(_SCALE_SHIFT)
@@ -105,6 +120,14 @@ def rmsnorm_rope(x: Tensor, scale: Tensor, freqs: Tensor, eps: float = 1e-6) -> 
         b, h, l, d = x.shape
         x_f, freqs = x.float(), freqs.float()
         r = x_f.pow(2).mean(-1, keepdim=True).add(eps).rsqrt()
+        rows = x.transpose(1, 2)  # (b, l, h, d): the layout the projection wrote
+        if x.is_cuda and x.numel() > 0 and b == 1 and x.dtype == torch.bfloat16 and rows.is_contiguous() and freqs.is_contiguous():
+            i32 = torch.int32
+            f = freqs.view(i32)[0, 0, :, None]  # (l, 1, d // 2, 2, 2)
+            s = scale.float().contiguous().view(i32).reshape(d // 2, 2)
+            packed = _norm_rotate_pair(rows.view(i32), r.transpose(1, 2).view(i32), s[:, 0], s[:, 1],
+                                       f[..., 0, 0], f[..., 0, 1], f[..., 1, 0], f[..., 1, 1])
+            return packed.contiguous().view(torch.bfloat16).transpose(1, 2)
         if x.is_cuda and x.numel() > 0:
             x_r, s = x_f.reshape(b, h, l, d // 2, 1, 2), scale.float().reshape(d // 2, 1, 2)
             rotated = _norm_rotate(freqs[..., 0], freqs[..., 1], x_r[..., 0], x_r[..., 1], r[..., None], s[..., 0], s[..., 1])
