@@ -3,6 +3,7 @@
 import math
 
 import torch
+import torch.cuda.jiterator
 import torch.nn.functional as F
 from torch import Tensor, nn
 
@@ -18,8 +19,36 @@ def swish(x: Tensor) -> Tensor:
     return x * torch.sigmoid(x)
 
 
-def normalize(channels: int) -> nn.GroupNorm:
-    return nn.GroupNorm(num_groups=32, num_channels=channels, eps=1e-6, affine=True)
+# The per-channel affine form of a group norm and the swish after it in one kernel; every input must be fp32.
+_AFFINE_SWISH = """template <typename T> T affine_swish(T x, T a, T b) {
+    T y = a * x + b;
+    return y * (T(1) / (T(1) + expf(-y)));
+}"""
+_AFFINE = "template <typename T> T affine(T x, T a, T b) { return a * x + b; }"
+_affine_swish = torch.cuda.jiterator._create_jit_fn(_AFFINE_SWISH)
+_affine = torch.cuda.jiterator._create_jit_fn(_AFFINE)
+
+
+class GroupNorm(nn.GroupNorm):
+    """On the GPU the group statistics come from one var_mean reduction instead of the slower moments kernel of
+    native_group_norm, and the normalization is one pass with the swish that follows it. The values agree with
+    F.group_norm to fp32 rounding."""
+
+    def forward(self, x: Tensor, swish_after: bool = False) -> Tensor:
+        if not x.is_cuda or x.dtype != torch.float32 or x.numel() == 0:
+            out = super().forward(x)
+            return swish(out) if swish_after else out
+        n, c = x.shape[:2]
+        var, mean = torch.var_mean(x.reshape(n, self.num_groups, -1), dim=-1, correction=0, keepdim=True)
+        per_channel = lambda t: t.expand(n, self.num_groups, c // self.num_groups).reshape(n, c)
+        a = per_channel((var + self.eps).rsqrt()) * self.weight
+        b = self.bias - per_channel(mean) * a
+        shape = (n, c) + (1,) * (x.dim() - 2)
+        return (_affine_swish if swish_after else _affine)(x, a.view(shape), b.view(shape))
+
+
+def normalize(channels: int) -> GroupNorm:
+    return GroupNorm(num_groups=32, num_channels=channels, eps=1e-6, affine=True)
 
 
 class Upsample(nn.Module):
@@ -53,8 +82,8 @@ class ResnetBlock(nn.Module):
             self.nin_shortcut = nn.Conv2d(in_channels, out_channels, 1)
 
     def forward(self, x: Tensor) -> Tensor:
-        h = self.conv1(swish(self.norm1(x)))
-        h = self.conv2(swish(self.norm2(h)))
+        h = self.conv1(self.norm1(x, True))
+        h = self.conv2(self.norm2(h, True))
         if self.in_channels != self.out_channels:
             x = self.nin_shortcut(x)
         return x + h
@@ -109,7 +138,7 @@ class Encoder(nn.Module):
             if level != len(CH_MULT) - 1:
                 h = down.downsample(h)
         h = self.mid.block_2(self.mid.attn_1(self.mid.block_1(h)))
-        return self.quant_conv(self.conv_out(swish(self.norm_out(h))))
+        return self.quant_conv(self.conv_out(self.norm_out(h, True)))
 
 
 class Decoder(nn.Module):
@@ -144,7 +173,7 @@ class Decoder(nn.Module):
                 h = block(h)
             if level != 0:
                 h = self.up[level].upsample(h)
-        return self.conv_out(swish(self.norm_out(h)))
+        return self.conv_out(self.norm_out(h, True))
 
 
 class AutoEncoder(nn.Module):
