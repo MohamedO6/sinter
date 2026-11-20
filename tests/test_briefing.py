@@ -16,7 +16,7 @@ def test_the_message_of_the_campaign_is_in_the_briefing():
     from harness.compare import Limits
 
     state = {"target": "fake", "gpu": "cpu", "iterations": 0, "streak": 0, "gpu_dollars": 0.0,
-             "caps": {"patience": 3, "gpu_dollars": 1.0}}
+             "caps": {"max_failures_in_a_row": 3, "gpu_dollars": 1.0}}
     assert "From the person" not in briefing(state, [], "", Limits(1.0, 2.0))
     page = briefing(state | {"message": "Try a CUDA graph first."}, [], "", Limits(1.0, 2.0))
     assert "Try a CUDA graph first." in page and page.index("# Rules") < page.index("Try a CUDA graph first.")

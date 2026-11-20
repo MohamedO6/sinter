@@ -16,7 +16,7 @@ from harness.runners import LocalRunner
 from harness.store import LocalStore
 from harness.verdict import Rule
 
-CAPS = {"gpu_dollars": 10.0, "agent_dollars": 10.0, "hours": 1.0, "patience": 2}
+CAPS = {"gpu_dollars": 10.0, "agent_dollars": 10.0, "hours": 1.0, "max_failures_in_a_row": 2}
 AGENT = '''
 import json, pathlib, subprocess
 run = lambda *line: subprocess.run(line, capture_output=True, text=True).stdout
@@ -78,7 +78,7 @@ def test_a_lossy_change_is_reverted(campaign, tmp_path):
     assert campaign.state["streak"] == 1 and campaign.finish() is None
 
 
-def test_a_session_with_no_submit_counts_against_patience(campaign):
+def test_a_session_with_no_submit_counts_as_a_failure_in_a_row(campaign):
     campaign.iteration(arguments=[sys.executable, "-c", "print('{}')"])
     assert campaign.state["streak"] == 1 and attempts(campaign.store, "fake") == []
     campaign.state["streak"] = 2

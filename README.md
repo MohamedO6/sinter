@@ -27,7 +27,7 @@ Install with `python -m venv .venv && .venv/bin/pip install -e ".[dev]"`. Each c
 | `harness originals` | Makes the original images, once for each GPU type. |
 | `harness calibrate` | Runs the calibration candidates. `--write` saves the allowed difference to `limits.json`. |
 | `harness submit --candidate <folder>` | Evaluates one folder of code by hand and prints the verdict. |
-| `harness campaign --gpu-dollars G --agent-dollars A --hours H --patience N` | Starts a campaign. The four caps are required. `--message "..."` adds your own instructions to every briefing. `--folder` continues one. |
+| `harness campaign --gpu-dollars G --agent-dollars A --hours H --max-failures-in-a-row N` | Starts a campaign. The four caps are required. `--message "..."` adds your own instructions to every briefing. `--folder` continues one. |
 | `harness export --folder <campaign folder>` | Puts the kept commits on a branch `campaign/<id>` for review. |
 
 A campaign folder is in `/Users/Shared/inference-campaigns/`. The agent works in its `workspace/` folder, in a sandbox that reads and writes only that folder. The agent reads the web with its search and fetch tools, and its shell reaches only the hosts in `SHELL_DOMAINS` in `harness/agent.py`.

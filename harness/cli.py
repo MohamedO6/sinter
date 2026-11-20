@@ -5,7 +5,7 @@
   harness calibrate --target T                  run the calibration candidates and print the allowed difference
   harness submit    --target T --candidate DIR  evaluate one candidate and print the verdict
   harness profile   --target T                  profile the starting code, or the folder given with --candidate
-  harness campaign  --target T --gpu-dollars G --agent-dollars A --hours H --patience N
+  harness campaign  --target T --gpu-dollars G --agent-dollars A --hours H --max-failures-in-a-row N
                                                 start a campaign of the agent, or continue one with --folder
   harness export    --target T --folder DIR     put the kept commits of a campaign on a branch of this repository
 """
@@ -117,9 +117,10 @@ def campaign(args) -> None:
             current.save()
     else:
         caps = {"gpu_dollars": args.gpu_dollars, "agent_dollars": args.agent_dollars, "hours": args.hours,
-                "patience": args.patience}
+                "max_failures_in_a_row": args.max_failures_in_a_row}
         if None in caps.values():
-            raise SystemExit("A new campaign needs --gpu-dollars, --agent-dollars, --hours and --patience.")
+            raise SystemExit("A new campaign needs --gpu-dollars, --agent-dollars, --hours and "
+                             "--max-failures-in-a-row.")
         folder = CAMPAIGNS / f"{args.target}-{new_id()}"
         current = Campaign.create(folder, args.target, run_on, caps, message=args.message or "")
     print(f"campaign folder: {current.folder}", flush=True)
@@ -175,7 +176,8 @@ def main(argv: list[str] | None = None) -> None:
     sub.add_argument("--gpu-dollars", type=float, help="cap on the GPU cost")
     sub.add_argument("--agent-dollars", type=float, help="cap on the cost of the agent, as Claude Code reports it")
     sub.add_argument("--hours", type=float, help="cap on the wall time")
-    sub.add_argument("--patience", type=int, help="stop after this many evaluations in a row with no kept change")
+    sub.add_argument("--max-failures-in-a-row", type=int,
+                     help="stop after this many evaluations in a row with no kept change")
     sub.add_argument("--message", help="your own instructions to the agent, shown in every briefing; with --folder, "
                                        "it replaces the message of the campaign")
     sub.add_argument("--model", help="the model of the agent; the default is Claude Code's own default")

@@ -99,7 +99,7 @@ def fact_card(gpu: str) -> str:
 def standing(state: dict) -> str:
     caps = state["caps"]
     lines = [f"- Iteration {state['iterations'] + 1}. Evaluations in a row with no kept change: {state['streak']} "
-             f"of {caps['patience']}."]
+             f"of {caps['max_failures_in_a_row']}."]
     if state.get("baseline_s"):
         lines.append(f"- The starting code: about {state['baseline_s']:.3f} s per image. The current best: about "
                      f"{state['best_s']:.3f} s per image. Kept changes so far: {state['kept']}.")

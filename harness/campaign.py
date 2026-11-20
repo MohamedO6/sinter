@@ -64,8 +64,8 @@ class Campaign:
             return "the agent budget is used"
         if time.time() - state["created"] >= caps["hours"] * 3600:
             return "the time limit is reached"
-        if state["streak"] >= caps["patience"]:
-            return f"{caps['patience']} evaluations in a row kept no change"
+        if state["streak"] >= caps["max_failures_in_a_row"]:
+            return f"{caps['max_failures_in_a_row']} evaluations in a row kept no change"
         return None
 
     # The agent's commands. Each returns the text that the agent sees, and an exit code.
