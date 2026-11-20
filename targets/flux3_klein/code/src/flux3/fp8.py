@@ -3,6 +3,7 @@
 import math
 
 import torch
+import torch.cuda.jiterator
 import torch.nn.functional as F
 from torch import Tensor, nn
 
@@ -17,10 +18,21 @@ def _ceil(value: int, alignment: int) -> int:
     return (value + alignment - 1) // alignment * alignment
 
 
+# The division and the clamp of quantize_rows in one kernel; both inputs must be fp32.
+_DIV_CLAMP = """template <typename T> T div_clamp(T x, T s) {
+    T q = x / s;
+    return q < T(-448.0) ? T(-448.0) : (q > T(448.0) ? T(448.0) : q);
+}"""
+_div_clamp = torch.cuda.jiterator._create_jit_fn(_DIV_CLAMP)
+
+
 def quantize_rows(value: Tensor) -> tuple[Tensor, Tensor]:
     rows = value.reshape(-1, value.shape[-1]).float()
     scale = (rows.abs().amax(dim=1) / FP8_MAX).clamp(min=1e-12)
-    quantized = (rows / scale[:, None]).clamp(-FP8_MAX, FP8_MAX).to(FP8)
+    if rows.is_cuda and rows.numel() > 0:
+        quantized = _div_clamp(rows, scale[:, None]).to(FP8)
+    else:
+        quantized = (rows / scale[:, None]).clamp(-FP8_MAX, FP8_MAX).to(FP8)
     return quantized.reshape_as(value), scale
 
 

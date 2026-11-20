@@ -4,6 +4,7 @@ import math
 from dataclasses import dataclass
 
 import torch
+import torch.cuda.jiterator
 import torch.nn.functional as F
 from torch import Tensor, nn
 from torch.nn.attention import SDPBackend, sdpa_kernel
@@ -57,18 +58,41 @@ def rope_embed(ids: Tensor) -> Tensor:
     return emb.unsqueeze(1)
 
 
+# Fused fp32 kernels. __fmul_rn and __fadd_rn are never contracted into an FMA, so each product and sum rounds as the
+# separate aten::mul and aten::add kernels do. Every input must be fp32: a kernel that casts its inputs is slower.
+_NORM_ROTATE = """template <typename T> T norm_rotate(T f0, T f1, T x0, T x1, T r, T s0, T s1) {
+    return __fadd_rn(__fmul_rn(f0, __fmul_rn(__fmul_rn(x0, r), s0)), __fmul_rn(f1, __fmul_rn(__fmul_rn(x1, r), s1)));
+}"""
+_SCALE_SHIFT = "template <typename T> T scale_shift(T a, T x, T b) { return __fadd_rn(__fmul_rn(a, x), b); }"
+_norm_rotate = torch.cuda.jiterator._create_jit_fn(_NORM_ROTATE)
+_scale_shift = torch.cuda.jiterator._create_jit_fn(_SCALE_SHIFT)
+
+
 def rmsnorm_rope(x: Tensor, scale: Tensor, freqs: Tensor, eps: float = 1e-6) -> Tensor:
     with torch.autocast(device_type="cuda", enabled=False):
         b, h, l, d = x.shape
-        x_f = x.float()
-        x_norm = x_f * x_f.pow(2).mean(-1, keepdim=True).add(eps).rsqrt() * scale.float()
-        x_r, freqs = x_norm.reshape(b, h, l, d // 2, 1, 2), freqs.float()
-        rotated = freqs[..., 0] * x_r[..., 0] + freqs[..., 1] * x_r[..., 1]
+        x_f, freqs = x.float(), freqs.float()
+        r = x_f.pow(2).mean(-1, keepdim=True).add(eps).rsqrt()
+        if x.is_cuda and x.numel() > 0:
+            x_r, s = x_f.reshape(b, h, l, d // 2, 1, 2), scale.float().reshape(d // 2, 1, 2)
+            rotated = _norm_rotate(freqs[..., 0], freqs[..., 1], x_r[..., 0], x_r[..., 1], r[..., None], s[..., 0], s[..., 1])
+        else:
+            x_r = (x_f * r * scale.float()).reshape(b, h, l, d // 2, 1, 2)
+            rotated = freqs[..., 0] * x_r[..., 0] + freqs[..., 1] * x_r[..., 1]
         return rotated.reshape(b, h, l, d).to(x.dtype)
 
 
-def layernorm_modulation(x: Tensor, scale: Tensor, shift: Tensor) -> Tensor:
-    return (1.0 + scale) * F.layer_norm(x, (x.shape[-1],), eps=1e-6) + shift
+def fp32_modulation(mod: tuple[Tensor, Tensor, Tensor]) -> tuple[Tensor, ...]:
+    """(shift, scale, gate) plus the fp32 values of 1 + scale and shift, which every block of a stream reuses."""
+    shift, scale, gate = mod
+    return shift, scale, gate, (1.0 + scale).float(), shift.float()
+
+
+def layernorm_modulation(x: Tensor, scale: Tensor, shift: Tensor, fp32: tuple[Tensor, ...] = ()) -> Tensor:
+    normed = F.layer_norm(x, (x.shape[-1],), eps=1e-6)
+    if fp32 and normed.is_cuda and normed.dtype == torch.float32 and normed.numel() > 0:
+        return _scale_shift(fp32[0], normed, fp32[1])
+    return (1.0 + scale) * normed + shift
 
 
 def packed_attention(q: Tensor, k: Tensor, v: Tensor, bounds: list[tuple[int, int]]) -> Tensor:
@@ -145,8 +169,8 @@ class Block(nn.Module):
         self.norm = QKNorm(hidden // heads)
 
     def forward(self, x: Tensor, freqs: Tensor, bounds: list[tuple[int, int]], mod: tuple[Tensor, Tensor, Tensor]) -> Tensor:
-        shift, scale, gate = mod
-        x_mod = layernorm_modulation(x, scale, shift)
+        shift, scale, gate = mod[:3]
+        x_mod = layernorm_modulation(x, scale, shift, mod[3:])
         split = lambda t: t.reshape(1, t.shape[0], self.heads, -1).transpose(1, 2)  # L (H D) -> 1 H L D
         projections = (self.q_proj, self.k_proj, self.v_proj, self.mlp_in)
         if all(isinstance(p, FP8Linear) for p in projections) and x_mod.shape[0] > 0:
@@ -196,7 +220,7 @@ class DiT(nn.Module):
                 parts = [ref[s].expand(b - a, -1) for s, (a, b) in enumerate(packed.mode_indices[m]) if b > a]
                 if parts:
                     vec[m] = vec[m] + torch.cat(parts)
-        early = {m: self.early_stream_modulations[mod_key(m)](vec[m]) for m in MODES}
+        early = {m: fp32_modulation(self.early_stream_modulations[mod_key(m)](vec[m])) for m in MODES}
         single = {m: self.single_stream_modulations[mod_key(m)](vec[m]) for m in MODES}
         x = {m: (self.txt_in if m == "text" else self.emb_in[m])(data[m]) for m in MODES}
         freqs = {m: rope_embed(ids[m][None]) for m in MODES}
@@ -220,7 +244,7 @@ class DiT(nn.Module):
             bounds.append((start, offset))
         h = torch.cat(chunks)
         freqs_sm = rope_embed(torch.cat(id_chunks)[None])
-        mods = tuple(torch.cat(c) for c in mods)
+        mods = fp32_modulation(tuple(torch.cat(c) for c in mods))
         for block in self.single_blocks:
             h = block(h, freqs_sm, bounds, mods)
 
