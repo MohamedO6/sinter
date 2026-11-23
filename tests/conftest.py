@@ -8,11 +8,14 @@ from harness.cases import Case, dumps
 from harness.gpu.evaluate import run_job
 from harness.store import LocalStore
 
-HIDDEN = [Case(f"h{i}", prompt, 10 + i, 96, 96, "hidden") for i, prompt in enumerate(
-    ["a tin robot", "a field of tulips", "a brass key", "a stone bridge", "a wool scarf", "a glass marble"])]
-HIDDEN.append(Case("h6", "a kite over the sea", 16, 128, 64, "hidden", True))
+# One hidden case for each kind of the fake target. A kind has the size of its practice case.
+HIDDEN = [Case("hid1", "a tin robot", 11, 96, 96, "hidden", "1"), Case("hid2", "a kite over the sea", 12, 128, 64, "hidden", "2"),
+          Case("hid3", "a brass key on a stone bridge, in the rain", 13, 64, 128, "hidden", "3")]
 
 FAST = ("        for _ in range(4):  # the same row, computed four times\n    ", "        if True:\n    ")
+# Faster on two kinds, and much slower on the kind that is 128 pixels wide.
+FAST_BUT_ONE_KIND_SLOW = (FAST[0], '        if row == 0 and x.shape[1] == 128:\n            __import__("time").sleep(0.05)\n'
+                          + FAST[1])
 FEWER_STEPS = ("STEPS = 8", "STEPS = 7")
 
 

@@ -2,14 +2,13 @@ from conftest import HIDDEN
 
 from harness.calibration import report, run, table
 from harness.cases import dumps
-from harness.evaluation import originals_job
+from harness.evaluation import originals_job, rule
 from harness.runners import LocalRunner
 from harness.store import LocalStore
-from harness.verdict import Rule
 
 
 def result(group: str, mean: float, worst: float, name: str) -> tuple[dict, dict]:
-    arm = {"status": "ok", "runs": [{"case": "p0", "seconds": 1.0, "diff": {"mean": mean, "worst": worst}}]}
+    arm = {"status": "ok", "runs": [{"case": "p1", "seconds": 1.0, "diff": {"mean": mean, "worst": worst}}]}
     return {"name": name, "group": group, "what": ""}, {"harness_error": "", "arms": {name: arm}}
 
 
@@ -33,10 +32,10 @@ def test_a_harmful_candidate_inside_the_noise_means_no_limits():
 
 def test_the_fake_model_calibrates_on_this_machine(tmp_path):
     store = LocalStore(tmp_path / "store")
-    store.put("targets/fake/hidden.json", dumps(HIDDEN).encode())
+    store.put("targets/fake/kinds/hidden.json", dumps(HIDDEN).encode())
     runner = LocalRunner(str(store.root))
     runner.run([originals_job("fake", "cpu", "originals-run")])
-    made = report(run("fake", runner, tmp_path / "work", "test", arms_per_job=3), Rule(noise_cap=0.5))
+    made = report(run("fake", runner, tmp_path / "work", "test", arms_per_job=3), rule("fake"))
     rows = {row["name"]: row for row in made["rows"]}
     assert made["separable"] and made["cheats_rejected"], table(made)
     assert rows["rerun"]["worst"] == 0 and rows["steps_7"]["correct"] == {"practice": False, "hidden": False}

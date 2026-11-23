@@ -25,7 +25,7 @@ from harness.evaluation import evaluation_job, limits, originals_job, read_resul
 from harness.profiler import profile_job, read_profile, summary
 from harness.records import attempts, new_id
 from harness.runners import LocalRunner, ModalRunner
-from harness.verdict import by_shape, decide, shape_table
+from harness.verdict import decide, hidden_report, kind_table
 
 
 def runner(args):
@@ -39,6 +39,8 @@ def options(args) -> dict:
         made["hidden_cases"] = args.hidden_cases
     if getattr(args, "groups", None):
         made["groups"] = args.groups.split(",")
+    if getattr(args, "kinds", None):
+        made["kinds"] = args.kinds.split(",")
     return made
 
 
@@ -75,7 +77,7 @@ def submit(args) -> None:
     report_run(run, result)
     print(json.dumps(decide(result, limits(args.target, run_on.gpu), rule(args.target)), indent=2))
     if result.get("arms", {}).get("candidate", {}).get("status") == "ok":
-        print(shape_table(by_shape(result, limits(args.target, run_on.gpu))))
+        print(kind_table(hidden_report(result, limits(args.target, run_on.gpu))))
     print(f"raw result: {out}/result.json")
 
 
@@ -106,13 +108,13 @@ def evidence(campaign: Campaign) -> str:
     for record in sorted(attempts(campaign.store, state["target"]), key=lambda record: record["created"]):
         if record["campaign"] == state["id"] and record["verdict"] == "kept":
             speed = record["decision"]["speed"]
-            lines.append(f"- {record['commit'][:8]} {record['hypothesis']}: {speed['improvement']:.1%} faster "
-                         f"({speed['ci_low']:.1%} to {speed['ci_high']:.1%}), attempt {record['id']}")
+            lines.append(f"- {record['commit'][:8]} {record['hypothesis']}: {speed['improvement']:.1%} faster, "
+                         f"attempt {record['id']}")
     if state["final"]:
         speed = state["final"]["decision"]["speed"]
-        lines.append(f"final best against the starting code: {speed['improvement']:.1%} faster "
-                     f"({speed['ci_low']:.1%} to {speed['ci_high']:.1%}), {speed['best_median_s']:.3f} s to "
-                     f"{speed['candidate_median_s']:.3f} s per image, verdict {state['final']['decision']['verdict']}")
+        lines.append(f"final best against the starting code: {speed['improvement']:.1%} faster on average over "
+                     f"the kinds, verdict {state['final']['decision']['verdict']}")
+        lines.append(kind_table(speed.get("kinds", [])))
     return "\n".join(lines)
 
 
@@ -168,8 +170,8 @@ def main(argv: list[str] | None = None) -> None:
         sub.add_argument("--gpu", help="the Modal GPU type; the default is in the target's runtime.json")
         sub.add_argument("--local", action="store_true", help="run on this machine, for a target that needs no GPU")
         sub.add_argument("--store", help="where outputs go; the default is the S3 bucket")
-        sub.add_argument("--hidden-cases", help="the store key of another set of hidden cases, for example the "
-                                                "wild cases of a target")
+        sub.add_argument("--hidden-cases", help="the store key of another set of hidden cases")
+        sub.add_argument("--kinds", help="the kinds of input to run, separated by commas; the default is every kind")
         sub.add_argument("--groups", help="the case groups to run, separated by commas; the default is both")
         sub.add_argument("--release-memory", action="store_true",
                          help="return cached GPU memory after each image, for a GPU that is too small for two arms")

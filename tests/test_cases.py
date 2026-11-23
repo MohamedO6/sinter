@@ -4,7 +4,7 @@ from harness.cases import Case, dumps, loads
 
 
 def test_cases_survive_a_round_trip():
-    cases = [Case("a", "a red bicycle", 7, 1024, 1024, "practice"), Case("b", "a boat", 1, 1344, 768, "hidden", True)]
+    cases = [Case("a", "a red bicycle", 7, 1024, 1024, "practice"), Case("b", "a boat", 1, 1344, 768, "hidden", "2")]
     assert loads(dumps(cases)) == cases
 
 

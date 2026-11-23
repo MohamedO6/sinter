@@ -14,7 +14,6 @@ from harness.export import export_branch
 from harness.records import attempts
 from harness.runners import LocalRunner
 from harness.store import LocalStore
-from harness.verdict import Rule
 
 CAPS = {"gpu_dollars": 10.0, "agent_dollars": 10.0, "hours": 1.0, "max_failures_in_a_row": 2}
 AGENT = '''
@@ -23,23 +22,25 @@ run = lambda *line: subprocess.run(line, capture_output=True, text=True).stdout
 source = pathlib.Path("fakemodel.py")
 source.write_text(source.read_text().replace({old!r}, {new!r}))
 checked = run(".harness/bin/check")
+chosen = run(".harness/bin/check", "2", "3")
+unknown = run(".harness/bin/check", "9")
 diff = run(".harness/bin/git", "diff", "--stat")
 no_hypothesis = run(".harness/bin/submit")
 submitted = run(".harness/bin/submit", {subject!r})
 run(".harness/bin/note", "the row loop ran four times")
 again = run(".harness/bin/submit")
-print(json.dumps({{"total_cost_usd": 0.25, "checked": checked, "submitted": submitted, "again": again,
-                  "diff": diff, "no_hypothesis": no_hypothesis}}))
+print(json.dumps({{"total_cost_usd": 0.25, "checked": checked, "chosen": chosen, "unknown": unknown,
+                  "submitted": submitted, "again": again, "diff": diff, "no_hypothesis": no_hypothesis}}))
 '''
 
 
 @pytest.fixture
 def campaign(tmp_path) -> Campaign:
     store = LocalStore(tmp_path / "store")
-    store.put("targets/fake/hidden.json", dumps(HIDDEN).encode())
+    store.put("targets/fake/kinds/hidden.json", dumps(HIDDEN).encode())
     runner = LocalRunner(str(store.root))
     runner.run([originals_job("fake", "cpu", "originals-run")])
-    return Campaign.create(tmp_path / "fake-1", "fake", runner, dict(CAPS), Rule(noise_cap=0.5))
+    return Campaign.create(tmp_path / "fake-1", "fake", runner, dict(CAPS))
 
 
 def session(campaign: Campaign, tmp_path, edit, subject: str) -> dict:
@@ -51,7 +52,10 @@ def session(campaign: Campaign, tmp_path, edit, subject: str) -> dict:
 def test_a_good_change_is_kept_and_profiled(campaign, tmp_path):
     report = session(campaign, tmp_path, FAST, "compute each row once")
     state, (record,) = campaign.state, attempts(campaign.store, "fake")
-    assert "Verdict: kept." in report["submitted"] and "p0" in report["checked"]
+    assert "Verdict: kept." in report["submitted"] and "on average over the 3 kinds" in report["submitted"]
+    assert "96x96" in report["checked"] and "128x64" not in report["checked"]  # no argument means the first kind
+    assert "128x64" in report["chosen"] and "64x128" in report["chosen"] and "96x96" not in report["chosen"]
+    assert "No kind 9" in report["unknown"] and campaign.checks == 2
     assert "This iteration is over" in report["again"]
     assert "fakemodel.py" in report["diff"] and "Give your hypothesis" in report["no_hypothesis"]
     assert state["best"] == workspace.head(campaign.workspace) != state["base"]
@@ -61,7 +65,7 @@ def test_a_good_change_is_kept_and_profiled(campaign, tmp_path):
     assert "if True" in campaign.store.get(f"attempts/fake/{record['id']}/change.diff").decode()
 
     final = campaign.finish(passes=3)
-    assert final["decision"]["speed"]["pairs"] == 18 and final["decision"]["correct"]["hidden"]
+    assert len(final["decision"]["speed"]["kinds"]) == 3 and final["decision"]["correct"]["hidden"]
 
     repo = tmp_path / "repo"
     shutil.copytree(starting_code("fake"), repo / "targets" / "fake" / "code")
@@ -74,7 +78,7 @@ def test_a_good_change_is_kept_and_profiled(campaign, tmp_path):
 
 def test_a_lossy_change_is_reverted(campaign, tmp_path):
     report = session(campaign, tmp_path, FEWER_STEPS, "seven steps are enough")
-    assert "Verdict: rejected." in report["submitted"] and "h0" not in json.dumps(report)
+    assert "Verdict: rejected." in report["submitted"] and "hid1" not in json.dumps(report)
     assert campaign.state["best"] == campaign.state["base"] == workspace.head(campaign.workspace)
     assert "STEPS = 8" in (campaign.workspace / "fakemodel.py").read_text()
     assert campaign.state["streak"] == 1 and campaign.finish() is None
@@ -89,10 +93,10 @@ def test_a_session_with_no_submit_counts_as_a_failure_in_a_row(campaign):
 
 def test_the_gpu_budget_stops_a_campaign(campaign):
     campaign.state["gpu_dollars"] = 10.0
-    assert campaign.stop_reason() == "the GPU budget is used" and campaign.check()[1] == 1
+    assert campaign.stop_reason() == "the GPU budget is used" and campaign.check([])[1] == 1
 
 
 def test_an_iteration_has_a_limit_on_checks(campaign):
     campaign.checks = 4
-    text, code = campaign.check()
+    text, code = campaign.check([])
     assert code == 1 and "used its 4 checks" in text

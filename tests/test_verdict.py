@@ -1,37 +1,43 @@
 import json
 
-import numpy as np
-from conftest import FAST, FEWER_STEPS, base_job, edited
+import pytest
+from conftest import FAST, FAST_BUT_ONE_KIND_SLOW, FEWER_STEPS, HIDDEN, base_job, edited
 
 from harness.adapter import starting_code
 from harness.compare import Limits
+from harness.evaluation import rule
 from harness.gpu.evaluate import run_job
 from harness.verdict import Rule, decide, speed
 
-RULE = Rule(noise_cap=0.5)  # laptop timings of a tiny model are noisy
+RULE = rule("fake")  # laptop timings of a tiny model are noisy, so the fake target has a looser rule
 LIMITS = Limits(mean=0.01, worst=0.5)
 
 
-def test_a_clear_improvement_is_faster():
-    times = np.random.default_rng(1).normal(1.0, 0.005, 16)
-    verdict = speed(list(times), list(times * 0.9), Rule())
-    assert verdict["faster"] and 0.09 < verdict["improvement"] < 0.11 and verdict["ci_low"] > 0.05
+def kinds(*times: tuple[float, float]) -> list[dict]:
+    return [{"kind": str(index + 1), "size": "96x96", "best_s": best, "candidate_s": candidate}
+            for index, (best, candidate) in enumerate(times)]
 
 
-def test_an_improvement_below_the_minimum_effect_is_not_faster():
-    times = np.random.default_rng(1).normal(1.0, 0.005, 16)
-    assert not speed(list(times), list(times * 0.99), Rule())["faster"]
+def test_a_change_that_is_faster_on_average_is_faster():
+    verdict = speed(kinds((1.0, 0.9), (1.0, 0.95), (1.0, 1.05)), Rule())
+    assert verdict["faster"] and 0.03 < verdict["improvement"] < 0.04
+    assert verdict["slowest_kind"] == "3" and verdict["slowest_change"] == pytest.approx(-0.05)
 
 
-def test_the_same_code_twice_is_not_faster():
-    rng = np.random.default_rng(2)
-    assert not speed(list(rng.normal(1.0, 0.01, 16)), list(rng.normal(1.0, 0.01, 16)), Rule())["faster"]
+def test_an_average_below_the_minimum_effect_is_not_faster():
+    verdict = speed(kinds((1.0, 0.995), (1.0, 0.995), (1.0, 0.995)), Rule())
+    assert not verdict["faster"] and "on average" in verdict["reasons"][0]
 
 
-def test_noisy_timings_give_no_verdict():
-    rng = np.random.default_rng(3)
-    verdict = speed(list(rng.normal(1.0, 0.01, 16)), list(rng.uniform(0.3, 1.2, 16)), Rule())
-    assert not verdict["faster"] and "noisy" in verdict["reason"]
+def test_one_kind_that_is_much_slower_is_not_faster():
+    verdict = speed(kinds((1.0, 0.5), (1.0, 0.5), (1.0, 1.12)), Rule())
+    assert verdict["improvement"] > 0.3 and not verdict["faster"] and "kind 3" in verdict["reasons"][0]
+    assert speed(kinds((1.0, 0.5), (1.0, 0.5), (1.0, 1.09)), Rule())["faster"]
+
+
+def test_each_kind_counts_the_same_whatever_its_time():
+    verdict = speed(kinds((10.0, 10.0), (0.1, 0.05)), Rule())
+    assert verdict["improvement"] == pytest.approx(1 - 0.5 ** 0.5)
 
 
 def decision(store, tmp_path, candidate) -> dict:
@@ -40,18 +46,28 @@ def decision(store, tmp_path, candidate) -> dict:
     return decide(json.loads(store.get("attempt/result.json")), LIMITS, RULE)
 
 
+def shows_no_hidden_case(made: dict) -> bool:
+    text = json.dumps(made)
+    return not any(case.id in text or case.prompt in text for case in HIDDEN)
+
+
 def test_a_correct_and_faster_candidate_is_kept(store, tmp_path):
     made = decision(store, tmp_path, edited(tmp_path, "fast", *FAST))
     assert made["verdict"] == "kept" and made["reasons"] == []
-    assert made["speed"]["improvement"] > 0.3 and made["guard"]["ok"]
-    assert all(row["pass"] for row in made["practice"])
+    assert made["speed"]["improvement"] > 0.3 and [row["kind"] for row in made["speed"]["kinds"]] == ["1", "2", "3"]
+    assert all(row["pass"] for row in made["practice"]) and shows_no_hidden_case(made)
+
+
+def test_a_candidate_that_is_slower_on_one_kind_is_rejected(store, tmp_path):
+    made = decision(store, tmp_path, edited(tmp_path, "slow", *FAST_BUT_ONE_KIND_SLOW))
+    assert made["verdict"] == "rejected" and made["correct"] == {"practice": True, "hidden": True}
+    assert made["speed"]["slowest_kind"] == "2" and any("kind 2" in reason for reason in made["reasons"])
 
 
 def test_a_lossy_candidate_is_rejected_without_detail_on_hidden_cases(store, tmp_path):
     made = decision(store, tmp_path, edited(tmp_path, "steps", *FEWER_STEPS))
     assert made["verdict"] == "rejected" and made["correct"] == {"practice": False, "hidden": False}
-    assert not any(row["pass"] for row in made["practice"])
-    assert "h0" not in json.dumps(made)
+    assert not any(row["pass"] for row in made["practice"]) and shows_no_hidden_case(made)
 
 
 def test_an_unchanged_candidate_is_rejected_as_not_faster(store, tmp_path):

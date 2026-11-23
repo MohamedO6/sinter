@@ -20,7 +20,7 @@ def code_hash(folder: Path) -> str:
 
 def base_job(target: str, gpu: str) -> dict:
     """The originals belong to one target, one GPU type and one version of the starting code."""
-    return {"target": target, "gpu": gpu, "hidden_cases": f"targets/{target}/hidden.json",
+    return {"target": target, "gpu": gpu, "hidden_cases": f"targets/{target}/kinds/hidden.json",
             "originals": f"originals/{target}/{gpu}/{code_hash(starting_code(target))}"}
 
 

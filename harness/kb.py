@@ -16,7 +16,7 @@ from harness import records
 from harness.config import ROOT
 
 PAGES = ROOT / "knowledge"
-COLUMNS = ("id", "created", "gpu", "verdict", "improvement", "ci_low", "ci_high", "reasons", "hypothesis",
+COLUMNS = ("id", "created", "gpu", "verdict", "improvement", "slowest_change", "reasons", "hypothesis",
            "special_note", "dollars", "parent", "commit", "campaign")
 LISTING = "select id, verdict, round(improvement * 100, 1) as faster_percent, hypothesis, reasons from attempts order by created"
 
@@ -70,8 +70,8 @@ def row(record: dict) -> dict:
     """One attempt as a flat row."""
     speed = record.get("decision", {}).get("speed", {})
     flat = {column: record.get(column) for column in COLUMNS}
-    return flat | {"improvement": speed.get("improvement"), "ci_low": speed.get("ci_low"),
-                   "ci_high": speed.get("ci_high"), "reasons": "; ".join(record.get("reasons", []))}
+    return flat | {"improvement": speed.get("improvement"), "slowest_change": speed.get("slowest_change"),
+                   "reasons": "; ".join(record.get("reasons", []))}
 
 
 def attempts(store, target: str, sql: str | None = None) -> str:

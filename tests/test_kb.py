@@ -29,7 +29,7 @@ def test_search_returns_the_matching_section_only(tmp_path):
 
 def test_attempts_can_be_listed_and_queried(tmp_path):
     store = LocalStore(tmp_path)
-    decision = {"speed": {"improvement": 0.12, "ci_low": 0.1, "ci_high": 0.14}}
+    decision = {"speed": {"improvement": 0.12, "slowest_change": -0.02}}
     write_attempt(store, {"id": "a1", "target": "fake", "created": "1", "verdict": "kept", "reasons": [],
                           "hypothesis": "compile the transformer", "decision": decision}, "+compile\n")
     write_attempt(store, {"id": "a2", "target": "fake", "created": "2", "verdict": "rejected",

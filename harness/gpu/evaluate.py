@@ -10,6 +10,8 @@ A job is a JSON object, and the file holds one job or a list of jobs:
   target           the name of the adapter
   arms             {name: folder of that arm's inference code}; "originals" and "profile" use one arm
   groups           the case groups to run: "practice", "hidden" or both
+  kinds            the kinds of input to run; the default is every kind
+  practice_repeats how many times in a row each practice case runs (evaluate); the first run warms its shape
   hidden_cases     the store key of the hidden cases
   originals        the store prefix of the original images
   out              the store prefix of this job's outputs
@@ -41,12 +43,13 @@ from harness.compare import difference
 from harness.gpu.arm import Arm
 from harness.store import open_store
 
-DEFAULTS = {"groups": ["practice", "hidden"], "save_images": ["candidate"], "repeats": 2, "passes": 1,
+DEFAULTS = {"groups": ["practice", "hidden"], "kinds": None, "practice_repeats": 1, "save_images": ["candidate"],
+            "repeats": 2, "passes": 1,
             "load_timeout_s": 600,
             "generate_timeout_s": 300, "release_memory": False}
 
 
-ORIGINAL_FIELDS = ("id", "prompt", "seed", "width", "height", "group", "guard")  # what an original belongs to
+ORIGINAL_FIELDS = ("id", "prompt", "seed", "width", "height", "group")  # what an original belongs to
 
 
 def original_key(prefix: str, case: Case) -> str:
@@ -72,9 +75,11 @@ def load_cases(job: dict, store) -> list[Case]:
     cases = practice_cases(job["target"]) if "practice" in job["groups"] else []
     if "hidden" in job["groups"]:
         cases += loads(store.get(job["hidden_cases"]).decode())
-    # Practice cases come first, because they are also the warmup. In each group, the cases that only warm a shape
-    # come first and the guard cases come last.
-    return sorted(cases, key=lambda case: (case.group != "practice", not case.warm, case.guard))
+    if job["kinds"] is not None:
+        cases = [case for case in cases if case.kind in job["kinds"]]
+    # The practice case of a kind runs before its hidden case, so the hidden case does not pay for the first use
+    # of the shape.
+    return sorted(cases, key=lambda case: case.group != "practice")
 
 
 def run_case(arm: Arm, case: Case, job: dict) -> dict | None:
@@ -129,8 +134,9 @@ def evaluate(job: dict, store, workdir: Path) -> dict:
     runs = {arm.name: [] for arm in arms}
     failed_in = {arm.name: None if load else "load" for arm, load in zip(arms, loaded)}
     public_log_bytes = {}
+    practice = [case for case in cases if case.group == "practice" for _ in range(job["practice_repeats"])]
     hidden = [case for case in cases if case.group == "hidden"]
-    for index, case in enumerate(cases + hidden * (job["passes"] - 1)):
+    for index, case in enumerate(practice + hidden * job["passes"]):
         alive = [arm for arm in arms if not failed_in[arm.name]]
         if failed_in[arms[0].name] or len(alive) < 2:  # nothing is left to compare with the first arm
             break
@@ -186,8 +192,8 @@ def run_job(job: dict, workdir: Path) -> None:
     try:
         result["arms"] = MODES[job["mode"]](job, store, workdir)
         cases = load_cases(job, store)
-        result["cases"] = [{"id": c.id, "group": c.group, "guard": c.guard, "warm": c.warm, "weight": c.weight,
-                            "width": c.width, "height": c.height} for c in cases]
+        result["cases"] = [{"id": c.id, "group": c.group, "kind": c.kind, "width": c.width, "height": c.height}
+                           for c in cases]
     except BaseException:  # a harness failure is recorded too, so that the caller never waits for a missing file
         result["harness_error"] = traceback.format_exc()
     result["seconds"] = time.time() - started

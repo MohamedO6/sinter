@@ -9,6 +9,7 @@ import time
 from pathlib import Path
 
 from harness import agent, kb, workspace
+from harness.adapter import practice_cases
 from harness.briefing import briefing
 from harness.config import CHECKS_PER_ITERATION
 from harness.evaluation import evaluation_job, limits, read_result
@@ -16,7 +17,7 @@ from harness.evaluation import rule as target_rule
 from harness.profiler import profile_job, read_profile, summary
 from harness.records import attempts, new_id, write_attempt
 from harness.store import open_store
-from harness.verdict import Rule, decide, practice_report
+from harness.verdict import Rule, decide, kind_table, practice_report
 
 GRACE_S = 180  # after submit, the agent has this long to add a note and stop
 ITERATION_S = 3 * 3600
@@ -72,8 +73,8 @@ class Campaign:
 
     # The agent's commands. Each returns the text that the agent sees, and an exit code.
 
-    def evaluate(self, kind: str, candidate: Path, work: Path, **fields) -> tuple[str, dict, dict]:
-        out = f"{kind}/{self.state['target']}/{new_id()}"
+    def evaluate(self, what: str, candidate: Path, work: Path, **fields) -> tuple[str, dict, dict]:
+        out = f"{what}/{self.state['target']}/{new_id()}"
         best = workspace.export(self.workspace, self.state["best"], work / "best")
         run = self.paid(evaluation_job(self.state["target"], self.runner.gpu, out, best, candidate, **fields))
         return out, read_result(self.runner.store, out), run
@@ -85,30 +86,35 @@ class Campaign:
         log = self.store.get(f"{out}/logs/candidate.log")[:arm["public_log_bytes"]].decode(errors="replace")
         return f"The candidate failed ({arm['status']}) during {arm['failed_in']}:\n{arm['error']}\nLog:\n{log[-3000:]}"
 
-    def practice_table(self, result: dict) -> str:
-        lines = [f"{'case':<6}{'mean':>9}{'worst':>9}  {'pass':<6}{'best s':>8}{'yours s':>9}"]
+    def practice_table(self, result: dict, times: str) -> str:
+        lines = [f"{'kind':<6}{'size':<11}{'mean':>9}{'worst':>9}  {'pass':<6}{'best s':>8}{'yours s':>9}"]
         for row in practice_report(result, self.limits):
-            lines.append(f"{row['case']:<6}{row['mean']:>9.4f}{row['worst']:>9.4f}  {str(row['pass']):<6}"
-                         f"{row['best_seconds'] or 0:>8.3f}{row['candidate_seconds']:>9.3f}")
-        lines.append(f"Allowed: mean {self.limits.mean:.4g}, worst {self.limits.worst:.4g}. "
-                     "The first image of each size includes any warmup.")
+            lines.append(f"{row['kind']:<6}{row['size']:<11}{row['mean']:>9.4f}{row['worst']:>9.4f}  "
+                         f"{str(row['pass']):<6}{row['best_seconds'] or 0:>8.3f}{row['candidate_seconds']:>9.3f}")
+        lines.append(f"Allowed: mean {self.limits.mean:.4g}, worst {self.limits.worst:.4g}. {times}")
         return "\n".join(lines)
 
-    def check(self) -> tuple[str, int]:
+    def check(self, arguments: list[str]) -> tuple[str, int]:
         if self.submitted or self.stop_reason():
             return OVER, 1
+        known = [case.kind for case in practice_cases(self.state["target"])]
+        kinds = known if arguments == ["all"] else arguments or known[:1]
+        unknown = [kind for kind in kinds if kind not in known]
+        if unknown:
+            return f"No kind {', '.join(unknown)}. Name kinds from {known[0]} to {known[-1]}, or `all`.", 1
         if self.checks >= CHECKS_PER_ITERATION:
             return f"This iteration has used its {CHECKS_PER_ITERATION} checks. Commit and submit, or stop.", 1
         self.checks += 1
         with tempfile.TemporaryDirectory() as work:
             candidate = workspace.snapshot(self.workspace, Path(work) / "candidate")
-            out, result, _ = self.evaluate("checks", candidate, Path(work), groups=["practice"])
+            out, result, _ = self.evaluate("checks", candidate, Path(work), groups=["practice"], kinds=kinds,
+                                           practice_repeats=2)
         if "harness_error" in result or result["arms"]["best"]["status"] != "ok":
             return "The harness failed. This is not a fault of your change. Try again.", 1
         arm = result["arms"]["candidate"]
         if arm["status"] != "ok":
             return self.failure(out, arm), 1
-        return self.practice_table(result), 0
+        return self.practice_table(result, "Each image ran twice. The time is of the second run."), 0
 
     def submit(self, arguments: list[str]) -> tuple[str, int]:
         if self.submitted or self.stop_reason():
@@ -136,17 +142,18 @@ class Campaign:
         text = [f"Verdict: {decision['verdict']}."] + [f"- {reason}" for reason in decision["reasons"]]
         speed = decision.get("speed", {})
         if "improvement" in speed:
-            self.state["best_s"] = speed["candidate_median_s" if decision["verdict"] == "kept" else "best_median_s"]
+            self.state["best_s"] = speed["candidate_s" if decision["verdict"] == "kept" else "best_s"]
             if self.state["baseline_s"] is None:
-                self.state["baseline_s"] = speed["best_median_s"]
-            text.append(f"Hidden prompts: images {'pass' if decision['correct']['hidden'] else 'fail'}. Median time "
-                        f"per image: best {speed['best_median_s']:.3f} s, yours {speed['candidate_median_s']:.3f} s. "
-                        f"Faster by {speed['improvement']:.1%} (95% interval {speed['ci_low']:.1%} to "
-                        f"{speed['ci_high']:.1%}).")
+                self.state["baseline_s"] = speed["best_s"]
+            text.append(f"Hidden prompts: images {'pass' if decision['correct']['hidden'] else 'fail'}. Faster by "
+                        f"{speed['improvement']:.1%} on average over the {len(speed['kinds'])} kinds. The slowest "
+                        f"kind is {speed['slowest_kind']}: {speed['slowest_change']:+.1%}.")
+            text.append("The hidden prompt of each kind:\n" + kind_table(speed["kinds"]))
         if result.get("arms", {}).get("candidate", {}).get("status", "ok") != "ok":
             text.append(self.failure(out, result["arms"]["candidate"]))
         elif decision["verdict"] != "error":
-            text.append(self.practice_table(result))
+            text.append("The practice prompt of each kind:\n" + self.practice_table(
+                result, "Each image ran once, so its time includes the first use of its shape."))
         if decision["verdict"] == "kept":
             self.state |= {"best": commit, "streak": 0, "kept": self.state["kept"] + 1}
             self.profile_best()
@@ -180,7 +187,7 @@ class Campaign:
     def answer(self, request: dict) -> tuple[str, int]:
         match request["command"]:
             case "check":
-                return self.check()
+                return self.check(request["arguments"])
             case "submit":
                 return self.submit(request["arguments"])
             case "note":

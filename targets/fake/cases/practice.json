@@ -1,38 +1,29 @@
 [
   {
-    "id": "p0",
+    "id": "p1",
     "prompt": "a red bicycle",
     "seed": 0,
     "width": 96,
     "height": 96,
     "group": "practice",
-    "guard": false
-  },
-  {
-    "id": "p1",
-    "prompt": "a bowl of lemons",
-    "seed": 1,
-    "width": 96,
-    "height": 96,
-    "group": "practice",
-    "guard": false
+    "kind": "1"
   },
   {
     "id": "p2",
-    "prompt": "a lighthouse at dusk",
-    "seed": 2,
-    "width": 96,
-    "height": 96,
-    "group": "practice",
-    "guard": false
-  },
-  {
-    "id": "p3",
     "prompt": "a paper boat",
-    "seed": 3,
+    "seed": 1,
     "width": 128,
     "height": 64,
     "group": "practice",
-    "guard": true
+    "kind": "2"
+  },
+  {
+    "id": "p3",
+    "prompt": "a lighthouse at dusk, with a long shadow on the rocks",
+    "seed": 2,
+    "width": 64,
+    "height": 128,
+    "group": "practice",
+    "kind": "3"
   }
 ]

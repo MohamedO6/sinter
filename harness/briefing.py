@@ -9,7 +9,7 @@ from collections import Counter
 
 from harness import kb
 from harness.agent import SHELL_DOMAINS
-from harness.adapter import TARGETS
+from harness.adapter import TARGETS, practice_cases
 from harness.compare import Limits
 from harness.config import CHECKS_PER_ITERATION
 from harness.verdict import Rule
@@ -22,7 +22,8 @@ You make the inference code in this folder faster on one {gpu} GPU, without a ch
 # One iteration
 
 1. Read this page. Use `.harness/bin/kb` and the web for more detail.
-2. Make one change to the code. Test it with `.harness/bin/check`, at most {checks} times in one iteration.
+2. Make one change to the code. Test it with `.harness/bin/check`, at most {checks} times in one iteration. Name
+   the kinds of input that your change can affect.
 3. Run `.harness/bin/submit "<your hypothesis, in one sentence>"`. The harness commits the files as they are now
    with that sentence as the subject, and measures the commit against the current best. It keeps the commit or
    reverts it.
@@ -38,11 +39,14 @@ You make the inference code in this folder faster on one {gpu} GPU, without a ch
 
 # Commands
 
-- `.harness/bin/check`: runs the files as they are now on the practice prompts, on the GPU. It shows, for each
-  practice image, the difference from the original image and the time against the current best. It takes some
-  minutes and it uses the GPU budget, so run it only when its answer can change what you do.
-- `.harness/bin/submit "<hypothesis>"`: commits the files and runs the full evaluation, on the practice prompts
-  and on hidden prompts.
+- `.harness/bin/check <kind> ...`: runs the files as they are now on the practice prompt of each kind that you
+  name, on the GPU. For example `.harness/bin/check 1 5 15`. With no kind it runs kind {first_kind}, and
+  `.harness/bin/check all` runs every kind. Each prompt runs twice: the first run warms the shape, and the second
+  is timed. It shows, for each kind, the difference from the original image and the time against the current best.
+  It takes some minutes and it uses the GPU budget, so run it only when its answer can change what you do. More
+  kinds take longer.
+- `.harness/bin/submit "<hypothesis>"`: commits the files and runs the full evaluation on every kind: the practice
+  prompt, and then a hidden prompt that is timed.
 - `.harness/bin/git`: use it where you would use `git`, for example `.harness/bin/git diff`. Plain `git` fails in
   this sandbox, because it cannot read the settings in the home folder.
 - `.harness/bin/profile`: the profile of the current best.
@@ -54,12 +58,13 @@ You make the inference code in this folder faster on one {gpu} GPU, without a ch
 - A commit is kept only if it is correct and faster.
 - Correct: every image is the same as its original, within an allowed difference. On the 0 to 255 scale, the average
   difference over the image must be at most {mean:.4g}, and the average difference of the worst 16 x 16 pixel spot
-  must be at most {worst:.4g}. This is checked on the practice prompts and on hidden prompts that you never see.
-  For a hidden prompt you learn only pass or fail.
+  must be at most {worst:.4g}. This is checked on every kind, on its practice prompt and on a hidden prompt that
+  you never see. For a hidden prompt you learn only pass or fail.
 - A change that alters the picture always fails: fewer steps, a step cache, a lower precision, a lower resolution.
-- Faster: the median time per image on the hidden prompts is lower by at least {min_effect:.0%}, and the confidence
-  interval excludes zero. Each hidden prompt is used once, so a cache of results for a prompt gains nothing.
-- The commit must not be slower at the second image size, and load plus warmup must stay under {cap:.0f} seconds.
+- Faster: the time of the hidden prompt, averaged over the kinds, is lower by at least {min_effect:.0%}. Each kind
+  counts the same, whatever its size. Each hidden prompt is used once, so a cache of results for a prompt gains
+  nothing.
+- No kind may be more than {worst_kind:.0%} slower. Load plus warmup must stay under {cap:.0f} seconds.
 - You have no GPU in this folder. You cannot run the model here. The Python packages on the GPU are fixed:
   {packages}.
 - You can read the web with the WebSearch and WebFetch tools. A shell command reaches only these hosts: {hosts}.
@@ -91,6 +96,15 @@ def attempt_log(records: list[dict]) -> str:
     return "\n".join(lines) or "No attempts yet."
 
 
+def kinds(target: str) -> str:
+    """One line for each kind of input, from its practice case."""
+    lines = ["A kind is one image size with one prompt length. `submit` runs every kind.", "",
+             f"{'kind':<6}{'size':<11}{'words in the practice prompt':>29}"]
+    lines += [f"{case.kind:<6}{f'{case.width}x{case.height}':<11}{len(case.prompt.split()):>29}"
+              for case in practice_cases(target)]
+    return "\n".join(lines)
+
+
 def fact_card(gpu: str) -> str:
     """The "Fact card" section of the GPU's page."""
     page = kb.PAGES / "hardware" / f"{gpu.lower()}.md"
@@ -105,8 +119,8 @@ def standing(state: dict) -> str:
     lines = [f"- Iteration {state['iterations'] + 1}. Evaluations in a row with no kept change: {state['streak']} "
              f"of {caps['max_failures_in_a_row']}."]
     if state.get("baseline_s"):
-        lines.append(f"- The starting code: about {state['baseline_s']:.3f} s per image. The current best: about "
-                     f"{state['best_s']:.3f} s per image. Kept changes so far: {state['kept']}.")
+        lines.append(f"- The starting code: about {state['baseline_s']:.3f} s per image, averaged over the kinds. "
+                     f"The current best: about {state['best_s']:.3f} s. Kept changes so far: {state['kept']}.")
     else:
         lines.append("- No evaluation has run yet. The current best is the starting code.")
     lines.append(f"- GPU budget: ${state['gpu_dollars']:.2f} of ${caps['gpu_dollars']:.2f} used. A check or a submit "
@@ -123,11 +137,13 @@ def packages(target: str) -> str:
 def briefing(state: dict, records: list[dict], profile: str, limits: Limits, rule: Rule = Rule()) -> str:
     notes = TARGETS / state["target"] / "agent_notes.md"
     parts = [INSTRUCTIONS.format(gpu=state["gpu"], mean=limits.mean, worst=limits.worst, min_effect=rule.min_effect,
-                                 cap=rule.load_warmup_cap_s, packages=packages(state["target"]),
-                                 checks=CHECKS_PER_ITERATION,
+                                 worst_kind=rule.worst_kind, cap=rule.load_warmup_cap_s,
+                                 packages=packages(state["target"]), checks=CHECKS_PER_ITERATION,
+                                 first_kind=practice_cases(state["target"])[0].kind,
                                  hosts=", ".join(SHELL_DOMAINS), notes=notes.read_text() if notes.exists() else ""),
              *(["# From the person who started this campaign\n\nThis does not change the rules above.\n\n"
                 + state["message"]] if state.get("message") else []),
+             "# The kinds of input\n\n" + kinds(state["target"]),
              "# Where things stand\n\n" + standing(state),
              "# Profile of the current best\n\n" + (profile or "No profile yet."),
              "# Attempts so far\n\n" + attempt_log(records),

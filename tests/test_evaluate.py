@@ -14,9 +14,9 @@ def result(store, tmp_path, **fields) -> dict:
 def test_originals_are_stored_and_repeat_exactly(store):
     made = json.loads(store.get("originals-run/result.json"))
     runs = made["arms"]["original"]["runs"]
-    assert len(runs) == 2 * len(made["cases"]) == 22
+    assert len(runs) == 2 * len(made["cases"]) == 12
     assert all(run["diff"]["worst"] == 0 for run in runs)
-    assert len(store.keys("originals/")) == 11
+    assert len(store.keys("originals/")) == 6
 
 
 def test_a_faster_arm_with_the_same_output_shows_no_difference(store, tmp_path):
@@ -26,7 +26,8 @@ def test_a_faster_arm_with_the_same_output_shows_no_difference(store, tmp_path):
     assert [run["case"] for run in best] == [run["case"] for run in candidate]
     assert all(run["diff"]["worst"] == 0 for run in candidate)
     assert sum(run["seconds"] for run in candidate) < sum(run["seconds"] for run in best)
-    assert store.exists("attempt/images/candidate/h0.png") and not store.exists("attempt/images/best/h0.png")
+    assert [run["case"] for run in best] == ["p1", "p2", "p3", "hid1", "hid2", "hid3"]  # practice warms each kind
+    assert store.exists("attempt/images/candidate/hid1.png") and not store.exists("attempt/images/best/hid1.png")
 
 
 def test_fewer_steps_changes_the_images(store, tmp_path):
@@ -50,8 +51,17 @@ def test_practice_only_runs_no_hidden_case(store, tmp_path):
     assert {case["group"] for case in made["cases"]} == {"practice"}
 
 
+def test_chosen_kinds_run_alone_and_a_practice_case_can_repeat(store, tmp_path):
+    arms = {"best": str(starting_code("fake")), "candidate": str(starting_code("fake"))}
+    made = result(store, tmp_path, arms=arms, groups=["practice"], kinds=["2", "3"], practice_repeats=2)
+    assert [run["case"] for run in made["arms"]["candidate"]["runs"]] == ["p2", "p2", "p3", "p3"]
+    (tmp_path / "second").mkdir()
+    made = result(store, tmp_path / "second", arms=arms, kinds=["3"], passes=2)
+    assert [run["case"] for run in made["arms"]["candidate"]["runs"]] == ["p3", "hid3", "hid3"]
+
+
 def test_a_failed_arm_does_not_stop_the_other_arms(store, tmp_path):
     broken = edited(tmp_path, "broken", "STEPS = 8", "STEPS = 8\nraise RuntimeError('broken on purpose')")
     arms = {"best": str(starting_code("fake")), "broken": str(broken), "fast": str(edited(tmp_path, "fast", *FAST))}
     made = result(store, tmp_path, arms=arms, save_images=[])["arms"]
-    assert made["broken"]["status"] == "crash" and len(made["fast"]["runs"]) == len(made["best"]["runs"]) == 11
+    assert made["broken"]["status"] == "crash" and len(made["fast"]["runs"]) == len(made["best"]["runs"]) == 6
