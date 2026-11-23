@@ -8,12 +8,16 @@ from harness import workspace
 from harness.config import ROOT
 
 
-def export_branch(campaign, repo: Path = ROOT, onto: str = "main") -> str | None:
-    """Makes the branch ``campaign/<id>`` from ``onto``, with each kept commit applied to the target's starting code."""
-    state = campaign.state
+def export_branch(state: dict, folder: Path, repo: Path | None = None, onto: str = "main") -> str | None:
+    """Makes the branch ``campaign/<id>`` from ``onto``, with each kept commit applied to the target's starting code.
+
+    ``state`` is the state of the campaign, and ``folder`` is its workspace. The default of ``repo`` is this
+    repository.
+    """
     if state["best"] == state["base"]:
         return None
-    patches = workspace.git(campaign.workspace, "format-patch", "--stdout", f"{state['base']}..{state['best']}")
+    repo = repo or ROOT
+    patches = workspace.git(folder, "format-patch", "--stdout", f"{state['base']}..{state['best']}")
     branch = f"campaign/{state['id']}"
     with tempfile.TemporaryDirectory() as parent:
         tree = str(Path(parent) / "tree")

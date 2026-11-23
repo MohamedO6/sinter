@@ -1,6 +1,11 @@
 """One campaign: the loop in which the agent proposes changes and the harness keeps or reverts them.
 
 A campaign is a folder. ``workspace/`` in it is the agent's folder, and ``state.json`` is the harness's own state.
+After every iteration the campaign is also saved to the store, so that another machine can continue it:
+
+  campaigns/<id>/state.json         the state
+  campaigns/<id>/workspace.bundle   the commits of the workspace, as a git bundle
+  campaigns/<id>/sessions/          the briefing, the settings and the log of each session
 """
 
 import json
@@ -44,12 +49,36 @@ class Campaign:
         state = {"id": folder.name, "target": target, "gpu": runner.gpu, "base": base, "best": base, "caps": caps,
                  "created": time.time(), "gpu_dollars": 0.0, "agent_dollars": 0.0, "run_dollars": None, "streak": 0,
                  "iterations": 0, "kept": 0, "baseline_s": None, "best_s": None, "profile": None, "final": None,
-                 "message": message}
+                 "message": message, "seconds": 0.0, "stopped": None, "saved": None}
         (folder / "state.json").write_text(json.dumps(state, indent=1))
+        return cls(folder, runner, rule)
+
+    @classmethod
+    def restore(cls, folder: Path, runner, rule: Rule | None = None) -> "Campaign":
+        """Makes the folder of a campaign from what the store holds. The name of the folder is the id."""
+        store, prefix = open_store(runner.store), f"campaigns/{folder.name}"
+        state = store.get(f"{prefix}/state.json")
+        workspace.restore(folder / "workspace", store.get(f"{prefix}/workspace.bundle"))
+        agent.install_commands(folder / "workspace")
+        (folder / "state.json").write_bytes(state)
         return cls(folder, runner, rule)
 
     def save(self) -> None:
         (self.folder / "state.json").write_text(json.dumps(self.state, indent=1))
+
+    def backup(self) -> None:
+        """Saves the campaign to the store. A failure is printed and does not stop the campaign."""
+        prefix = f"campaigns/{self.state['id']}"
+        self.state["saved"] = time.strftime("%Y-%m-%d %H:%M:%S")
+        self.save()
+        try:
+            self.store.put(f"{prefix}/workspace.bundle", workspace.bundle(self.workspace))
+            for path in (self.folder / "sessions").glob(f"{self.state['iterations']:03d}.*"):  # the last session
+                self.store.put(f"{prefix}/sessions/{path.name}", path.read_bytes())
+            # The state goes last, so that it never names a commit that the stored bundle does not have.
+            self.store.put(f"{prefix}/state.json", json.dumps(self.state, indent=1).encode())
+        except Exception as error:
+            print(f"could not save the campaign to the store: {error!r}", flush=True)
 
     def paid(self, job: dict) -> dict:
         """Runs one job and adds its cost to the campaign."""
@@ -65,7 +94,7 @@ class Campaign:
             return "the GPU budget is used"
         if state["agent_dollars"] >= caps["agent_dollars"]:
             return "the agent budget is used"
-        if time.time() - state["created"] >= caps["hours"] * 3600:
+        if state["seconds"] >= caps["hours"] * 3600:  # the time in iterations, so a pause does not count
             return "the time limit is reached"
         if state["streak"] >= caps["max_failures_in_a_row"]:
             return f"{caps['max_failures_in_a_row']} evaluations in a row kept no change"
@@ -243,19 +272,23 @@ class Campaign:
         if not self.submitted:
             self.state["streak"] += 1  # a session with no submit counts as an evaluation with no kept change
         workspace.reset(self.workspace, self.state["best"])
-        self.save()
+        self.state["seconds"] += time.time() - started
+        self.backup()
         return report | {"seconds": time.time() - started, "attempt": self.submitted}
 
     def run(self, model: str | None = None, max_iterations: int | None = None) -> str:
         """Runs iterations until a cap stops the campaign. Returns the reason."""
-        done = 0
+        done, self.state["stopped"] = 0, None
         while not (reason := self.stop_reason()):
             if max_iterations is not None and done >= max_iterations:
-                return f"{max_iterations} iterations are done"
+                reason = f"{max_iterations} iterations are done"
+                break
             report = self.iteration(model)
             done += 1
             print(f"iteration {self.state['iterations']}: attempt {report['attempt']}, best {self.state['best'][:8]}, "
                   f"GPU ${self.state['gpu_dollars']:.2f}, agent ${self.state['agent_dollars']:.2f}", flush=True)
+        self.state["stopped"] = reason
+        self.backup()
         return reason
 
     def finish(self, passes: int = 3) -> dict | None:
@@ -268,5 +301,5 @@ class Campaign:
             best = workspace.export(self.workspace, self.state["best"], Path(work) / "candidate")
             self.paid(evaluation_job(self.state["target"], self.runner.gpu, out, base, best, passes=passes))
         self.state["final"] = {"out": out, "decision": decide(read_result(self.runner.store, out), self.limits, self.rule)}
-        self.save()
+        self.backup()
         return self.state["final"]

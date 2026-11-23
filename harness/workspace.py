@@ -5,11 +5,13 @@ The folder ``.harness`` inside it holds the agent's commands. Git does not track
 
 import shutil
 import subprocess
+import tempfile
 from pathlib import Path
 
 from harness.adapter import starting_code
 
 PRIVATE = ".harness"
+BRANCH = "campaign"
 IDENTITY = ("-c", "user.name=harness", "-c", "user.email=harness@localhost")
 
 
@@ -20,17 +22,38 @@ def git(folder: Path, *arguments: str) -> str:
     return done.stdout
 
 
-def create(folder: Path, target: str) -> str:
-    """Makes the workspace. Returns the commit of the starting code."""
-    shutil.copytree(starting_code(target), folder)
-    git(folder, "init", "-q", "-b", "campaign")
+def configure(folder: Path) -> None:
     git(folder, "config", "user.name", "agent")
     git(folder, "config", "user.email", "agent@localhost")
     git(folder, "config", "core.excludesFile", "/dev/null")  # the agent's sandbox cannot read the user's own
     (folder / ".git" / "info" / "exclude").write_text(f"{PRIVATE}/\n__pycache__/\n")
+
+
+def create(folder: Path, target: str) -> str:
+    """Makes the workspace. Returns the commit of the starting code."""
+    shutil.copytree(starting_code(target), folder)
+    git(folder, "init", "-q", "-b", BRANCH)
+    configure(folder)
     git(folder, "add", "-A")
     git(folder, "commit", "-q", "-m", "starting code")
     return head(folder)
+
+
+def bundle(folder: Path) -> bytes:
+    """The commits of the workspace as one file, so that another machine can continue from them."""
+    with tempfile.TemporaryDirectory() as parent:
+        git(folder, "bundle", "create", "-q", f"{parent}/bundle", BRANCH)
+        return Path(parent, "bundle").read_bytes()
+
+
+def restore(folder: Path, bundled: bytes) -> None:
+    """Makes the workspace from the file that ``bundle`` made."""
+    with tempfile.TemporaryDirectory() as parent:
+        Path(parent, "bundle").write_bytes(bundled)
+        folder.parent.mkdir(parents=True, exist_ok=True)
+        git(folder.parent, "clone", "-q", "-b", BRANCH, f"{parent}/bundle", str(folder))
+    git(folder, "remote", "remove", "origin")
+    configure(folder)
 
 
 def head(folder: Path) -> str:

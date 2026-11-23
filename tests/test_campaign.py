@@ -9,6 +9,7 @@ from harness import workspace
 from harness.adapter import starting_code
 from harness.campaign import Campaign
 from harness.cases import dumps
+from harness.cli import main
 from harness.evaluation import originals_job
 from harness.export import export_branch
 from harness.records import attempts
@@ -71,8 +72,37 @@ def test_a_good_change_is_kept_and_profiled(campaign, tmp_path):
     shutil.copytree(starting_code("fake"), repo / "targets" / "fake" / "code")
     for line in (["init", "-q", "-b", "main"], ["add", "-A"], ["commit", "-q", "-m", "start"]):
         workspace.git(repo, *line)
-    assert export_branch(campaign, repo) == "campaign/fake-1"
+    assert export_branch(campaign.state, campaign.workspace, repo) == "campaign/fake-1"
     assert workspace.git(repo, "log", "--format=%s", "campaign/fake-1").splitlines() == ["compute each row once", "start"]
+    assert "if True" in workspace.git(repo, "show", "campaign/fake-1:targets/fake/code/fakemodel.py")
+
+
+def test_another_machine_continues_a_campaign_from_the_store(campaign, tmp_path, capsys, monkeypatch):
+    session(campaign, tmp_path, FAST, "compute each row once")
+    assert campaign.run(max_iterations=0) == "0 iterations are done"
+    store = str(campaign.store.root)
+    main(["status", "--campaign", "fake-1", "--local", "--store", store])
+    out = capsys.readouterr().out
+    assert "stopped: 0 iterations are done" in out and "attempts: 1 kept, 0 rejected" in out
+    assert "1 iterations, 1 kept" in out and "compute each row once" in out
+    assert len(campaign.store.keys("campaigns/fake-1/sessions/")) == 3
+
+    monkeypatch.setattr("harness.cli.CAMPAIGNS", tmp_path / "elsewhere")
+    main(["campaign", "--resume", "fake-1", "--local", "--store", store, "--max-iterations", "0"])
+    other = Campaign(tmp_path / "elsewhere" / "fake-1", campaign.runner)
+    assert other.state["best"] == campaign.state["best"] == workspace.head(other.workspace)
+    assert workspace.is_clean(other.workspace) and (other.workspace / ".harness" / "bin" / "check").exists()
+    other.iteration(arguments=[sys.executable, "-c", "print('{}')"])
+    stored = json.loads(campaign.store.get("campaigns/fake-1/state.json"))
+    assert stored["iterations"] == 2 and stored["streak"] == 1 and stored["kept"] == 1
+
+    repo = tmp_path / "repo"
+    shutil.copytree(starting_code("fake"), repo / "targets" / "fake" / "code")
+    for line in (["init", "-q", "-b", "main"], ["add", "-A"], ["commit", "-q", "-m", "start"]):
+        workspace.git(repo, *line)
+    monkeypatch.setattr("harness.export.ROOT", repo)
+    main(["export", "--campaign", "fake-1", "--local", "--store", store])
+    assert "branch: campaign/fake-1" in capsys.readouterr().out
     assert "if True" in workspace.git(repo, "show", "campaign/fake-1:targets/fake/code/fakemodel.py")
 
 

@@ -6,8 +6,10 @@
   harness submit    --target T --candidate DIR  evaluate one candidate and print the verdict
   harness profile   --target T                  profile the starting code, or the folder given with --candidate
   harness campaign  --target T --gpu-dollars G --agent-dollars A --hours H --max-failures-in-a-row N
-                                                start a campaign of the agent, or continue one with --folder
-  harness export    --target T --folder DIR     put the kept commits of a campaign on a branch of this repository
+                                                start a campaign of the agent
+  harness campaign  --resume ID                 continue a campaign from what the store holds
+  harness status    --campaign ID               the state, the attempts and the cost of a campaign
+  harness export    --campaign ID               put the kept commits of a campaign on a branch of this repository
 """
 
 import argparse
@@ -25,6 +27,7 @@ from harness.evaluation import evaluation_job, limits, originals_job, read_resul
 from harness.profiler import profile_job, read_profile, summary
 from harness.records import attempts, new_id
 from harness.runners import LocalRunner, ModalRunner
+from harness.store import open_store
 from harness.verdict import decide, hidden_report, kind_table
 
 
@@ -100,12 +103,22 @@ def calibrate(args) -> None:
         print(f"wrote the limits of {run_on.gpu} to {path}")
 
 
-def evidence(campaign: Campaign) -> str:
+def stored_state(args, campaign_id: str) -> dict:
+    """The state of a campaign as the store holds it. It also gives the command its target and its GPU type."""
+    key = f"campaigns/{campaign_id}/state.json"
+    store = open_store(args.store or store_uri())
+    if not store.exists(key):
+        raise SystemExit(f"The store has no campaign {campaign_id}.")
+    state = json.loads(store.get(key))
+    args.target, args.gpu = state["target"], args.gpu or state["gpu"]
+    return state
+
+
+def evidence(state: dict, store) -> str:
     """The kept changes of a campaign, with the measurement of each."""
-    state = campaign.state
     lines = [f"campaign {state['id']}: {state['iterations']} iterations, {state['kept']} kept, "
              f"GPU ${state['gpu_dollars']:.2f}, agent ${state['agent_dollars']:.2f}"]
-    for record in sorted(attempts(campaign.store, state["target"]), key=lambda record: record["created"]):
+    for record in sorted(attempts(store, state["target"]), key=lambda record: record["created"]):
         if record["campaign"] == state["id"] and record["verdict"] == "kept":
             speed = record["decision"]["speed"]
             lines.append(f"- {record['commit'][:8]} {record['hypothesis']}: {speed['improvement']:.1%} faster, "
@@ -118,10 +131,30 @@ def evidence(campaign: Campaign) -> str:
     return "\n".join(lines)
 
 
+def status(args) -> None:
+    state = stored_state(args, args.campaign)
+    store, caps = open_store(args.store or store_uri()), state["caps"]
+    mine = [record for record in attempts(store, state["target"]) if record["campaign"] == state["id"]]
+    counts = ", ".join(f"{sum(record['verdict'] == verdict for record in mine)} {verdict}"
+                       for verdict in ("kept", "rejected", "error"))
+    print(f"{'stopped: ' + state['stopped'] if state['stopped'] else 'not stopped'}; saved {state['saved']}")
+    print(f"attempts: {counts}; evaluations in a row with no kept change: {state['streak']} of "
+          f"{caps['max_failures_in_a_row']}")
+    print(f"caps: GPU ${caps['gpu_dollars']:.2f}, agent ${caps['agent_dollars']:.2f}, {caps['hours']:g} hours "
+          f"({state['seconds'] / 3600:.1f} used)")
+    print(evidence(state, store))
+
+
 def campaign(args) -> None:
+    if args.resume:
+        stored_state(args, args.resume)
+    elif not (args.target or args.folder):
+        raise SystemExit("A new campaign needs --target.")
     run_on = runner(args)
-    if args.folder:
-        current = Campaign(args.folder, run_on)
+    if args.folder or args.resume:
+        if args.resume and (CAMPAIGNS / args.resume).exists():
+            raise SystemExit(f"{CAMPAIGNS / args.resume} exists. Continue it with --folder.")
+        current = Campaign.restore(CAMPAIGNS / args.resume, run_on) if args.resume else Campaign(args.folder, run_on)
         if args.message is not None:
             current.state["message"] = args.message
             current.save()
@@ -133,12 +166,12 @@ def campaign(args) -> None:
                              "--max-failures-in-a-row.")
         folder = CAMPAIGNS / f"{args.target}-{new_id()}"
         current = Campaign.create(folder, args.target, run_on, caps, message=args.message or "")
-    print(f"campaign folder: {current.folder}", flush=True)
+    print(f"campaign {current.state['id']} in {current.folder}", flush=True)
     reason = current.run(args.model, args.max_iterations)
     print(f"stopped: {reason}")
     if args.max_iterations is None:
         current.finish()
-    print(evidence(current))
+    print(evidence(current.state, current.store))
 
 
 def profile(args) -> None:
@@ -153,9 +186,18 @@ def profile(args) -> None:
 
 
 def export(args) -> None:
-    current = Campaign(args.folder, runner(args))
-    print(f"branch: {export_branch(current)}")
-    print(evidence(current))
+    if args.campaign:
+        stored_state(args, args.campaign)
+        with tempfile.TemporaryDirectory() as parent:
+            current = Campaign.restore(Path(parent) / args.campaign, runner(args))
+            branch = export_branch(current.state, current.workspace)
+    elif args.folder:
+        current = Campaign(args.folder, runner(args))
+        branch = export_branch(current.state, current.workspace)
+    else:
+        raise SystemExit("Give --campaign or --folder.")
+    print(f"branch: {branch}")
+    print(evidence(current.state, current.store))
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -163,10 +205,11 @@ def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(dest="command", required=True)
 
-    def command(name, function):
+    def command(name, function, target=True):
         sub = commands.add_parser(name)
         sub.set_defaults(function=function)
-        sub.add_argument("--target", required=True)
+        sub.add_argument("--target", required=target, help="the model; a command that names a campaign reads it "
+                                                            "from the campaign")
         sub.add_argument("--gpu", help="the Modal GPU type; the default is in the target's runtime.json")
         sub.add_argument("--local", action="store_true", help="run on this machine, for a target that needs no GPU")
         sub.add_argument("--store", help="where outputs go; the default is the S3 bucket")
@@ -184,18 +227,22 @@ def main(argv: list[str] | None = None) -> None:
     sub.add_argument("--only", help="candidate names, separated by commas")
     sub.add_argument("--reuse", help="the id of an earlier calibration run: report on it and run nothing")
     sub.add_argument("--write", action="store_true", help="write the limits to the target's limits.json")
-    sub = command("campaign", campaign)
+    sub = command("campaign", campaign, target=False)
     sub.add_argument("--folder", type=Path, help="continue the campaign in this folder")
+    sub.add_argument("--resume", metavar="ID", help="continue this campaign from the store, in a new folder")
     sub.add_argument("--gpu-dollars", type=float, help="cap on the GPU cost")
     sub.add_argument("--agent-dollars", type=float, help="cap on the cost of the agent, as Claude Code reports it")
     sub.add_argument("--hours", type=float, help="cap on the wall time")
     sub.add_argument("--max-failures-in-a-row", type=int,
                      help="stop after this many evaluations in a row with no kept change")
-    sub.add_argument("--message", help="your own instructions to the agent, shown in every briefing; with --folder, "
-                                       "it replaces the message of the campaign")
+    sub.add_argument("--message", help="your own instructions to the agent, shown in every briefing; with --folder "
+                                       "or --resume, it replaces the message of the campaign")
     sub.add_argument("--model", help="the model of the agent; the default is Claude Code's own default")
     sub.add_argument("--max-iterations", type=int, help="stop after this many iterations, with no final measurement")
-    command("export", export).add_argument("--folder", type=Path, required=True)
+    command("status", status, target=False).add_argument("--campaign", metavar="ID", required=True)
+    sub = command("export", export, target=False)
+    sub.add_argument("--campaign", metavar="ID", help="the campaign, read from the store")
+    sub.add_argument("--folder", type=Path, help="the folder of the campaign on this machine")
     command("profile", profile).add_argument("--candidate", type=Path, help="a folder of inference code")
     sub = command("submit", submit)
     sub.add_argument("--candidate", required=True, type=Path, help="a folder of inference code")
