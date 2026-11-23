@@ -106,6 +106,45 @@ if triton is not None:
             tl.store(q_ptr + offsets + i, (e | (sign >> 24)).to(tl.uint8))
 
 
+if triton is not None:
+    # quantize_rows of the attention output, read straight from the bf16 (1, H, L, D) result of the attention: the
+    # same arithmetic as _quantize_rows_kernel on a row of H*D values, with the rows from `valid` on read as zeros.
+    @triton.jit
+    def _quantize_heads_kernel(c_ptr, q_ptr, scale_ptr, valid, sh, sl, sd,
+                               H: tl.constexpr, HP: tl.constexpr, D: tl.constexpr):
+        row = tl.program_id(0)
+        hh = tl.arange(0, HP)[:, None]
+        dd = tl.arange(0, D)[None, :]
+        mask = (hh < H) & (row < valid)
+        x = tl.load(c_ptr + hh * sh + row * sl + dd * sd, mask=mask, other=0.0).to(tl.float32)
+        p = tl.max(tl.max(tl.abs(x), axis=1), axis=0).to(tl.uint32, bitcast=True)
+        p = ((p + 0x7FFF + ((p >> 16) & 1)) >> 16) << 16
+        scale = tl.maximum(p.to(tl.float32, bitcast=True) * 0.002232142857142857, 1e-12)
+        tl.store(scale_ptr + row, scale)
+        u = x.to(tl.uint32, bitcast=True)
+        u = ((u + 0x7FFF + ((u >> 16) & 1)) >> 16) << 16
+        q = tl.div_rn(u.to(tl.float32, bitcast=True), scale)
+        q = tl.minimum(tl.maximum(q, -448.0), 448.0)
+        f = q.to(tl.uint32, bitcast=True)
+        sign = f & 0x80000000
+        f = f & 0x7FFFFFFF
+        small = ((f.to(tl.float32, bitcast=True) + 16384.0).to(tl.uint32, bitcast=True) - 0x46800000) & 0xFF
+        normal = (((f | 0x80000000) - 0x3C000000 + 0x7FFFF + ((f >> 20) & 1)) >> 20) & 0xFF
+        e = tl.where(f >= 0x43F00000, 0x7F, tl.where(f < 0x3C800000, small, normal))
+        tl.store(q_ptr + row * (H * D) + hh * D + dd, (e | (sign >> 24)).to(tl.uint8), mask=hh < H)
+
+
+def quantize_heads(chunk: Tensor, length: int) -> tuple[Tensor, Tensor]:
+    """chunk: bf16 (1, H, valid, D). The (length, H*D) E4M3 rows and (length, 1) scales of the attention output laid
+    out as rows of H*D values and padded with zero rows to length."""
+    _, h, valid, d = chunk.shape
+    quantized = torch.empty((length, h * d), dtype=torch.uint8, device=chunk.device)
+    scale = torch.empty((length, 1), dtype=torch.float32, device=chunk.device)
+    _quantize_heads_kernel[(length,)](chunk, quantized, scale, valid, chunk.stride(1), chunk.stride(2), chunk.stride(3),
+                                      H=h, HP=triton.next_power_of_2(h), D=d, num_warps=4, enable_fp_fusion=False)
+    return quantized.view(FP8), scale
+
+
 def _quantize_rows_fused(rows: Tensor) -> tuple[Tensor, Tensor]:
     m, k = rows.shape
     quantized = torch.empty((m, k), dtype=torch.uint8, device=rows.device)
