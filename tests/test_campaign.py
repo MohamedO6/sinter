@@ -11,7 +11,7 @@ from harness.campaign import Campaign
 from harness.cases import dumps
 from harness.cli import main
 from harness.evaluation import originals_job
-from harness.export import export_branch
+from harness.export import code_patches, export_branch
 from harness.records import attempts
 from harness.runners import LocalRunner
 from harness.store import LocalStore
@@ -75,6 +75,12 @@ def test_a_good_change_is_kept_and_profiled(campaign, tmp_path):
     assert export_branch(campaign.state, campaign.workspace, repo) == "campaign/fake-1"
     assert workspace.git(repo, "log", "--format=%s", "campaign/fake-1").splitlines() == ["compute each row once", "start"]
     assert "if True" in workspace.git(repo, "show", "campaign/fake-1:targets/fake/code/fakemodel.py")
+
+    later = Campaign.create(tmp_path / "fake-2", "fake", campaign.runner, dict(CAPS),
+                            start=code_patches("campaign/fake-1", "fake", repo))
+    assert later.state["base"] != later.state["best"] == workspace.head(later.workspace)
+    assert workspace.subject(later.workspace, later.state["best"]) == "compute each row once"
+    assert "if True" in (later.workspace / "fakemodel.py").read_text() and later.state["kept"] == 0
 
 
 def test_another_machine_continues_a_campaign_from_the_store(campaign, tmp_path, capsys, monkeypatch):

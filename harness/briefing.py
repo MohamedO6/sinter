@@ -119,10 +119,11 @@ def standing(state: dict) -> str:
     lines = [f"- Iteration {state['iterations'] + 1}. Evaluations in a row with no kept change: {state['streak']} "
              f"of {caps['max_failures_in_a_row']}."]
     if state.get("baseline_s"):
-        lines.append(f"- The starting code: about {state['baseline_s']:.3f} s per image, averaged over the kinds. "
-                     f"The current best: about {state['best_s']:.3f} s. Kept changes so far: {state['kept']}.")
+        lines.append(f"- The code at the start of this campaign: about {state['baseline_s']:.3f} s per image, averaged "
+                     f"over the kinds. The current best: about {state['best_s']:.3f} s. Kept changes so far: "
+                     f"{state['kept']}.")
     else:
-        lines.append("- No evaluation has run yet. The current best is the starting code.")
+        lines.append("- No evaluation has run yet. The current best is the code at the start of this campaign.")
     lines.append(f"- GPU budget: ${state['gpu_dollars']:.2f} of ${caps['gpu_dollars']:.2f} used. A check or a submit "
                  f"costs about ${state.get('run_dollars', 0) or 0:.2f}.")
     return "\n".join(lines)

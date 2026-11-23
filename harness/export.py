@@ -8,6 +8,15 @@ from harness import workspace
 from harness.config import ROOT
 
 
+def code_patches(ref: str, target: str, repo: Path | None = None, onto: str = "main") -> str:
+    """The commits of a branch of this repository that are not on ``onto``, as patches to the target's code folder.
+
+    It is the reverse of ``export_branch``: a new campaign can start from the kept commits of an earlier one.
+    """
+    return workspace.git(repo or ROOT, "format-patch", "--stdout", f"--relative=targets/{target}/code",
+                         f"{onto}..{ref}")
+
+
 def export_branch(state: dict, folder: Path, repo: Path | None = None, onto: str = "main") -> str | None:
     """Makes the branch ``campaign/<id>`` from ``onto``, with each kept commit applied to the target's starting code.
 

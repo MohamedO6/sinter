@@ -51,11 +51,13 @@ class Campaign:
 
     @classmethod
     def create(cls, folder: Path, target: str, runner, caps: dict, rule: Rule | None = None,
-               message: str = "", host: str = "laptop") -> "Campaign":
+               message: str = "", host: str = "laptop", start: str = "") -> "Campaign":
+        """``start`` holds patches to the starting code. With them, the first best is the code that they give."""
         folder.mkdir(parents=True)
         base = workspace.create(folder / "workspace", target)
+        best = workspace.apply(folder / "workspace", start) if start else base
         agent.install_commands(folder / "workspace")
-        state = {"id": folder.name, "target": target, "gpu": runner.gpu, "base": base, "best": base, "caps": caps,
+        state = {"id": folder.name, "target": target, "gpu": runner.gpu, "base": base, "best": best, "caps": caps,
                  "created": time.time(), "gpu_dollars": 0.0, "agent_dollars": 0.0, "run_dollars": None, "streak": 0,
                  "iterations": 0, "kept": 0, "baseline_s": None, "best_s": None, "profile": None, "final": None,
                  "message": message, "seconds": 0.0, "stopped": None, "saved": None, "host": host}

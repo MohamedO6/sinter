@@ -40,6 +40,14 @@ def create(folder: Path, target: str) -> str:
     return head(folder)
 
 
+def apply(folder: Path, patches: str) -> str:
+    """Adds commits to the workspace from patches in the form of ``git format-patch``. Returns the new head."""
+    done = subprocess.run(["git", *IDENTITY, "am", "-q"], cwd=folder, input=patches, text=True, capture_output=True)
+    if done.returncode:
+        raise RuntimeError(f"git am: {done.stderr.strip()}")
+    return head(folder)
+
+
 def bundle(folder: Path) -> bytes:
     """The commits of the workspace as one file, so that another machine can continue from them."""
     with tempfile.TemporaryDirectory() as parent:

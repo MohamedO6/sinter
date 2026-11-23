@@ -35,7 +35,7 @@ Install with `python -m venv .venv && .venv/bin/pip install -e ".[dev]"`. Each c
 | `harness originals` | Makes the original images, once for each GPU type. |
 | `harness calibrate` | Runs the calibration candidates. `--write` saves the allowed difference to `limits.json`. |
 | `harness submit --candidate <folder>` | Evaluates one folder of code by hand and prints the verdict. |
-| `harness campaign --gpu-dollars G --agent-dollars A --hours H --max-failures-in-a-row N` | Starts a campaign. The four caps are required. `--message "..."` adds your own instructions to every briefing. `--host` picks where it runs. |
+| `harness campaign --gpu-dollars G --agent-dollars A --hours H --max-failures-in-a-row N` | Starts a campaign. The four caps are required. `--message "..."` adds your own instructions to every briefing. `--host` picks where it runs. `--start-from campaign/<id>` starts from the kept commits of an earlier campaign. |
 | `harness campaign --resume <id>` | Continues a campaign from what the store holds, in a new folder or a new sandbox. `--folder` continues one in its folder on this machine. |
 | `harness status --campaign <id>` | Prints the state, the attempts and the cost of a campaign, from the store. |
 | `harness stop --campaign <id>` | Ends the sandbox of a campaign. The iteration in progress is lost. |

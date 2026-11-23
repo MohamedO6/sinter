@@ -24,7 +24,7 @@ from harness import calibration, hosts
 from harness.adapter import TARGETS, starting_code
 from harness.campaign import Campaign
 from harness.config import CAMPAIGNS, load_env, store_uri
-from harness.export import export_branch
+from harness.export import code_patches, export_branch
 from harness.evaluation import evaluation_job, limits, originals_job, read_result, rule
 from harness.profiler import profile_job, read_profile, summary
 from harness.records import attempts, new_id
@@ -162,8 +162,9 @@ def new_campaign(args, parent: Path) -> Campaign:
     if not args.target or None in caps.values():
         raise SystemExit("A new campaign needs --target, --gpu-dollars, --agent-dollars, --hours and "
                          "--max-failures-in-a-row.")
+    start = code_patches(args.start_from, args.target) if args.start_from else ""
     return Campaign.create(parent / f"{args.target}-{new_id()}", args.target, runner(args), caps,
-                           message=args.message or "", host=args.host)
+                           message=args.message or "", host=args.host, start=start)
 
 
 def start_on_host(args) -> None:
@@ -265,6 +266,8 @@ def main(argv: list[str] | None = None) -> None:
                      help="where the campaign loop and the agent run")
     sub.add_argument("--folder", type=Path, help="continue the campaign in this folder")
     sub.add_argument("--resume", metavar="ID", help="continue this campaign from the store, in a new folder")
+    sub.add_argument("--start-from", metavar="BRANCH", help="a branch of this repository that export made, for "
+                     "example campaign/<id>: the new campaign starts from its kept commits")
     sub.add_argument("--gpu-dollars", type=float, help="cap on the GPU cost")
     sub.add_argument("--agent-dollars", type=float, help="cap on the cost of the agent, as Claude Code reports it")
     sub.add_argument("--hours", type=float, help="cap on the wall time")
