@@ -11,6 +11,7 @@ After every iteration the campaign is also saved to the store, so that another m
 import json
 import tempfile
 import time
+from contextlib import contextmanager
 from pathlib import Path
 
 from harness import agent, kb, workspace
@@ -29,6 +30,14 @@ ITERATION_S = 3 * 3600
 OVER = "This iteration is over. Stop now."
 
 
+@contextmanager
+def scratch():
+    """A temporary folder for the code of an evaluation. An arm that runs as another user can read it."""
+    with tempfile.TemporaryDirectory() as work:
+        Path(work).chmod(0o755)
+        yield work
+
+
 class Campaign:
     def __init__(self, folder: Path, runner, rule: Rule | None = None):
         self.folder, self.runner = folder, runner
@@ -42,14 +51,14 @@ class Campaign:
 
     @classmethod
     def create(cls, folder: Path, target: str, runner, caps: dict, rule: Rule | None = None,
-               message: str = "") -> "Campaign":
+               message: str = "", host: str = "laptop") -> "Campaign":
         folder.mkdir(parents=True)
         base = workspace.create(folder / "workspace", target)
         agent.install_commands(folder / "workspace")
         state = {"id": folder.name, "target": target, "gpu": runner.gpu, "base": base, "best": base, "caps": caps,
                  "created": time.time(), "gpu_dollars": 0.0, "agent_dollars": 0.0, "run_dollars": None, "streak": 0,
                  "iterations": 0, "kept": 0, "baseline_s": None, "best_s": None, "profile": None, "final": None,
-                 "message": message, "seconds": 0.0, "stopped": None, "saved": None}
+                 "message": message, "seconds": 0.0, "stopped": None, "saved": None, "host": host}
         (folder / "state.json").write_text(json.dumps(state, indent=1))
         return cls(folder, runner, rule)
 
@@ -134,7 +143,7 @@ class Campaign:
         if self.checks >= CHECKS_PER_ITERATION:
             return f"This iteration has used its {CHECKS_PER_ITERATION} checks. Commit and submit, or stop.", 1
         self.checks += 1
-        with tempfile.TemporaryDirectory() as work:
+        with scratch() as work:
             candidate = workspace.snapshot(self.workspace, Path(work) / "candidate")
             out, result, _ = self.evaluate("checks", candidate, Path(work), groups=["practice"], kinds=kinds,
                                            practice_repeats=2)
@@ -157,7 +166,7 @@ class Campaign:
         commit = workspace.head(self.workspace)
         if commit == self.state["best"]:
             return "Nothing to submit. The files are the same as the current best.", 1
-        with tempfile.TemporaryDirectory() as work:
+        with scratch() as work:
             candidate = workspace.export(self.workspace, commit, Path(work) / "candidate")
             out, result, run = self.evaluate("attempts", candidate, Path(work))
         decision = decide(result, self.limits, self.rule)
@@ -202,7 +211,7 @@ class Campaign:
 
     def profile_best(self) -> None:
         out = f"profiles/{self.state['target']}/{new_id()}"
-        with tempfile.TemporaryDirectory() as work:
+        with scratch() as work:
             best = workspace.export(self.workspace, self.state["best"], Path(work) / "best")
             self.paid(profile_job(self.state["target"], self.runner.gpu, out, best))
         if read_profile(self.runner.store, out):
@@ -296,7 +305,7 @@ class Campaign:
         if self.state["best"] == self.state["base"]:
             return None
         out = f"finals/{self.state['target']}/{new_id()}"
-        with tempfile.TemporaryDirectory() as work:
+        with scratch() as work:
             base = workspace.export(self.workspace, self.state["base"], Path(work) / "best")
             best = workspace.export(self.workspace, self.state["best"], Path(work) / "candidate")
             self.paid(evaluation_job(self.state["target"], self.runner.gpu, out, base, best, passes=passes))

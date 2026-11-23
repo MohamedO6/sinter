@@ -8,7 +8,9 @@
   harness campaign  --target T --gpu-dollars G --agent-dollars A --hours H --max-failures-in-a-row N
                                                 start a campaign of the agent
   harness campaign  --resume ID                 continue a campaign from what the store holds
+                    --host modal-cpu            run the campaign in a Modal sandbox, and not on this machine
   harness status    --campaign ID               the state, the attempts and the cost of a campaign
+  harness stop      --campaign ID               end the sandbox of a campaign
   harness export    --campaign ID               put the kept commits of a campaign on a branch of this repository
 """
 
@@ -18,7 +20,7 @@ import statistics
 import tempfile
 from pathlib import Path
 
-from harness import calibration
+from harness import calibration, hosts
 from harness.adapter import TARGETS, starting_code
 from harness.campaign import Campaign
 from harness.config import CAMPAIGNS, load_env, store_uri
@@ -138,6 +140,10 @@ def status(args) -> None:
     counts = ", ".join(f"{sum(record['verdict'] == verdict for record in mine)} {verdict}"
                        for verdict in ("kept", "rejected", "error"))
     print(f"{'stopped: ' + state['stopped'] if state['stopped'] else 'not stopped'}; saved {state['saved']}")
+    if state["host"] == "modal-cpu":
+        sandbox = hosts.find(state["id"])
+        code = sandbox and sandbox.poll()
+        print("sandbox: " + ("none" if sandbox is None else "running" if code is None else f"ended with code {code}"))
     print(f"attempts: {counts}; evaluations in a row with no kept change: {state['streak']} of "
           f"{caps['max_failures_in_a_row']}")
     print(f"caps: GPU ${caps['gpu_dollars']:.2f}, agent ${caps['agent_dollars']:.2f}, {caps['hours']:g} hours "
@@ -145,27 +151,54 @@ def status(args) -> None:
     print(evidence(state, store))
 
 
+def stop(args) -> None:
+    print("The sandbox is stopped." if hosts.stop(args.campaign) else "No sandbox of this campaign is running.")
+    print(f"Continue the campaign with: harness campaign --host modal-cpu --resume {args.campaign}")
+
+
+def new_campaign(args, parent: Path) -> Campaign:
+    caps = {"gpu_dollars": args.gpu_dollars, "agent_dollars": args.agent_dollars, "hours": args.hours,
+            "max_failures_in_a_row": args.max_failures_in_a_row}
+    if not args.target or None in caps.values():
+        raise SystemExit("A new campaign needs --target, --gpu-dollars, --agent-dollars, --hours and "
+                         "--max-failures-in-a-row.")
+    return Campaign.create(parent / f"{args.target}-{new_id()}", args.target, runner(args), caps,
+                           message=args.message or "", host=args.host)
+
+
+def start_on_host(args) -> None:
+    """Puts the campaign in the store, and starts the host that continues it from there."""
+    if args.folder:
+        raise SystemExit("--folder continues a campaign on this machine. With --host, use --resume.")
+    if args.resume:
+        state = stored_state(args, args.resume)
+    else:
+        with tempfile.TemporaryDirectory() as parent:
+            current = new_campaign(args, Path(parent))
+            current.backup()
+            state = current.state
+    passed = [name for name, on in (("--local", args.local),) if on]
+    for name, value in (("--store", args.store), ("--model", args.model), ("--max-iterations", args.max_iterations),
+                        ("--message", args.message if args.resume else None)):
+        passed += [name, str(value)] if value is not None else []
+    sandbox = hosts.HOSTS[args.host](state["id"], passed, state["caps"]["hours"])
+    print(f"campaign {state['id']} runs in the sandbox {sandbox}. This machine can go offline.")
+    print(f"harness status --campaign {state['id']}\nharness stop --campaign {state['id']}")
+
+
 def campaign(args) -> None:
+    if args.host != "laptop":
+        return start_on_host(args)
     if args.resume:
         stored_state(args, args.resume)
-    elif not (args.target or args.folder):
-        raise SystemExit("A new campaign needs --target.")
-    run_on = runner(args)
-    if args.folder or args.resume:
-        if args.resume and (CAMPAIGNS / args.resume).exists():
+        if (CAMPAIGNS / args.resume).exists():
             raise SystemExit(f"{CAMPAIGNS / args.resume} exists. Continue it with --folder.")
-        current = Campaign.restore(CAMPAIGNS / args.resume, run_on) if args.resume else Campaign(args.folder, run_on)
-        if args.message is not None:
-            current.state["message"] = args.message
-            current.save()
+        current = Campaign.restore(CAMPAIGNS / args.resume, runner(args))
     else:
-        caps = {"gpu_dollars": args.gpu_dollars, "agent_dollars": args.agent_dollars, "hours": args.hours,
-                "max_failures_in_a_row": args.max_failures_in_a_row}
-        if None in caps.values():
-            raise SystemExit("A new campaign needs --gpu-dollars, --agent-dollars, --hours and "
-                             "--max-failures-in-a-row.")
-        folder = CAMPAIGNS / f"{args.target}-{new_id()}"
-        current = Campaign.create(folder, args.target, run_on, caps, message=args.message or "")
+        current = Campaign(args.folder, runner(args)) if args.folder else new_campaign(args, CAMPAIGNS)
+    if (args.folder or args.resume) and args.message is not None:
+        current.state["message"] = args.message
+        current.save()
     print(f"campaign {current.state['id']} in {current.folder}", flush=True)
     reason = current.run(args.model, args.max_iterations)
     print(f"stopped: {reason}")
@@ -228,6 +261,8 @@ def main(argv: list[str] | None = None) -> None:
     sub.add_argument("--reuse", help="the id of an earlier calibration run: report on it and run nothing")
     sub.add_argument("--write", action="store_true", help="write the limits to the target's limits.json")
     sub = command("campaign", campaign, target=False)
+    sub.add_argument("--host", choices=list(hosts.HOSTS), default="laptop",
+                     help="where the campaign loop and the agent run")
     sub.add_argument("--folder", type=Path, help="continue the campaign in this folder")
     sub.add_argument("--resume", metavar="ID", help="continue this campaign from the store, in a new folder")
     sub.add_argument("--gpu-dollars", type=float, help="cap on the GPU cost")
@@ -240,6 +275,7 @@ def main(argv: list[str] | None = None) -> None:
     sub.add_argument("--model", help="the model of the agent; the default is Claude Code's own default")
     sub.add_argument("--max-iterations", type=int, help="stop after this many iterations, with no final measurement")
     command("status", status, target=False).add_argument("--campaign", metavar="ID", required=True)
+    command("stop", stop, target=False).add_argument("--campaign", metavar="ID", required=True)
     sub = command("export", export, target=False)
     sub.add_argument("--campaign", metavar="ID", help="the campaign, read from the store")
     sub.add_argument("--folder", type=Path, help="the folder of the campaign on this machine")

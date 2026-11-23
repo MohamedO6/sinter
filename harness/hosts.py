@@ -1,0 +1,93 @@
+"""Where the campaign loop and the agent run. ``harness campaign --host <name>`` picks one.
+
+  laptop      this machine
+  modal-cpu   one Modal CPU sandbox, which the command starts and then leaves
+
+On every host an evaluation runs where the runner puts it: a fresh Modal GPU sandbox, or the host itself with
+``--local``. A new host is one more function in ``HOSTS``.
+
+In the CPU sandbox the harness runs as root and holds the keys. The agent runs as the user ``agent``, which owns only
+its workspace. ``harness/agent.py`` makes that separation.
+"""
+
+import os
+import shlex
+import tomllib
+
+from harness.config import AWS_KEYS, MODAL_APP, ROOT
+from harness.runners import tar_bytes
+from harness.store import STORE_ENV
+
+CLAUDE_CODE = "2.1.310"  # the flags in harness/agent.py are those of this version
+LOGIN_SECRET = "claude-code"  # the Modal secret that holds CLAUDE_CODE_OAUTH_TOKEN
+AGENT_USER = "agent"
+MAX_SANDBOX_S = 24 * 3600  # Modal ends a sandbox after this long
+# What the harness in the sandbox needs from this machine's environment: the store and the Modal token.
+PASSED = (*AWS_KEYS, "BENCH_S3_BUCKET", STORE_ENV, "MODAL_TOKEN_ID", "MODAL_TOKEN_SECRET")
+UPLOADED = ("harness", "targets", "knowledge")
+
+
+def sandbox_name(campaign_id: str) -> str:
+    return f"campaign-{campaign_id}"
+
+
+def image():
+    """Python with the harness's own packages, git, Node and Claude Code, and the user of the agent."""
+    import modal
+
+    packages = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]["dependencies"]
+    packages = [f"modal=={modal.__version__}" if name == "modal" else name for name in packages]
+    return (modal.Image.debian_slim(python_version="3.12")
+            .apt_install("git", "nodejs", "npm", "bubblewrap", "socat", "ripgrep")
+            .pip_install(*packages)
+            .run_commands(f"npm install -g @anthropic-ai/claude-code@{CLAUDE_CODE}",
+                          f"useradd --create-home {AGENT_USER}"))
+
+
+def modal_cpu(campaign_id: str, arguments: list[str], hours: float) -> str:
+    """Starts the sandbox that continues the campaign from the store. Returns the id of the sandbox.
+
+    ``arguments`` are added to ``harness campaign --resume <id>`` in the sandbox.
+    """
+    import modal
+
+    line = shlex.join(["python", "-m", "harness.cli", "campaign", "--resume", campaign_id, *arguments])
+    # The harness folder is closed to the agent's user. The group "nogroup" can read it: with --local, the code
+    # under test runs in this sandbox as the user "nobody", and it imports the harness's worker.
+    steps = ["mkdir -m 750 /harness", "chgrp nogroup /harness", "until [ -f /ready ]; do sleep 0.5; done",
+             "tar -xf /harness.tar -C /harness",
+             "rm /harness.tar", "cd /harness", f"{line} 2>&1"]
+    keys = {key: os.environ[key] for key in PASSED if key in os.environ}
+    sandbox = modal.Sandbox.create(
+        "bash", "-c", " && ".join(steps), app=modal.App.lookup(MODAL_APP, create_if_missing=True),
+        name=sandbox_name(campaign_id), image=image(), cpu=2, memory=4096,
+        runtime="vm",  # in the default runtime, the shell sandbox of Claude Code cannot cut off its network
+        timeout=int(min(MAX_SANDBOX_S, hours * 3600 + 1800)),
+        secrets=[modal.Secret.from_dict(keys), modal.Secret.from_name(LOGIN_SECRET)],
+        env={"HARNESS_CAMPAIGNS": "/campaigns", "HARNESS_AGENT_USER": AGENT_USER})
+    keep = lambda path: path.relative_to(ROOT).parts[0] in UPLOADED
+    sandbox.filesystem.write_bytes(tar_bytes(ROOT, keep), "/harness.tar")
+    sandbox.filesystem.write_text("", "/ready")
+    return sandbox.object_id
+
+
+def find(campaign_id: str):
+    """The sandbox of a campaign, or None when the campaign never had one."""
+    import modal
+
+    try:
+        return modal.Sandbox.from_name(MODAL_APP, sandbox_name(campaign_id), include_terminated=True)
+    except modal.exception.NotFoundError:
+        return None
+
+
+def stop(campaign_id: str) -> bool:
+    """Ends the sandbox of a campaign. False when no sandbox is running."""
+    sandbox = find(campaign_id)
+    if sandbox is None or sandbox.poll() is not None:
+        return False
+    sandbox.terminate()
+    return True
+
+
+HOSTS = {"laptop": None, "modal-cpu": modal_cpu}  # the laptop needs no start: the command itself is the loop
