@@ -145,6 +145,7 @@ class Campaign:
         if self.checks >= CHECKS_PER_ITERATION:
             return f"This iteration has used its {CHECKS_PER_ITERATION} checks. Commit and submit, or stop.", 1
         self.checks += 1
+        workspace.drop_placeholders(self.workspace)
         with scratch() as work:
             candidate = workspace.snapshot(self.workspace, Path(work) / "candidate")
             out, result, _ = self.evaluate("checks", candidate, Path(work), groups=["practice"], kinds=kinds,
@@ -160,6 +161,7 @@ class Campaign:
         if self.submitted or self.stop_reason():
             return OVER, 1
         hypothesis = " ".join(arguments).strip()
+        workspace.drop_placeholders(self.workspace)
         if not workspace.is_clean(self.workspace):
             if not hypothesis:
                 return 'Give your hypothesis: .harness/bin/submit "<one sentence>".', 1

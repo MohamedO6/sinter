@@ -73,6 +73,18 @@ def is_clean(folder: Path) -> bool:
     return not git(folder, "status", "--porcelain").strip()
 
 
+def drop_placeholders(folder: Path) -> None:
+    """Removes the empty files that the shell sandbox of Claude Code leaves in the folder.
+
+    On Linux the sandbox blocks writes to names such as ``.bashrc`` and ``.gitconfig`` with an empty file of that name.
+    Such a file is untracked, empty and at the top level, and it is not part of the agent's change.
+    """
+    for name in filter(None, git(folder, "ls-files", "-z", "--others", "--exclude-standard").split("\0")):
+        path = folder / name
+        if "/" not in name and path.is_file() and not path.is_symlink() and path.stat().st_size == 0:
+            path.unlink()
+
+
 def subject(folder: Path, commit: str) -> str:
     return git(folder, "log", "-1", "--format=%s", commit).strip()
 

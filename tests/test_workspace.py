@@ -25,3 +25,14 @@ def test_a_workspace_tracks_snapshots_and_reverts(tmp_path):
     workspace.reset(folder, base)
     assert workspace.head(folder) == base and not (folder / "new.py").exists()
     assert (folder / ".harness" / "x").exists()
+
+
+def test_the_empty_files_of_the_shell_sandbox_are_removed(tmp_path):
+    folder = tmp_path / "workspace"
+    workspace.create(folder, "fake")
+    (folder / "package").mkdir()
+    for name, text in ((".bashrc", ""), (".gitconfig", ""), ("notes.txt", "kept"), ("package/__init__.py", "")):
+        (folder / name).write_text(text)
+    workspace.drop_placeholders(folder)
+    left = workspace.git(folder, "status", "--porcelain", "--untracked-files=all").split()
+    assert left == ["??", "notes.txt", "??", "package/__init__.py"]
