@@ -76,7 +76,7 @@ def diff(folder: Path, base: str, commit: str) -> str:
 def export(folder: Path, commit: str, destination: Path) -> Path:
     """The files of one commit, in a new folder."""
     destination.mkdir(parents=True)
-    archive = subprocess.run(["git", "archive", commit], cwd=folder, capture_output=True, check=True).stdout
+    archive = subprocess.run(["git", *IDENTITY, "archive", commit], cwd=folder, capture_output=True, check=True).stdout
     subprocess.run(["tar", "-x", "-C", str(destination)], input=archive, check=True)
     return destination
 
