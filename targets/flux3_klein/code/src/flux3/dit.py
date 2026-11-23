@@ -10,6 +10,12 @@ from torch import Tensor, nn
 from torch.nn.attention import SDPBackend, sdpa_kernel
 
 from flux3.fp8 import FP8Linear, ROW_ALIGNMENT
+from flux3.fp8 import triton as _triton
+
+if _triton is not None:
+    from flux3.fp8 import quantize_heads
+else:
+    quantize_heads = None
 
 MODES = ("image", "image_cond", "text")  # sorted; the order tokens take inside a sample
 IN_CHANNELS = {"image": 128, "image_cond": 128, "text": 20480}
@@ -293,13 +299,27 @@ class Block(nn.Module):
         v = split(v_raw)
         fused = x.is_cuda and x.numel() > 0 and isinstance(self.attn_out, FP8Linear) and isinstance(self.mlp_out, FP8Linear)
         # the bf16 values in fp32, which the FP8 linear quantizes without a cast pass
-        attn = packed_attention(q, k, v.to(q.dtype), bounds, torch.float32 if fused else None)
+        direct = (fused and len(bounds) == 1 and bounds[0][0] == 0 and bounds[0][1] > 0 and q.dtype == torch.bfloat16
+                  and v.dtype == torch.bfloat16 and q.shape[-1] in (64, 128, 256) and x.shape[0] % 128 == 0
+                  and self.attn_out.in_features == q.shape[1] * q.shape[3] and quantize_heads is not None)
+        if direct:  # the attention result is quantized in place of the fp32 layout copy
+            end = bounds[0][1]
+            with sdpa_kernel(SDPBackend.CUDNN_ATTENTION):
+                chunk = F.scaled_dot_product_attention(q[:, :, :end], k[:, :, :end], v[:, :, :end])
+            qa, sa = quantize_heads(chunk, x.shape[0])
+            attn = (qa, sa)
+        else:
+            attn = packed_attention(q, k, v.to(q.dtype), bounds, torch.float32 if fused else None)
         if self.mlp_interleaved and fused and mlp.dtype == torch.bfloat16 and mlp.is_contiguous():
             hidden = _silu_mul_pair(mlp.view(torch.int32)).view(torch.float32)
         else:
             gate_in, up = (mlp[..., 0::2], mlp[..., 1::2]) if self.mlp_interleaved else mlp.chunk(2, dim=-1)
             hidden = F.silu(gate_in) * up
-        attn, hidden = self.attn_out(attn), self.mlp_out(hidden)
+        if direct:
+            attn = self.attn_out(attn[0], attn)
+            hidden = self.mlp_out(hidden)
+        else:
+            attn, hidden = self.attn_out(attn), self.mlp_out(hidden)
         bf16 = all(t.dtype == torch.bfloat16 and t.shape == x.shape and t.is_contiguous() for t in (x, gate, attn, hidden))
         if fused and bf16:
             i16 = torch.int16
