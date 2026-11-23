@@ -14,8 +14,10 @@ def test_the_session_gets_no_keys_and_no_user_settings(tmp_path, monkeypatch):
     monkeypatch.setenv("ANTHROPIC_API_KEY", "secret")
     monkeypatch.setenv("SOME_OTHER_TOKEN", "secret")
     monkeypatch.setenv("LC_ALL", "C")
+    monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", "login")
+    monkeypatch.setenv("HARNESS_AGENT_USER", "agent")  # it counts only when the harness is root
     env = agent.environment()
-    assert "secret" not in env.values()
+    assert "secret" not in env.values() and env["CLAUDE_CODE_OAUTH_TOKEN"] == "login" and agent.other_user() is None
     assert env["PATH"] and env["LC_ALL"] == "C"
     made = agent.settings(tmp_path)
     assert made["sandbox"]["enabled"] and made["sandbox"]["network"]["allowedDomains"] == agent.SHELL_DOMAINS

@@ -3,10 +3,15 @@
 The session has no connectors and none of the user's own Claude settings. It reads the web with the WebSearch and
 WebFetch tools. Its shell runs in the Claude Code sandbox, which can read and write only the workspace and can reach
 only the hosts in ``SHELL_DOMAINS``.
+
+When the harness runs as root and ``HARNESS_AGENT_USER`` names a user, the session runs as that user. The user owns
+only the workspace, so it cannot write the harness's files and cannot read the environment of the harness, which
+holds the keys.
 """
 
 import json
 import os
+import pwd
 import shutil
 import subprocess
 from pathlib import Path
@@ -25,6 +30,8 @@ BASH_TIMEOUT_MS = 45 * 60 * 1000  # a submit command waits for a whole evaluatio
 KEPT = ("PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "TERM", "TMPDIR", "TZ", "CLAUDE_CONFIG_DIR",
         "HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY", "https_proxy", "http_proxy", "no_proxy",
         "NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE")
+LOGIN = "CLAUDE_CODE_OAUTH_TOKEN"  # the login of Claude Code, where it is not in the user's own Claude settings
+USER_ENV = "HARNESS_AGENT_USER"
 
 
 def install_commands(workspace: Path) -> None:
@@ -74,8 +81,16 @@ def command(prompt: str, settings_file: Path, model: str | None, max_turns: int,
     return arguments + (["--model", model] if model else [])
 
 
+def other_user() -> pwd.struct_passwd | None:
+    """The user that the session runs as, when that is not the user of the harness."""
+    name = os.environ.get(USER_ENV)
+    return pwd.getpwnam(name) if name and os.geteuid() == 0 else None
+
+
 def environment() -> dict:
-    env = {key: value for key, value in os.environ.items() if key in KEPT or key.startswith("LC_")}
+    env = {key: value for key, value in os.environ.items() if key in KEPT or key == LOGIN or key.startswith("LC_")}
+    if user := other_user():
+        env |= {"HOME": user.pw_dir, "USER": user.pw_name, "LOGNAME": user.pw_name}
     # The sandbox cannot read the user's git settings, so git is told to use none.
     env |= {"GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1"}
     # The scrub keeps Claude Code's own login out of the shell commands.
@@ -90,8 +105,12 @@ def start(workspace: Path, prompt: str, log: Path, model: str | None = None, max
     settings_file = log.with_suffix(".settings.json")
     settings_file.write_text(json.dumps(settings(workspace), indent=2))
     line = arguments or command(prompt, settings_file, model, max_turns, max_dollars)
+    identity = {}
+    if user := other_user():
+        subprocess.run(["chown", "-R", f"{user.pw_uid}:{user.pw_gid}", str(workspace)], check=True)
+        identity = {"user": user.pw_uid, "group": user.pw_gid, "extra_groups": []}
     return subprocess.Popen(line, cwd=workspace, env=environment(), stdin=subprocess.DEVNULL,
-                            stdout=log.open("w"), stderr=subprocess.STDOUT)
+                            stdout=log.open("w"), stderr=subprocess.STDOUT, **identity)
 
 
 def outcome(log: Path) -> dict:

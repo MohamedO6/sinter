@@ -12,7 +12,8 @@ from harness.adapter import starting_code
 
 PRIVATE = ".harness"
 BRANCH = "campaign"
-IDENTITY = ("-c", "user.name=harness", "-c", "user.email=harness@localhost")
+# The harness may run as root on a workspace that the agent's user owns, so git is told to trust every folder.
+IDENTITY = ("-c", "user.name=harness", "-c", "user.email=harness@localhost", "-c", "safe.directory=*")
 
 
 def git(folder: Path, *arguments: str) -> str:
