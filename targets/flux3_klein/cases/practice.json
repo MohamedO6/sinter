@@ -1,17 +1,8 @@
 [
   {
-    "id": "p00",
-    "prompt": "a hand-painted shop sign with the words \"QUIET EMBER\" in bold letters, in a market stall",
-    "seed": 536819953,
-    "width": 1024,
-    "height": 1024,
-    "group": "practice",
-    "kind": "1"
-  },
-  {
     "id": "p01",
-    "prompt": "a close portrait photo of a young woman with freckles, in hard noon sun, 85mm lens",
-    "seed": 1029841828,
+    "prompt": "a paperback book cover with the words \"QUIET QUIET\" in bold letters, on a brick wall. A second, smaller light source adds a thin warm rim on one edge. Every edge of the subject is crisp, and no part of it is cut off by the frame. Fine threads, pores and tiny hairs are sharp and clearly resolved.",
+    "seed": 3998916645,
     "width": 1024,
     "height": 1024,
     "group": "practice",
@@ -19,56 +10,209 @@
   },
   {
     "id": "p02",
-    "prompt": "a macro photo of raw silk, in soft window light. Small scratches, dust and fingerprints are visible on every surface. A second, smaller light source adds a thin warm rim on one edge. The colors are muted, with deep shadows and a slight film grain. The composition is centered and symmetrical, with wide margins on every side.",
-    "seed": 239452707,
-    "width": 1024,
-    "height": 1024,
-    "group": "practice",
-    "kind": "1"
-  },
-  {
-    "id": "p03",
-    "prompt": "a flat vector illustration of a rocket on a plain mustard yellow background, three colors",
-    "seed": 3848660612,
-    "width": 1024,
-    "height": 1024,
-    "group": "practice",
-    "kind": "1"
-  },
-  {
-    "id": "p04",
-    "prompt": "a stamped metal plate with the words \"HARBOR SALT\" in bold letters, in a market stall",
-    "seed": 801597040,
-    "width": 1024,
-    "height": 1024,
-    "group": "practice",
-    "kind": "1"
-  },
-  {
-    "id": "p05",
-    "prompt": "a close portrait photo of a boy with a gap in his teeth, under an overcast sky, 85mm lens",
-    "seed": 2605504923,
-    "width": 1024,
-    "height": 1024,
-    "group": "practice",
-    "kind": "1"
-  },
-  {
-    "id": "p06",
-    "prompt": "a macro photo of a peacock feather, under an overcast sky. Fine threads, pores and tiny hairs are sharp and clearly resolved. The colors are muted, with deep shadows and a slight film grain. Small scratches, dust and fingerprints are visible on every surface. The composition is centered and symmetrical, with wide margins on every side.",
-    "seed": 1729054192,
-    "width": 1024,
-    "height": 1024,
-    "group": "practice",
-    "kind": "1"
-  },
-  {
-    "id": "p07",
-    "prompt": "a flat vector illustration of a cactus in a pot on a plain navy blue background, three colors",
-    "seed": 849797390,
+    "prompt": "a close portrait photo of a woman in her sixties with silver hair, under an overcast sky, 85mm lens. A second, smaller light source adds a thin warm rim on one edge. The image is finished and detailed, as a careful photographer or illustrator would deliver it.",
+    "seed": 2910023406,
     "width": 1344,
     "height": 768,
     "group": "practice",
     "kind": "2"
+  },
+  {
+    "id": "p03",
+    "prompt": "a macro photo of rusted iron with flaking paint, in blue evening light. The surface under the subject is worn, with faint rings and a few shallow dents.",
+    "seed": 2959790314,
+    "width": 768,
+    "height": 1344,
+    "group": "practice",
+    "kind": "3"
+  },
+  {
+    "id": "p04",
+    "prompt": "a flat vector illustration of a pair of scissors on a plain cream background, three colors. The colors are muted, with deep shadows and a slight film grain. Reflections show the shape of a window that is out of view.",
+    "seed": 1624894812,
+    "width": 896,
+    "height": 1152,
+    "group": "practice",
+    "kind": "4"
+  },
+  {
+    "id": "p05",
+    "prompt": "a hand-painted shop sign with the words \"SALT HARBOR\" in bold letters, in a rainy street at night. Nothing in the scene moves, and nothing is blurred by motion.",
+    "seed": 105144254,
+    "width": 832,
+    "height": 1216,
+    "group": "practice",
+    "kind": "5"
+  },
+  {
+    "id": "p06",
+    "prompt": "a close portrait photo of a violinist with closed eyes, lit by one bare bulb, 85mm lens. A faint vignette darkens the four corners. The background is a single plain tone with a slow gradient from top to bottom. Fine threads, pores and tiny hairs are sharp and clearly resolved.",
+    "seed": 3325062021,
+    "width": 1216,
+    "height": 832,
+    "group": "practice",
+    "kind": "6"
+  },
+  {
+    "id": "p07",
+    "prompt": "a macro photo of frost on a window, in soft window light. The background is a single plain tone with a slow gradient from top to bottom. A thin haze softens everything that is far from the lens.",
+    "seed": 28765769,
+    "width": 832,
+    "height": 1248,
+    "group": "practice",
+    "kind": "7"
+  },
+  {
+    "id": "p08",
+    "prompt": "a flat vector illustration of a bicycle on a plain brick red background, three colors. The texture of the paper or the wall behind shows through in places. Nothing in the scene moves, and nothing is blurred by motion.",
+    "seed": 1523016982,
+    "width": 1024,
+    "height": 1536,
+    "group": "practice",
+    "kind": "8"
+  },
+  {
+    "id": "p09",
+    "prompt": "a chalkboard menu with the words \"ORCHARD EMBER\" in bold letters, on a wooden table",
+    "seed": 3752696047,
+    "width": 928,
+    "height": 1152,
+    "group": "practice",
+    "kind": "9"
+  },
+  {
+    "id": "p10",
+    "prompt": "a close portrait photo of a boy with a gap in his teeth, lit by one bare bulb, 85mm lens. The palette stays within two neighbouring hues and one accent. Nothing in the scene moves, and nothing is blurred by motion. Small scratches, dust and fingerprints are visible on every surface.",
+    "seed": 741771455,
+    "width": 768,
+    "height": 1376,
+    "group": "practice",
+    "kind": "10"
+  },
+  {
+    "id": "p11",
+    "prompt": "a macro photo of cracked dry clay, lit by one bare bulb. The surface under the subject is worn, with faint rings and a few shallow dents. The colors are muted, with deep shadows and a slight film grain.",
+    "seed": 2333482520,
+    "width": 896,
+    "height": 1184,
+    "group": "practice",
+    "kind": "11"
+  },
+  {
+    "id": "p12",
+    "prompt": "a flat vector illustration of a sailboat on a plain cream background, three colors. The depth of field is shallow and the background falls away into soft blur. A second, smaller light source adds a thin warm rim on one edge. The shadows are long and fall toward the lower left corner. A faint vignette darkens the four corners.",
+    "seed": 283679248,
+    "width": 256,
+    "height": 256,
+    "group": "practice",
+    "kind": "12"
+  },
+  {
+    "id": "p13",
+    "prompt": "an enamel street sign with the words \"EMBER QUIET\" in bold letters, against a white tiled wall. The colors are muted, with deep shadows and a slight film grain.",
+    "seed": 1547738490,
+    "width": 512,
+    "height": 512,
+    "group": "practice",
+    "kind": "13"
+  },
+  {
+    "id": "p14",
+    "prompt": "a close portrait photo of a welder with a lifted mask, lit by one bare bulb, 85mm lens. The shadows are long and fall toward the lower left corner.",
+    "seed": 889888421,
+    "width": 1920,
+    "height": 1088,
+    "group": "practice",
+    "kind": "14"
+  },
+  {
+    "id": "p15",
+    "prompt": "a macro photo of knitted wool, lit by one bare bulb. The highlights are soft and never clip to pure white. A few drops of water sit on the nearest surface. The surface under the subject is worn, with faint rings and a few shallow dents.",
+    "seed": 3807851839,
+    "width": 2048,
+    "height": 2048,
+    "group": "practice",
+    "kind": "15"
+  },
+  {
+    "id": "p16",
+    "prompt": "a flat vector illustration of a desk lamp on a plain mint green background, three colors",
+    "seed": 2010244903,
+    "width": 4096,
+    "height": 1024,
+    "group": "practice",
+    "kind": "16"
+  },
+  {
+    "id": "p17",
+    "prompt": "a neon sign in a window with the words \"FRESH PAPER\" in bold letters, in a market stall. A few drops of water sit on the nearest surface. The palette stays within two neighbouring hues and one accent.",
+    "seed": 3115901689,
+    "width": 1680,
+    "height": 2512,
+    "group": "practice",
+    "kind": "17"
+  },
+  {
+    "id": "p18",
+    "prompt": "a close portrait photo of a boy with a gap in his teeth, in hard noon sun, 85mm lens. The background is a single plain tone with a slow gradient from top to bottom. The palette stays within two neighbouring hues and one accent. The texture of the paper or the wall behind shows through in places. Reflections show the shape of a window that is out of view. A faint vignette darkens the four corners. Fine threads, pores and tiny hairs are sharp and clearly resolved.",
+    "seed": 3582020,
+    "width": 1024,
+    "height": 1024,
+    "group": "practice",
+    "kind": "18"
+  },
+  {
+    "id": "p19",
+    "prompt": "a macro photo of wet moss on bark, at golden hour. The composition is centered and symmetrical, with wide margins on every side. The highlights are soft and never clip to pure white. The image is finished and detailed, as a careful photographer or illustrator would deliver it. The camera is level with the subject and looks straight at it. The surface under the subject is worn, with faint rings and a few shallow dents. Reflections show the shape of a window that is out of view. Tiny specks float in the air and catch the light. A few drops of water sit on the nearest surface. The background is a single plain tone with a slow gradient from top to bottom. Every edge of the subject is crisp, and no part of it is cut off by the frame.",
+    "seed": 1051988482,
+    "width": 1024,
+    "height": 1024,
+    "group": "practice",
+    "kind": "19"
+  },
+  {
+    "id": "p20",
+    "prompt": "a flat vector illustration of a rocket on a plain pale pink background, three colors. The depth of field is shallow and the background falls away into soft blur. The palette stays within two neighbouring hues and one accent. The composition is centered and symmetrical, with wide margins on every side. The background is a single plain tone with a slow gradient from top to bottom. Small scratches, dust and fingerprints are visible on every surface. A faint vignette darkens the four corners. The surface under the subject is worn, with faint rings and a few shallow dents. The texture of the paper or the wall behind shows through in places. Nothing in the scene moves, and nothing is blurred by motion. Fine threads, pores and tiny hairs are sharp and clearly resolved. The shadows are long and fall toward the lower left corner. The highlights are soft and never clip to pure white. The colors are muted, with deep shadows and a slight film grain. A second, smaller light source adds a thin warm rim on one edge. Every edge of the subject is crisp, and no part of it is cut off by the frame. A few drops of water sit on the nearest surface. Tiny specks float in the air and catch the light. A thin haze softens everything that is far from the lens. The camera is level with the subject and looks straight at it. Reflections show the shape of a window that is out of view. There is no text, no watermark and no border anywhere in the picture.",
+    "seed": 1754752003,
+    "width": 1024,
+    "height": 1024,
+    "group": "practice",
+    "kind": "20"
+  },
+  {
+    "id": "p21",
+    "prompt": "a neon sign in a window with the words \"OPEN ORCHARD\" in bold letters, in a quiet workshop. The background is a single plain tone with a slow gradient from top to bottom. The composition is centered and symmetrical, with wide margins on every side. A thin haze softens everything that is far from the lens. Every edge of the subject is crisp, and no part of it is cut off by the frame. Fine threads, pores and tiny hairs are sharp and clearly resolved. The highlights are soft and never clip to pure white. Reflections show the shape of a window that is out of view. Nothing in the scene moves, and nothing is blurred by motion. A few drops of water sit on the nearest surface. The image is finished and detailed, as a careful photographer or illustrator would deliver it. There is no text, no watermark and no border anywhere in the picture. The shadows are long and fall toward the lower left corner. A faint vignette darkens the four corners. Small scratches, dust and fingerprints are visible on every surface. Tiny specks float in the air and catch the light. A second, smaller light source adds a thin warm rim on one edge. The colors are muted, with deep shadows and a slight film grain. The palette stays within two neighbouring hues and one accent. The camera is level with the subject and looks straight at it. The surface under the subject is worn, with faint rings and a few shallow dents. The texture of the paper or the wall behind shows through in places. The depth of field is shallow and the background falls away into soft blur. The texture of the paper or the wall behind shows through in places. Every edge of the subject is crisp, and no part of it is cut off by the frame. Small scratches, dust and fingerprints are visible on every surface. A thin haze softens everything that is far from the lens. The palette stays within two neighbouring hues and one accent. The depth of field is shallow and the background falls away into soft blur. The composition is centered and symmetrical, with wide margins on every side. The highlights are soft and never clip to pure white. The colors are muted, with deep shadows and a slight film grain. The image is finished and detailed, as a careful photographer or illustrator would deliver it. Reflections show the shape of a window that is out of view. Nothing in the scene moves, and nothing is blurred by motion. There is no text, no watermark and no border anywhere in the picture. The shadows are long and fall toward the lower left corner. A faint vignette darkens the four corners. Tiny specks float in the air and catch the light. The camera is level with the subject and looks straight at it. The background is a single plain tone with a slow gradient from top to bottom.",
+    "seed": 1655605769,
+    "width": 1024,
+    "height": 1024,
+    "group": "practice",
+    "kind": "21"
+  },
+  {
+    "id": "p22",
+    "prompt": "a close portrait photo of a man with a grey beard, at golden hour, 85mm lens. Fine threads, pores and tiny hairs are sharp and clearly resolved. The depth of field is shallow and the background falls away into soft blur. Small scratches, dust and fingerprints are visible on every surface. The image is finished and detailed, as a careful photographer or illustrator would deliver it. The highlights are soft and never clip to pure white. A thin haze softens everything that is far from the lens.",
+    "seed": 3382477947,
+    "width": 832,
+    "height": 1216,
+    "group": "practice",
+    "kind": "22"
+  },
+  {
+    "id": "p23",
+    "prompt": "a macro photo of frost on a window, in hard noon sun. The shadows are long and fall toward the lower left corner. The palette stays within two neighbouring hues and one accent. The colors are muted, with deep shadows and a slight film grain. The highlights are soft and never clip to pure white. Reflections show the shape of a window that is out of view. The camera is level with the subject and looks straight at it. There is no text, no watermark and no border anywhere in the picture. The image is finished and detailed, as a careful photographer or illustrator would deliver it. Fine threads, pores and tiny hairs are sharp and clearly resolved. The composition is centered and symmetrical, with wide margins on every side. Every edge of the subject is crisp, and no part of it is cut off by the frame. A faint vignette darkens the four corners. Nothing in the scene moves, and nothing is blurred by motion. Tiny specks float in the air and catch the light. The surface under the subject is worn, with faint rings and a few shallow dents. Small scratches, dust and fingerprints are visible on every surface. The texture of the paper or the wall behind shows through in places. A few drops of water sit on the nearest surface. A second, smaller light source adds a thin warm rim on one edge.",
+    "seed": 3733321475,
+    "width": 832,
+    "height": 1216,
+    "group": "practice",
+    "kind": "23"
+  },
+  {
+    "id": "p24",
+    "prompt": "a flat vector illustration of a fox on a plain teal background, three colors. There is no text, no watermark and no border anywhere in the picture. The image is finished and detailed, as a careful photographer or illustrator would deliver it. A faint vignette darkens the four corners. A few drops of water sit on the nearest surface. Nothing in the scene moves, and nothing is blurred by motion. The composition is centered and symmetrical, with wide margins on every side. Small scratches, dust and fingerprints are visible on every surface. The camera is level with the subject and looks straight at it. The background is a single plain tone with a slow gradient from top to bottom. The depth of field is shallow and the background falls away into soft blur. A second, smaller light source adds a thin warm rim on one edge. The highlights are soft and never clip to pure white. The surface under the subject is worn, with faint rings and a few shallow dents. Tiny specks float in the air and catch the light. The palette stays within two neighbouring hues and one accent. The shadows are long and fall toward the lower left corner. Fine threads, pores and tiny hairs are sharp and clearly resolved.",
+    "seed": 1084700181,
+    "width": 1344,
+    "height": 768,
+    "group": "practice",
+    "kind": "24"
   }
 ]
