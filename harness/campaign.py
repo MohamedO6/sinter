@@ -203,7 +203,8 @@ class Campaign:
             workspace.reset(self.workspace, self.state["best"])
             self.state["streak"] += decision["verdict"] == "rejected"  # a harness failure does not count
         self.save()
-        return "\n".join(text + [OVER]), 0
+        # The verdict is also the last line, for an agent that reads only the end of a long answer.
+        return "\n".join(text + [f"Verdict: {decision['verdict']}. {OVER}"]), 0
 
     def note(self, arguments: list[str]) -> tuple[str, int]:
         text = " ".join(arguments).strip()

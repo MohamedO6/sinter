@@ -53,7 +53,8 @@ def session(campaign: Campaign, tmp_path, edit, subject: str) -> dict:
 def test_a_good_change_is_kept_and_profiled(campaign, tmp_path):
     report = session(campaign, tmp_path, FAST, "compute each row once")
     state, (record,) = campaign.state, attempts(campaign.store, "fake")
-    assert "Verdict: kept." in report["submitted"] and "on average over the 3 kinds" in report["submitted"]
+    assert report["submitted"].startswith("Verdict: kept.") and "on average over the 3 kinds" in report["submitted"]
+    assert report["submitted"].strip().endswith("Verdict: kept. This iteration is over. Stop now.")
     assert "96x96" in report["checked"] and "128x64" not in report["checked"]  # no argument means the first kind
     assert "128x64" in report["chosen"] and "64x128" in report["chosen"] and "96x96" not in report["chosen"]
     assert "No kind 9" in report["unknown"] and campaign.checks == 2
