@@ -1,7 +1,11 @@
 # This model
 
 - FLUX 3 Image Klein, the step-distilled model, with the FP8 weights. Text to image, 16 steps, no guidance.
-- The timed image size is 1024 x 1024. The second image size is 1344 x 768.
+- The text encoder pads a prompt to a multiple of 80 tokens. Kinds 1 to 17 have 80 text tokens. Kinds 18, 19, 20
+  and 21 are 1024 x 1024 with 160, 240, 320 and 640 text tokens. Kinds 22 and 23 are 832 x 1216 with 160 and 320.
+  Kind 24 is 1344 x 768 with 320.
+- Some kinds share a count of image tokens on different grids: kinds 2, 3 and 4 have 4032, kinds 5 and 6 have
+  3952, and kinds 15 and 16 have 16384. A hidden prompt has the text length of its kind, with other words.
 - The harness loads the model once with `flux3.pipeline.Pipeline(dits, text_encoder, autoencoder)`. Then it calls
   `Pipeline.generate("distilled", prompt, [], width, height, 16, None, seed)` for each image and takes the returned
   PIL image. Keep both of these as they are. Everything behind them is yours to change.

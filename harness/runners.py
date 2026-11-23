@@ -97,6 +97,28 @@ class ModalRunner:
         finally:
             sandbox.terminate()
 
+    def python(self, script: str, files: dict[str, str], *arguments: str, timeout_s: int = 900) -> str:
+        """Runs a Python script on a CPU, in the target's image with the weights. Returns what the script printed.
+
+        ``files`` are written to /job/ first, so that their text is in no log.
+        """
+        import modal
+
+        sandbox = modal.Sandbox.create(
+            app=modal.App.lookup(MODAL_APP, create_if_missing=True), image=self.image(), timeout=timeout_s,
+            volumes={"/weights": modal.Volume.from_name(WEIGHTS_VOLUME).read_only()})
+        try:
+            sandbox.filesystem.make_directory("/job")
+            for name, text in ({"script.py": script} | files).items():
+                sandbox.filesystem.write_text(text, f"/job/{name}")
+            process = sandbox.exec("python", "/job/script.py", *arguments)
+            printed = process.stdout.read()
+            if process.wait():
+                raise RuntimeError(process.stderr.read()[-3000:])
+            return printed
+        finally:
+            sandbox.terminate()
+
     def run(self, jobs: list[dict]) -> Run:
         """Runs the jobs in one sandbox. The sandbox ends when the jobs end, also when this machine is offline."""
         import modal
