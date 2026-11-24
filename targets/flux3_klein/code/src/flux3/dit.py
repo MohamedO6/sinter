@@ -608,32 +608,37 @@ class DiT(nn.Module):
         if (timesteps_ref is not None) != self.flow_map:
             raise ValueError("timesteps_ref is required by, and only by, a flow-map DiT")
         data, ids, timesteps = dict(packed.data), dict(packed.ids), dict(packed.timesteps)
-        for m in MODES:  # an empty mode gets one phantom token so the projections run; it is never attended
-            if data[m].shape[0] == 0:
-                data[m], ids[m], timesteps[m] = data[m].new_zeros(1, data[m].shape[1]), ids[m].new_zeros(1, 4), timesteps[m].new_zeros(1)
+        # an empty mode has no token in the single stream and nothing reads its blocks: it is not run
+        active = tuple(m for m in MODES if data[m].shape[0] > 0)
+        if not active:
+            active = ("image",)
+            data["image"], ids["image"], timesteps["image"] = data["image"].new_zeros(1, data["image"].shape[1]), ids["image"].new_zeros(1, 4), timesteps["image"].new_zeros(1)
         mod_key = lambda m: "txt" if m == "text" else m
-        vec = {m: self.time_in(timestep_embedding(timesteps[m])) for m in MODES}
+        vec = {m: self.time_in(timestep_embedding(timesteps[m])) for m in active}
         if timesteps_ref is not None:
             ref = self.ref_time_in(timestep_embedding(timesteps_ref.to(timesteps["image"].dtype)))
-            for m in MODES:
+            for m in active:
                 parts = [ref[s].expand(b - a, -1) for s, (a, b) in enumerate(packed.mode_indices[m]) if b > a]
                 if parts:
                     vec[m] = vec[m] + torch.cat(parts)
-        early = {m: fp32_modulation(self.early_stream_modulations[mod_key(m)](vec[m])) for m in MODES}
-        single = {m: self.single_stream_modulations[mod_key(m)](vec[m]) for m in MODES}
-        x = {m: (self.txt_in if m == "text" else self.emb_in[m])(data[m]) for m in MODES}
-        freqs = {m: rope_embed(ids[m][None]) for m in MODES}
+        early = {m: fp32_modulation(self.early_stream_modulations[mod_key(m)](vec[m])) for m in active}
+        single = {m: self.single_stream_modulations[mod_key(m)](vec[m]) for m in active}
+        x = {m: (self.txt_in if m == "text" else self.emb_in[m])(data[m]) for m in active}
+        freqs = {m: rope_embed(ids[m][None]) for m in active}
         for d in range(DEPTH):
             for m in ("image", "image_cond"):
+                if m not in active:
+                    continue
                 x[m] = self.content_mode_blocks[m][d](x[m], freqs[m], packed.mode_indices[m], early[m])
-            x["text"] = self.txt_mode_blocks[d](x["text"], freqs["text"], packed.mode_indices["text"], early["text"])
+            if "text" in active:
+                x["text"] = self.txt_mode_blocks[d](x["text"], freqs["text"], packed.mode_indices["text"], early["text"])
 
         chunks, id_chunks, mods, bounds, placement, offset = [], [], ([], [], []), [], [], 0
         for s in range(packed.num_samples):
             start = offset
             for m in MODES:
                 a, b = packed.mode_indices[m][s]
-                if b > a:
+                if b > a and m in active:
                     chunks.append(x[m][a:b])
                     id_chunks.append(ids[m][a:b])
                     for i in range(3):
