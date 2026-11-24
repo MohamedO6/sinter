@@ -22,6 +22,10 @@ A job is a JSON object, and the file holds one job or a list of jobs:
   stop             {"limits": ..., "rule": ...}, the allowed difference and the verdict rule (evaluate). With it the
                    cases run kind by kind, the smallest image first: a short warm-up, then the hidden case. The job
                    ends after the kind at which the arm "candidate" can no longer be kept against the arm "best".
+  quick            the kinds of the quick stage of a job with ``stop``. Their practice cases run first, each
+                   ``practice_repeats`` times, as whole images that are compared. The job ends there if an image
+                   differs or the candidate is slower than the rule allows. Then every kind runs, these kinds first
+                   and with no further warm-up.
   repeats          how many times each case runs (originals)
   passes           how many times the hidden cases run (evaluate); more than one is for the final measurement
   load_timeout_s, generate_timeout_s
@@ -29,7 +33,8 @@ A job is a JSON object, and the file holds one job or a list of jobs:
   caches           {arm name: {"read": [store keys], "write": store key}}: the compile caches of the arms
 
 A compile cache holds the kernels that an arm compiled at load. With it, the next load of the same code compiles
-less. A job writes a cache only when it runs no hidden case, so a cache never holds anything from a hidden prompt.
+less. A cache never holds anything from a hidden prompt: a job with ``stop`` packs its caches before its first
+hidden case, and any other job writes a cache only when it runs no hidden case.
 """
 
 import gzip
@@ -56,10 +61,10 @@ from harness.cases import Case, loads
 from harness.compare import Limits, difference, within
 from harness.gpu.arm import UNPRIVILEGED, Arm
 from harness.store import open_store
-from harness.verdict import Rule, early_stop
+from harness.verdict import Rule, early_stop, gate, timed
 
 DEFAULTS = {"groups": ["practice", "hidden"], "kinds": None, "practice_repeats": 1, "save_images": ["candidate"],
-            "short_warmup": [], "stop": None, "repeats": 2, "passes": 1,
+            "short_warmup": [], "stop": None, "quick": [], "repeats": 2, "passes": 1,
             "load_timeout_s": 600,
             "generate_timeout_s": 300, "release_memory": False, "caches": {}}
 # Where Triton and PyTorch keep compiled kernels, under the home folder of an arm. The cache of the CUDA driver in
@@ -129,10 +134,9 @@ def restore_caches(arms: list[Arm], job: dict, store) -> None:
                         os.chown(path, UNPRIVILEGED, UNPRIVILEGED)
 
 
-def save_caches(arms: list[Arm], job: dict, store) -> None:
-    """Stores the compile cache of each arm that worked. A job that ran a hidden case stores none."""
-    if "hidden" in job["groups"] and job["mode"] == "evaluate":
-        return
+def pack_caches(arms: list[Arm], job: dict) -> dict[str, bytes]:
+    """The compile cache of each arm that works, as a tar file under the store key that the job gives for it."""
+    packed = {}
     with spent("caches"):
         for arm in arms:
             key, home = job["caches"].get(arm.name, {}).get("write"), arm.out / "home"
@@ -147,7 +151,15 @@ def save_caches(arms: list[Arm], job: dict, store) -> None:
                                 tar.add(path, arcname=str(path.relative_to(home)), recursive=False)
                                 files += 1
             if files and buffer.tell() <= CACHE_LIMIT:
-                store.put(key, buffer.getvalue())
+                packed[key] = buffer.getvalue()
+    return packed
+
+
+def save_caches(arms: list[Arm], job: dict, store, packed: dict[str, bytes] | None = None) -> None:
+    """Stores the compile caches: the ones packed earlier, or the caches as they are now."""
+    with spent("caches"):
+        for key, data in (pack_caches(arms, job) if packed is None else packed).items():
+            store.put(key, data)
 
 
 def run_case(arm: Arm, case: Case, job: dict) -> dict | None:
@@ -197,6 +209,19 @@ def make_originals(job: dict, store, workdir: Path) -> dict:
     return {name: summary(arm, load, runs, failed_in, arm.log_size())}
 
 
+def gate_reason(job: dict, runs: dict[str, list[dict]]) -> str | None:
+    """Why the job ends after its quick stage, from the runs of that stage. None when it goes on."""
+    limits, rule = Limits(**job["stop"]["limits"]), Rule(**job["stop"]["rule"])
+    if not all(within(run["diff"], limits) for run in runs["candidate"]):
+        return "an image differs from its original"
+    seconds = {name: {} for name in ("best", "candidate")}
+    for name, by_case in seconds.items():
+        for run in runs[name]:
+            by_case.setdefault(run["case"], []).append(run["seconds"])
+    return gate([{"best_s": timed(seconds["best"][case]), "candidate_s": timed(seconds["candidate"][case])}
+                 for case in seconds["candidate"]], rule)
+
+
 def stop_reason(job: dict, cases: list[Case], runs: dict[str, list[dict]]) -> str | None:
     """Why the candidate can no longer be kept, from the hidden cases that have run. None while it can."""
     limits, rule = Limits(**job["stop"]["limits"]), Rule(**job["stop"]["rule"])
@@ -226,24 +251,28 @@ def evaluate(job: dict, store, workdir: Path) -> dict:
     warmups = {arm.name: 0.0 for arm in arms}
     kept = {}  # the images to save. They are saved after the last run, so that the saving disturbs no timing.
     failed_in = {arm.name: None if load else "load" for arm, load in zip(arms, loaded)}
-    public_log_bytes, stopped, turns = {}, None, {"practice": 0, "hidden": 0}
-    if job["stop"]:  # kind by kind, the smallest image first; load_cases has put each practice case first
-        order = sorted(cases, key=lambda case: (case.width * case.height, case.kind))
+    public_log_bytes, stopped, packed, turns = {}, None, None, {"practice": 0, "hidden": 0}
+    practice = [case for case in cases if case.group == "practice" and (not job["stop"] or case.kind in job["quick"])
+                for _ in range(job["practice_repeats"])]  # the cases that run as whole images, before any hidden case
+    if job["stop"]:  # then kind by kind, the smallest image first; load_cases has put each practice case first
+        rest = [case for case in cases if case not in practice]
+        order = practice + sorted(rest, key=lambda case: (case.kind not in job["quick"], case.width * case.height,
+                                                          case.kind))
     else:
-        practice = [case for case in cases if case.group == "practice" for _ in range(job["practice_repeats"])]
         order = practice + [case for case in cases if case.group == "hidden"] * job["passes"]
-    for case in order:
+    for position, case in enumerate(order):
         alive = [arm for arm in arms if not failed_in[arm.name]]
         if failed_in[arms[0].name] or len(alive) < 2:  # nothing is left to compare with the first arm
             break
         if case.group == "hidden" and not public_log_bytes:
             public_log_bytes = {arm.name: arm.log_size() for arm in arms}
+            packed = pack_caches(arms, job) if job["stop"] else None
         # After the first hidden case, a failure counts as one on a hidden case, and the agent sees no detail of
         # it: the code under test could carry a hidden prompt into the error of a later practice case.
         where = "hidden" if public_log_bytes else case.group
         turns[case.group] += 1
         for arm in alive if turns[case.group] % 2 else reversed(alive):  # the arm that goes first alternates
-            if case.group == "practice" and (job["stop"] or arm.name in job["short_warmup"]):
+            if case.group == "practice" and (position >= len(practice) or arm.name in job["short_warmup"]):
                 with spent("generate"):
                     warmed = arm.request({"op": "warm", "case": asdict(case)}, job["generate_timeout_s"])
                 if warmed is None:
@@ -260,9 +289,15 @@ def evaluate(job: dict, store, workdir: Path) -> dict:
                 runs[arm.name].append(run | {"case": case.id, "diff": difference(image, originals[case.id])})
             if arm.name in job["save_images"]:
                 kept[f"{job['out']}/images/{arm.name}/{case.id}.png"] = image
-        if job["stop"] and case.group == "hidden" and not any(failed_in.values()):
-            if why := stop_reason(job, cases, runs):
-                stopped = {"kinds": turns["hidden"], "of": sum(case.group == "hidden" for case in cases), "why": why}
+        if job["stop"] and not any(failed_in.values()):
+            quick_done = position == len(practice) - 1
+            if quick_done:
+                why = gate_reason(job, runs)
+            else:
+                why = case.group == "hidden" and stop_reason(job, cases, runs)
+            if why:
+                stopped = {"stage": "quick" if quick_done else "full", "kinds": turns["hidden"],
+                           "of": sum(case.group == "hidden" for case in cases), "why": why}
                 break
     result = {}
     for arm, load in zip(arms, loaded):
@@ -273,7 +308,8 @@ def evaluate(job: dict, store, workdir: Path) -> dict:
         result[arm.name] = summary(arm, load, runs[arm.name], failed_in[arm.name], public, warmups[arm.name])
     if stopped:
         result["candidate"]["stopped"] = stopped
-    save_caches(arms, job, store)
+    if packed is not None or "hidden" not in job["groups"]:
+        save_caches(arms, job, store, packed)
     with spent("save_images"), ThreadPoolExecutor(THREADS) as pool:
         list(pool.map(lambda item: store.put(item[0], to_png(item[1])), kept.items()))
     return result

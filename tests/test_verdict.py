@@ -8,7 +8,7 @@ from harness.adapter import starting_code
 from harness.compare import Limits
 from harness.evaluation import rule
 from harness.gpu.evaluate import run_job
-from harness.verdict import Rule, decide, early_stop, speed
+from harness.verdict import Rule, decide, early_stop, gate, speed, timed
 
 RULE = rule("fake")  # laptop timings of a tiny model are noisy, so the fake target has a looser rule
 LIMITS = Limits(mean=0.01, worst=0.5)
@@ -47,6 +47,12 @@ def test_a_test_stops_when_the_kinds_that_are_left_cannot_bring_the_average_up()
     assert "out of reach" in early_stop(same, 11, Rule())
     assert early_stop(kinds((1.0, 0.9), *[(1.0, 1.0)] * 12), 11, Rule()) is None  # a kind gained 10%, so more can
     assert "slower" in early_stop(kinds((1.0, 0.5), (1.0, 1.12)), 22, Rule())
+
+
+def test_the_quick_stage_stops_a_candidate_that_is_slower_there():
+    assert gate(kinds((1.0, 1.005), (1.0, 1.005)), Rule()) is None
+    assert gate(kinds((1.0, 1.02), (1.0, 1.02)), Rule()).startswith("slower by 2.0% on average")
+    assert timed([3.0, 1.0, 2.0]) == 1.5 and timed([2.0]) == 2.0  # the first run of several warms the shape
 
 
 STOP = {"limits": asdict(LIMITS), "rule": asdict(RULE)}
@@ -104,3 +110,9 @@ def test_a_test_that_stopped_early_is_rejected_with_the_reason(store, tmp_path):
     assert made["verdict"] == "rejected" and made["correct"]["hidden"] is False and shows_no_hidden_case(made)
     assert "the test stopped after 1 of 3 kinds: an image differs from its original" in made["reasons"]
     assert len(made["speed"]["kinds"]) == 1
+
+
+def test_a_test_that_stopped_after_the_quick_stage_says_so(store, tmp_path):
+    made = decision(store, tmp_path, edited(tmp_path, "steps", *FEWER_STEPS), stop=STOP, quick=["1"])
+    assert made["verdict"] == "rejected" and not made["practice"][0]["pass"]
+    assert "the test stopped after the quick stage: an image differs from its original" in made["reasons"]

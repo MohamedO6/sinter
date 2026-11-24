@@ -94,7 +94,29 @@ def test_a_job_with_a_stop_rule_runs_kind_by_kind_and_ends_when_the_candidate_ca
     slow = str(edited(tmp_path, "one-kind-slow", *FAST_BUT_ONE_KIND_SLOW))
     candidate = result(store, tmp_path / "slow", arms={"best": best, "candidate": slow}, stop=STOP)["arms"]["candidate"]
     assert [run["case"] for run in candidate["runs"]] == ["hid2"]
-    assert candidate["stopped"] == {"kinds": 1, "of": 3, "why": "a kind is more than 50% slower"}
+    assert candidate["stopped"] == {"stage": "full", "kinds": 1, "of": 3, "why": "a kind is more than 50% slower"}
+
+
+def test_a_quick_stage_runs_the_named_kinds_first_and_ends_the_job_when_the_candidate_is_slower_there(store, tmp_path):
+    best = str(starting_code("fake"))
+    fields = {"stop": STOP, "practice_repeats": 3}
+    never = STOP | {"rule": STOP["rule"] | {"worst_kind": 10.0, "gate_slower": 10.0}}  # no timing stops this job
+    made = result(store, tmp_path, arms={"best": best, "candidate": str(edited(tmp_path, "fast", *FAST))}, quick=["1"],
+                  **fields | {"stop": never})
+    candidate = made["arms"]["candidate"]
+    assert [run["case"] for run in candidate["runs"]] == ["p1", "p1", "p1", "hid1", "hid2", "hid3"]
+    assert "stopped" not in candidate and candidate["warmup_seconds"] > 0  # kinds 2 and 3 are warmed, kind 1 is not
+    (tmp_path / "slow").mkdir()
+    slow = str(edited(tmp_path, "one-kind-slow", *FAST_BUT_ONE_KIND_SLOW))
+    candidate = result(store, tmp_path / "slow", arms={"best": best, "candidate": slow}, quick=["2"],
+                       **fields)["arms"]["candidate"]
+    assert [run["case"] for run in candidate["runs"]] == ["p2", "p2", "p2"]
+    assert candidate["stopped"]["stage"] == "quick" and candidate["stopped"]["why"].startswith("slower by ")
+    (tmp_path / "lossy").mkdir()
+    lossy = str(edited(tmp_path, "steps", *FEWER_STEPS))
+    candidate = result(store, tmp_path / "lossy", arms={"best": best, "candidate": lossy}, quick=["1"],
+                       **fields)["arms"]["candidate"]
+    assert candidate["stopped"]["why"] == "an image differs from its original" and len(candidate["runs"]) == 3
 
 
 def test_after_a_hidden_case_a_failure_shows_as_one_on_a_hidden_case(store, tmp_path):

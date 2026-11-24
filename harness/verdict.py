@@ -19,6 +19,7 @@ class Rule:
     # best gain of a kind so far, and at least reach_floor.
     reach_floor: float = 0.02
     reach_factor: float = 1.5
+    gate_slower: float = 0.01  # a test ends after its quick stage when the candidate is slower there by more than this
 
 
 def speed(kinds: list[dict], rule: Rule) -> dict:
@@ -39,6 +40,19 @@ def speed(kinds: list[dict], rule: Rule) -> dict:
     return {"kinds": kinds, "improvement": improvement, "slowest_kind": slowest["kind"],
             "slowest_change": slowest["faster"], "best_s": best, "candidate_s": candidate,
             "faster": not reasons, "reasons": reasons}
+
+
+def timed(seconds: list[float]) -> float:
+    """The time of a case from its runs in a row. The first run of more than one warms the shape and is left out."""
+    return float(np.mean(seconds[1:] or seconds))
+
+
+def gate(kinds: list[dict], rule: Rule) -> str | None:
+    """Why a test ends after its quick stage, from best_s and candidate_s of each kind there. None when it goes on."""
+    slower = float(np.exp(np.mean([np.log(row["candidate_s"] / row["best_s"]) for row in kinds]))) - 1
+    if slower > rule.gate_slower:
+        return f"slower by {slower:.1%} on average over the kinds of the quick stage"
+    return None
 
 
 def early_stop(kinds: list[dict], left: int, rule: Rule) -> str | None:
@@ -65,9 +79,12 @@ def size_of(case: dict) -> str:
 
 
 def practice_report(result: dict, limits: Limits, arm: str = "candidate") -> list[dict]:
-    """One row per practice case, with full detail. A case that ran more than once gives its last time."""
+    """One row per practice case, with full detail. The time of a case that ran more than once is ``timed``."""
     cases = {case["id"]: case for case in result["cases"]}
-    best = {run["case"]: run["seconds"] for run in result["arms"].get("best", {}).get("runs", [])}
+    seconds = {name: {} for name in ("best", arm)}
+    for name, by_case in seconds.items():
+        for run in result["arms"].get(name, {}).get("runs", []):
+            by_case.setdefault(run["case"], []).append(run["seconds"])
     rows: dict[str, dict] = {}
     for run in result["arms"][arm]["runs"]:
         case = cases[run["case"]]
@@ -75,9 +92,10 @@ def practice_report(result: dict, limits: Limits, arm: str = "candidate") -> lis
             continue
         row = rows.setdefault(run["case"], {"case": run["case"], "kind": kind_of(case), "size": size_of(case),
                                             "mean": 0.0, "worst": 0.0, "pass": True})
+        best = seconds["best"].get(run["case"])
         row |= {"mean": max(row["mean"], run["diff"]["mean"]), "worst": max(row["worst"], run["diff"]["worst"]),
-                "pass": row["pass"] and within(run["diff"], limits), "best_seconds": best.get(run["case"]),
-                "candidate_seconds": run["seconds"]}
+                "pass": row["pass"] and within(run["diff"], limits), "best_seconds": best and timed(best),
+                "candidate_seconds": timed(seconds[arm][run["case"]])}
     return list(rows.values())
 
 
@@ -136,8 +154,8 @@ def decide(result: dict, limits: Limits, rule: Rule = Rule(), arm: str = "candid
     if not decision["load_warmup"]["ok"]:
         decision["reasons"].append("load plus warmup is over the cap")
     if stopped := candidate.get("stopped"):  # a test that stopped early is never kept
-        decision["reasons"].append(f"the test stopped after {stopped['kinds']} of {stopped['of']} kinds: "
-                                   f"{stopped['why']}")
+        where = "the quick stage" if stopped["stage"] == "quick" else f"{stopped['kinds']} of {stopped['of']} kinds"
+        decision["reasons"].append(f"the test stopped after {where}: {stopped['why']}")
     if not decision["reasons"]:
         decision["verdict"] = "kept"
     return decision
