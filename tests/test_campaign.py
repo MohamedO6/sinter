@@ -116,6 +116,7 @@ def test_another_machine_continues_a_campaign_from_the_store(campaign, tmp_path,
 def test_a_lossy_change_is_reverted(campaign, tmp_path):
     report = session(campaign, tmp_path, FEWER_STEPS, "seven steps are enough")
     assert "Verdict: rejected." in report["submitted"] and "hid1" not in json.dumps(report)
+    assert "the test stopped after 1 of 3 kinds: an image differs from its original" in report["submitted"]
     assert campaign.state["best"] == campaign.state["base"] == workspace.head(campaign.workspace)
     assert "STEPS = 8" in (campaign.workspace / "fakemodel.py").read_text()
     assert campaign.state["streak"] == 1 and campaign.finish() is None

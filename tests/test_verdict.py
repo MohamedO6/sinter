@@ -1,4 +1,5 @@
 import json
+from dataclasses import asdict
 
 import pytest
 from conftest import FAST, FAST_BUT_ONE_KIND_SLOW, FEWER_STEPS, HIDDEN, base_job, edited
@@ -7,7 +8,7 @@ from harness.adapter import starting_code
 from harness.compare import Limits
 from harness.evaluation import rule
 from harness.gpu.evaluate import run_job
-from harness.verdict import Rule, decide, speed
+from harness.verdict import Rule, decide, early_stop, speed
 
 RULE = rule("fake")  # laptop timings of a tiny model are noisy, so the fake target has a looser rule
 LIMITS = Limits(mean=0.01, worst=0.5)
@@ -38,6 +39,17 @@ def test_one_kind_that_is_much_slower_is_not_faster():
 def test_each_kind_counts_the_same_whatever_its_time():
     verdict = speed(kinds((10.0, 10.0), (0.1, 0.05)), Rule())
     assert verdict["improvement"] == pytest.approx(1 - 0.5 ** 0.5)
+
+
+def test_a_test_stops_when_the_kinds_that_are_left_cannot_bring_the_average_up():
+    same = kinds(*[(1.0, 1.0)] * 13)
+    assert early_stop(same[:12], 12, Rule()) is None  # 12 kinds at 2% each would still reach 1% on average
+    assert "out of reach" in early_stop(same, 11, Rule())
+    assert early_stop(kinds((1.0, 0.9), *[(1.0, 1.0)] * 12), 11, Rule()) is None  # a kind gained 10%, so more can
+    assert "slower" in early_stop(kinds((1.0, 0.5), (1.0, 1.12)), 22, Rule())
+
+
+STOP = {"limits": asdict(LIMITS), "rule": asdict(RULE)}
 
 
 def decision(store, tmp_path, candidate, **fields) -> dict:
@@ -84,4 +96,11 @@ def test_a_crash_is_rejected_with_its_error(store, tmp_path):
 def test_short_warmups_count_as_warmup_and_give_no_practice_rows(store, tmp_path):
     made = decision(store, tmp_path, edited(tmp_path, "fast", *FAST), short_warmup=["best", "candidate"])
     load = json.loads(store.get("attempt/result.json"))["arms"]["candidate"]["load_seconds"]
-    assert made["verdict"] == "kept" and made["practice"] == [] and made["load_warmup"]["seconds"] > load
+    assert made["practice"] == [] and made["correct"]["hidden"] and made["load_warmup"]["seconds"] > load
+
+
+def test_a_test_that_stopped_early_is_rejected_with_the_reason(store, tmp_path):
+    made = decision(store, tmp_path, edited(tmp_path, "steps", *FEWER_STEPS), stop=STOP)
+    assert made["verdict"] == "rejected" and made["correct"]["hidden"] is False and shows_no_hidden_case(made)
+    assert "the test stopped after 1 of 3 kinds: an image differs from its original" in made["reasons"]
+    assert len(made["speed"]["kinds"]) == 1

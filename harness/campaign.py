@@ -12,6 +12,7 @@ import json
 import tempfile
 import time
 from contextlib import contextmanager
+from dataclasses import asdict
 from pathlib import Path
 
 from harness import agent, kb, workspace
@@ -183,7 +184,9 @@ class Campaign:
             return "Nothing to submit. The files are the same as the current best.", 1
         with scratch() as work:
             candidate = workspace.export(self.workspace, commit, Path(work) / "candidate")
-            out, result, run = self.evaluate("attempts", candidate, Path(work), caches=self.caches(write=False))
+            stop = {"limits": asdict(self.limits), "rule": asdict(self.rule)}
+            out, result, run = self.evaluate("attempts", candidate, Path(work), caches=self.caches(write=False),
+                                             stop=stop)
         decision = decide(result, self.limits, self.rule)
         record = {"id": out.rsplit("/", 1)[1], "target": self.state["target"], "gpu": self.runner.gpu,
                   "campaign": self.state["id"], "created": time.strftime("%Y-%m-%d %H:%M:%S"),
@@ -204,9 +207,6 @@ class Campaign:
             text.append("The hidden prompt of each kind:\n" + kind_table(speed["kinds"]))
         if result.get("arms", {}).get("candidate", {}).get("status", "ok") != "ok":
             text.append(self.failure(out, result["arms"]["candidate"]))
-        elif decision["verdict"] != "error":
-            text.append("The practice prompt of each kind:\n" + self.practice_table(
-                result, "Each image ran once, so its time includes the first use of its shape."))
         if decision["verdict"] == "kept":
             self.state |= {"best": commit, "streak": 0, "kept": self.state["kept"] + 1}
             self.profile_best()

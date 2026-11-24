@@ -15,6 +15,10 @@ class Rule:
     min_effect: float = 0.01  # the time per image, averaged over the kinds, must go down by at least this
     worst_kind: float = 0.10  # no kind may be slower by more than this
     load_warmup_cap_s: float = 900.0  # load plus practice cases, so that work cannot move out of the timed part
+    # For a test that stops early: a kind that has not run yet is assumed to gain at most reach_factor times the
+    # best gain of a kind so far, and at least reach_floor.
+    reach_floor: float = 0.02
+    reach_factor: float = 1.5
 
 
 def speed(kinds: list[dict], rule: Rule) -> dict:
@@ -35,6 +39,21 @@ def speed(kinds: list[dict], rule: Rule) -> dict:
     return {"kinds": kinds, "improvement": improvement, "slowest_kind": slowest["kind"],
             "slowest_change": slowest["faster"], "best_s": best, "candidate_s": candidate,
             "faster": not reasons, "reasons": reasons}
+
+
+def early_stop(kinds: list[dict], left: int, rule: Rule) -> str | None:
+    """Why a candidate can no longer be faster by the rule, while ``left`` kinds have not run. None while it can.
+
+    ``kinds`` has best_s and candidate_s of each kind that has run, in the order of the runs.
+    """
+    gains = [1 - row["candidate_s"] / row["best_s"] for row in kinds]
+    if gains[-1] < -rule.worst_kind:
+        return f"a kind is more than {rule.worst_kind:.0%} slower"
+    most = min(0.99, max(rule.reach_floor, rule.reach_factor * max(gains)))
+    logs = sum(np.log(1 - gain) for gain in gains) + left * np.log(1 - most)
+    if 1 - np.exp(logs / (len(kinds) + left)) < rule.min_effect:
+        return f"{rule.min_effect:.0%} on average is out of reach"
+    return None
 
 
 def kind_of(case: dict) -> str:
@@ -116,6 +135,9 @@ def decide(result: dict, limits: Limits, rule: Rule = Rule(), arm: str = "candid
     decision["load_warmup"] = {"seconds": warmup, "ok": warmup <= rule.load_warmup_cap_s}
     if not decision["load_warmup"]["ok"]:
         decision["reasons"].append("load plus warmup is over the cap")
+    if stopped := candidate.get("stopped"):  # a test that stopped early is never kept
+        decision["reasons"].append(f"the test stopped after {stopped['kinds']} of {stopped['of']} kinds: "
+                                   f"{stopped['why']}")
     if not decision["reasons"]:
         decision["verdict"] = "kept"
     return decision

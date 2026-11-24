@@ -45,8 +45,9 @@ You make the inference code in this folder faster on one {gpu} GPU, without a ch
   is timed. It shows, for each kind, the difference from the original image and the time against the current best.
   It takes some minutes and it uses the GPU budget, so run it only when its answer can change what you do. More
   kinds take longer.
-- `.harness/bin/submit "<hypothesis>"`: commits the files and runs the full evaluation on every kind: the practice
-  prompt, and then a hidden prompt that is timed.
+- `.harness/bin/submit "<hypothesis>"`: commits the files and runs every kind, the smallest image first. For each
+  kind it warms the shape with an image of 2 steps, then it times a hidden prompt and compares that image with its
+  original. It stops after the first kind at which the commit can no longer be kept.
 - `.harness/bin/git`: use it where you would use `git`, for example `.harness/bin/git diff`. Plain `git` fails in
   this sandbox, because it cannot read the settings in the home folder.
 - `.harness/bin/profile`: the profile of the current best.
@@ -58,8 +59,8 @@ You make the inference code in this folder faster on one {gpu} GPU, without a ch
 - A commit is kept only if it is correct and faster.
 - Correct: every image is the same as its original, within an allowed difference. On the 0 to 255 scale, the average
   difference over the image must be at most {mean:.4g}, and the average difference of the worst 16 x 16 pixel spot
-  must be at most {worst:.4g}. This is checked on every kind, on its practice prompt and on a hidden prompt that
-  you never see. For a hidden prompt you learn only pass or fail.
+  must be at most {worst:.4g}. `check` shows this for a practice prompt. `submit` checks it on every kind, on a
+  hidden prompt that you never see. For a hidden prompt you learn only pass or fail.
 - A change that alters the picture always fails: fewer steps, a step cache, a lower precision, a lower resolution.
 - Faster: the time of the hidden prompt, averaged over the kinds, is lower by at least {min_effect:.0%}. Each kind
   counts the same, whatever its size. Each hidden prompt is used once, so a cache of results for a prompt gains

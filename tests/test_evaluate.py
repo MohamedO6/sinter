@@ -1,8 +1,11 @@
 import json
+from dataclasses import asdict
 
-from conftest import FAST, FEWER_STEPS, base_job, edited
+from conftest import FAST, FAST_BUT_ONE_KIND_SLOW, FEWER_STEPS, base_job, edited
 
 from harness.adapter import starting_code
+from harness.compare import Limits
+from harness.evaluation import rule
 from harness.gpu.evaluate import run_job
 
 
@@ -75,3 +78,30 @@ def test_a_short_warmup_takes_the_place_of_the_practice_image(store, tmp_path):
     assert [run["case"] for run in made["candidate"]["runs"]] == ["hid1", "hid2", "hid3"]
     assert len(made["best"]["runs"]) == 6 and made["best"]["warmup_seconds"] == 0
     assert 0 < made["candidate"]["warmup_seconds"] < sum(run["seconds"] for run in made["best"]["runs"][:3])
+
+
+# No average is out of reach under this rule, so that the timing noise of this machine stops no job.
+STOP = {"limits": asdict(Limits(mean=0.01, worst=0.5)), "rule": asdict(rule("fake")) | {"min_effect": -1.0}}
+
+
+def test_a_job_with_a_stop_rule_runs_kind_by_kind_and_ends_when_the_candidate_cannot_be_kept(store, tmp_path):
+    best = str(starting_code("fake"))
+    made = result(store, tmp_path, arms={"best": best, "candidate": str(edited(tmp_path, "fast", *FAST))}, stop=STOP)
+    candidate = made["arms"]["candidate"]
+    assert [run["case"] for run in candidate["runs"]] == ["hid2", "hid3", "hid1"]  # the smallest image first
+    assert candidate["warmup_seconds"] > 0 and "stopped" not in candidate
+    (tmp_path / "slow").mkdir()
+    slow = str(edited(tmp_path, "one-kind-slow", *FAST_BUT_ONE_KIND_SLOW))
+    candidate = result(store, tmp_path / "slow", arms={"best": best, "candidate": slow}, stop=STOP)["arms"]["candidate"]
+    assert [run["case"] for run in candidate["runs"]] == ["hid2"]
+    assert candidate["stopped"] == {"kinds": 1, "of": 3, "why": "a kind is more than 50% slower"}
+
+
+def test_after_a_hidden_case_a_failure_shows_as_one_on_a_hidden_case(store, tmp_path):
+    # Faster, and it fails on the first image that is 64 pixels wide: the warm-up of the second kind that runs.
+    late = edited(tmp_path, "late", *FAST) / "fakemodel.py"
+    source = late.read_text().replace("        key = int(", "        assert width != 64, prompt\n        key = int(")
+    late.write_text(source)
+    made = result(store, tmp_path, arms={"best": str(starting_code("fake")), "candidate": str(late.parent)}, stop=STOP)
+    candidate = made["arms"]["candidate"]
+    assert [run["case"] for run in candidate["runs"]] == ["hid2"] and candidate["failed_in"] == "hidden"

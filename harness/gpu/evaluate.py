@@ -1,6 +1,7 @@
 """Runs on the GPU box: makes the original images, or runs the arms of an evaluation and measures them.
 
-It writes raw numbers only. The verdict is computed from them elsewhere. Nothing here is specific to one cloud.
+It writes raw numbers only. The verdict is computed from them elsewhere. A job with ``stop`` ends as soon as its
+rule says that the candidate cannot be kept. Nothing here is specific to one cloud.
 
   python -m harness.gpu.evaluate jobs.json
 
@@ -18,6 +19,9 @@ A job is a JSON object, and the file holds one job or a list of jobs:
   save_images      the arms whose images are kept as PNG files (evaluate)
   short_warmup     the arms that warm a kind with the adapter's ``warm`` in place of its practice image (evaluate);
                    such an arm has no practice run, so its practice images are not compared
+  stop             {"limits": ..., "rule": ...}, the allowed difference and the verdict rule (evaluate). With it the
+                   cases run kind by kind, the smallest image first: a short warm-up, then the hidden case. The job
+                   ends after the kind at which the arm "candidate" can no longer be kept against the arm "best".
   repeats          how many times each case runs (originals)
   passes           how many times the hidden cases run (evaluate); more than one is for the final measurement
   load_timeout_s, generate_timeout_s
@@ -49,12 +53,13 @@ from PIL import Image
 
 from harness.adapter import practice_cases
 from harness.cases import Case, loads
-from harness.compare import difference
+from harness.compare import Limits, difference, within
 from harness.gpu.arm import UNPRIVILEGED, Arm
 from harness.store import open_store
+from harness.verdict import Rule, early_stop
 
 DEFAULTS = {"groups": ["practice", "hidden"], "kinds": None, "practice_repeats": 1, "save_images": ["candidate"],
-            "short_warmup": [], "repeats": 2, "passes": 1,
+            "short_warmup": [], "stop": None, "repeats": 2, "passes": 1,
             "load_timeout_s": 600,
             "generate_timeout_s": 300, "release_memory": False, "caches": {}}
 # Where Triton and PyTorch keep compiled kernels, under the home folder of an arm. The cache of the CUDA driver in
@@ -192,6 +197,21 @@ def make_originals(job: dict, store, workdir: Path) -> dict:
     return {name: summary(arm, load, runs, failed_in, arm.log_size())}
 
 
+def stop_reason(job: dict, cases: list[Case], runs: dict[str, list[dict]]) -> str | None:
+    """Why the candidate can no longer be kept, from the hidden cases that have run. None while it can."""
+    limits, rule = Limits(**job["stop"]["limits"]), Rule(**job["stop"]["rule"])
+    group = {case.id: case.group for case in cases}
+    pairs = [(best, candidate) for best, candidate in zip(runs["best"], runs["candidate"])
+             if group[candidate["case"]] == "hidden"]
+    left = sum(case.group == "hidden" for case in cases) - len(pairs)
+    if not left:
+        return None
+    if not within(pairs[-1][1]["diff"], limits):
+        return "an image differs from its original"
+    return early_stop([{"best_s": best["seconds"], "candidate_s": candidate["seconds"]} for best, candidate in pairs],
+                      left, rule)
+
+
 def evaluate(job: dict, store, workdir: Path) -> dict:
     cases = load_cases(job, store)
     arms = [Arm(name, job["target"], Path(code), workdir) for name, code in job["arms"].items()]
@@ -206,40 +226,53 @@ def evaluate(job: dict, store, workdir: Path) -> dict:
     warmups = {arm.name: 0.0 for arm in arms}
     kept = {}  # the images to save. They are saved after the last run, so that the saving disturbs no timing.
     failed_in = {arm.name: None if load else "load" for arm, load in zip(arms, loaded)}
-    public_log_bytes = {}
-    practice = [case for case in cases if case.group == "practice" for _ in range(job["practice_repeats"])]
-    hidden = [case for case in cases if case.group == "hidden"]
-    for index, case in enumerate(practice + hidden * job["passes"]):
+    public_log_bytes, stopped, turns = {}, None, {"practice": 0, "hidden": 0}
+    if job["stop"]:  # kind by kind, the smallest image first; load_cases has put each practice case first
+        order = sorted(cases, key=lambda case: (case.width * case.height, case.kind))
+    else:
+        practice = [case for case in cases if case.group == "practice" for _ in range(job["practice_repeats"])]
+        order = practice + [case for case in cases if case.group == "hidden"] * job["passes"]
+    for case in order:
         alive = [arm for arm in arms if not failed_in[arm.name]]
         if failed_in[arms[0].name] or len(alive) < 2:  # nothing is left to compare with the first arm
             break
         if case.group == "hidden" and not public_log_bytes:
             public_log_bytes = {arm.name: arm.log_size() for arm in arms}
-        for arm in alive if index % 2 == 0 else reversed(alive):  # the arm that goes first alternates
-            if case.group == "practice" and arm.name in job["short_warmup"]:
+        # After the first hidden case, a failure counts as one on a hidden case, and the agent sees no detail of
+        # it: the code under test could carry a hidden prompt into the error of a later practice case.
+        where = "hidden" if public_log_bytes else case.group
+        turns[case.group] += 1
+        for arm in alive if turns[case.group] % 2 else reversed(alive):  # the arm that goes first alternates
+            if case.group == "practice" and (job["stop"] or arm.name in job["short_warmup"]):
                 with spent("generate"):
                     warmed = arm.request({"op": "warm", "case": asdict(case)}, job["generate_timeout_s"])
                 if warmed is None:
-                    failed_in[arm.name] = case.group
+                    failed_in[arm.name] = where
                 else:
                     warmups[arm.name] += warmed["seconds"]
                 continue
             run = run_case(arm, case, job)
             if run is None:
-                failed_in[arm.name] = case.group
+                failed_in[arm.name] = where
                 continue
             image = run.pop("image")
             with spent("compare"):
                 runs[arm.name].append(run | {"case": case.id, "diff": difference(image, originals[case.id])})
             if arm.name in job["save_images"]:
                 kept[f"{job['out']}/images/{arm.name}/{case.id}.png"] = image
+        if job["stop"] and case.group == "hidden" and not any(failed_in.values()):
+            if why := stop_reason(job, cases, runs):
+                stopped = {"kinds": turns["hidden"], "of": sum(case.group == "hidden" for case in cases), "why": why}
+                break
     result = {}
     for arm, load in zip(arms, loaded):
         arm.stop()
         store.put(f"{job['out']}/logs/{arm.name}.log", arm.log_path.read_bytes())
-        # The agent may see the log only up to the end of the practice cases.
+        # The agent may see the log only up to the first hidden case.
         public = public_log_bytes.get(arm.name, arm.log_size())
         result[arm.name] = summary(arm, load, runs[arm.name], failed_in[arm.name], public, warmups[arm.name])
+    if stopped:
+        result["candidate"]["stopped"] = stopped
     save_caches(arms, job, store)
     with spent("save_images"), ThreadPoolExecutor(THREADS) as pool:
         list(pool.map(lambda item: store.put(item[0], to_png(item[1])), kept.items()))

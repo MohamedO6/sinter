@@ -14,7 +14,7 @@ A target has kinds of input: one image size with one prompt length each. A chang
 - The time per image, averaged over the kinds with each kind counting the same, is lower by at least 1%.
 - No kind is more than 10% slower.
 
-The agent tests a change with `check` on the kinds that it names. A `submit` runs every kind. `targets/flux3_klein/README.md` lists the 24 kinds of FLUX 3 Image Klein.
+The agent tests a change with `check` on the kinds that it names. A `submit` runs every kind, the smallest image first: a short warm-up of the shape, then the hidden prompt that is timed and compared. It stops after the first kind at which the change can no longer be kept: an image differs, a kind is more than 10% slower, or 1% on average is out of reach even if every kind that is left gains 1.5 times the best gain so far (and at least 2%). `targets/flux3_klein/README.md` lists the 24 kinds of FLUX 3 Image Klein.
 
 ## Layout
 
