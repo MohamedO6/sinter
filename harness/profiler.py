@@ -84,7 +84,8 @@ def comparison(profiles: dict[str, dict]) -> str:
         return ""
     best, candidate = profiles["best"], profiles["candidate"]
     lines = [f"One profiled image of each arm: kind {candidate.get('kind')}, {candidate['width']}x{candidate['height']}, "
-             "practice prompt. The profiler slows an image, so compare the two columns, not the times of the test.",
+             "practice prompt. The profiler slows an image, so compare the two columns, not the times of the test. "
+             "With the same code in both arms, a row differs by up to about 5 ms.",
              f"{'best ms':>9}{'yours ms':>9}{'diff ms':>9}{'calls':>14}  what"]
 
     def line(name: str, best_s: float | None, candidate_s: float | None, calls: str = "") -> None:

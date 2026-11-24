@@ -216,6 +216,7 @@ def profile_arms(arms: list[Arm], case: Case, job: dict) -> tuple[dict, dict]:
     """One profiled image of ``case`` in each arm: the profiles and the errors, by the name of the arm.
 
     A profile that fails inside the worker leaves the arm running, so the images that follow still count.
+    No trace is written: on the B200 that costs about 2 s more per arm, and the profile itself about 1.6 s.
     """
     profiles, errors = {}, {}
     for arm in arms:
