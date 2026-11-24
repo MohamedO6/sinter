@@ -135,7 +135,10 @@ class ModalRunner:
         secret = modal.Secret.from_dict({key: os.environ[key] for key in AWS_KEYS})
         volume = modal.Volume.from_name(WEIGHTS_VOLUME).read_only()
         start = time.time()
+        # Without a CPU request, Modal promises a sandbox an eighth of a core, and loading and the harness's own work
+        # slow down when the host is busy.
         sandbox = modal.Sandbox.create("bash", "-c", " && ".join(steps), app=app, image=self.image(), gpu=self.gpu,
+                                       cpu=runtime(self.target).get("cpu"),
                                        volumes={"/weights": volume}, secrets=[secret], timeout=self.timeout_s,
                                        env={"WEIGHTS_DIR": "/weights"})
         log = ""
