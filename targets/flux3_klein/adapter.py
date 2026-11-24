@@ -70,7 +70,7 @@ class Target(Base):
         self.pipeline.generate(MODEL, case.prompt, [], case.width, case.height, WARM_STEPS, None, case.seed)
         self.sync()
 
-    def profile(self, case: Case, trace_path: str) -> dict:
+    def profile(self, case: Case, trace_path: str | None) -> dict:
         from harness.gpu.torch_profile import profile
 
         return profile(lambda: self.generate(case), self.sync, trace_path, rest="denoise")

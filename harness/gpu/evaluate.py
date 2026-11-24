@@ -26,6 +26,9 @@ A job is a JSON object, and the file holds one job or a list of jobs:
                    ``practice_repeats`` times, as whole images that are compared. The job ends there if an image
                    differs or the candidate is slower than the rule allows. Then every kind runs, these kinds first
                    and with no further warm-up.
+  profile          a kind (evaluate). After the last whole practice image and before any hidden case, each arm
+                   makes one more image of the practice case of this kind, under the profiler. That image is not
+                   timed and not compared. The profiles go to the store as ``profiles/<arm>.json``.
   repeats          how many times each case runs (originals)
   passes           how many times the hidden cases run (evaluate); more than one is for the final measurement
   load_timeout_s, generate_timeout_s
@@ -64,7 +67,7 @@ from harness.store import open_store
 from harness.verdict import Rule, early_stop, gate, timed
 
 DEFAULTS = {"groups": ["practice", "hidden"], "kinds": None, "practice_repeats": 1, "save_images": ["candidate"],
-            "short_warmup": [], "stop": None, "quick": [], "repeats": 2, "passes": 1,
+            "short_warmup": [], "stop": None, "quick": [], "profile": None, "repeats": 2, "passes": 1,
             "load_timeout_s": 600,
             "generate_timeout_s": 300, "release_memory": False, "caches": {}}
 # Where Triton and PyTorch keep compiled kernels, under the home folder of an arm. The cache of the CUDA driver in
@@ -209,6 +212,23 @@ def make_originals(job: dict, store, workdir: Path) -> dict:
     return {name: summary(arm, load, runs, failed_in, arm.log_size())}
 
 
+def profile_arms(arms: list[Arm], case: Case, job: dict) -> tuple[dict, dict]:
+    """One profiled image of ``case`` in each arm: the profiles and the errors, by the name of the arm.
+
+    A profile that fails inside the worker leaves the arm running, so the images that follow still count.
+    """
+    profiles, errors = {}, {}
+    for arm in arms:
+        with spent("profile"):
+            made = arm.request({"op": "profile", "case": asdict(case), "trace": None}, job["generate_timeout_s"])
+        if made is None or "failed" in made:
+            errors[arm.name] = arm.error if made is None else made["failed"]
+        else:
+            profiles[arm.name] = made | {"case": case.id, "kind": case.kind, "width": case.width,
+                                         "height": case.height}
+    return profiles, errors
+
+
 def gate_reason(job: dict, runs: dict[str, list[dict]]) -> str | None:
     """Why the job ends after its quick stage, from the runs of that stage. None when it goes on."""
     limits, rule = Limits(**job["stop"]["limits"]), Rule(**job["stop"]["rule"])
@@ -252,6 +272,7 @@ def evaluate(job: dict, store, workdir: Path) -> dict:
     kept = {}  # the images to save. They are saved after the last run, so that the saving disturbs no timing.
     failed_in = {arm.name: None if load else "load" for arm, load in zip(arms, loaded)}
     public_log_bytes, stopped, packed, turns = {}, None, None, {"practice": 0, "hidden": 0}
+    profiles, profile_errors = {}, {}
     practice = [case for case in cases if case.group == "practice" and (not job["stop"] or case.kind in job["quick"])
                 for _ in range(job["practice_repeats"])]  # the cases that run as whole images, before any hidden case
     if job["stop"]:  # then kind by kind, the smallest image first; load_cases has put each practice case first
@@ -289,6 +310,12 @@ def evaluate(job: dict, store, workdir: Path) -> dict:
                 runs[arm.name].append(run | {"case": case.id, "diff": difference(image, originals[case.id])})
             if arm.name in job["save_images"]:
                 kept[f"{job['out']}/images/{arm.name}/{case.id}.png"] = image
+        profiled = [c for c in practice if c.kind == job["profile"]][:1] if position == len(practice) - 1 else []
+        if profiled and not any(failed_in.values()):
+            profiles, profile_errors = profile_arms(arms, profiled[0], job)
+            for arm in arms:
+                if arm.status != "ok":
+                    failed_in[arm.name] = where
         if job["stop"] and not any(failed_in.values()):
             quick_done = position == len(practice) - 1
             if quick_done:
@@ -306,6 +333,11 @@ def evaluate(job: dict, store, workdir: Path) -> dict:
         # The agent may see the log only up to the first hidden case.
         public = public_log_bytes.get(arm.name, arm.log_size())
         result[arm.name] = summary(arm, load, runs[arm.name], failed_in[arm.name], public, warmups[arm.name])
+        if arm.name in profiles:
+            profile = profiles[arm.name] | {"device": load["device"]}
+            store.put(f"{job['out']}/profiles/{arm.name}.json", json.dumps(profile, indent=1).encode())
+        if arm.name in profile_errors:
+            result[arm.name]["profile_error"] = profile_errors[arm.name]
     if stopped:
         result["candidate"]["stopped"] = stopped
     if packed is not None or "hidden" not in job["groups"]:
@@ -329,12 +361,12 @@ def make_profile(job: dict, store, workdir: Path) -> dict:
     arm.stop()
     save_caches([arm], job, store)
     store.put(f"{job['out']}/logs/{name}.log", arm.log_path.read_bytes())
-    if profile:
+    if profile and "failed" not in profile:
         profile |= {"case": case.id, "width": case.width, "height": case.height, "device": load["device"]}
         store.put(f"{job['out']}/profile.json", json.dumps(profile, indent=1).encode())
     if trace.exists():
         store.put(f"{job['out']}/trace.json.gz", gzip.compress(trace.read_bytes()))
-    return {name: summary(arm, load, [], None if profile else "practice", arm.log_size())}
+    return {name: summary(arm, load, [], None if profile and "failed" not in profile else "practice", arm.log_size())}
 
 
 def cache_files(arm: Arm) -> int:

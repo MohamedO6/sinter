@@ -3,10 +3,11 @@ from dataclasses import asdict
 
 from conftest import FAST, FAST_BUT_ONE_KIND_SLOW, FEWER_STEPS, base_job, edited
 
-from harness.adapter import starting_code
+from harness.adapter import Target, practice_cases, starting_code
 from harness.compare import Limits
 from harness.evaluation import rule
 from harness.gpu.evaluate import run_job
+from harness.gpu.worker import handle
 
 
 def result(store, tmp_path, **fields) -> dict:
@@ -127,3 +128,34 @@ def test_after_a_hidden_case_a_failure_shows_as_one_on_a_hidden_case(store, tmp_
     made = result(store, tmp_path, arms={"best": str(starting_code("fake")), "candidate": str(late.parent)}, stop=STOP)
     candidate = made["arms"]["candidate"]
     assert [run["case"] for run in candidate["runs"]] == ["hid2"] and candidate["failed_in"] == "hidden"
+
+
+def test_each_arm_profiles_one_practice_image_before_any_hidden_case(store, tmp_path):
+    never = STOP | {"rule": STOP["rule"] | {"worst_kind": 10.0, "gate_slower": 10.0}}  # no timing stops this job
+    loud = edited(tmp_path, "loud", "        key = int(", "        print(prompt, flush=True)\n        key = int(")
+    arms = {"best": str(starting_code("fake")), "candidate": str(loud)}
+    made = result(store, tmp_path, arms=arms, quick=["2", "1"], stop=never, practice_repeats=3, profile="2")
+    candidate = made["arms"]["candidate"]
+    assert [run["case"] for run in candidate["runs"]] == ["p1"] * 3 + ["p2"] * 3 + ["hid2", "hid1", "hid3"]
+    assert "profile_error" not in candidate and made["harness_seconds"]["profile"] > 0
+    for arm in ("best", "candidate"):
+        profile = json.loads(store.get(f"attempt/profiles/{arm}.json"))
+        assert (profile["case"], profile["kind"], profile["width"]) == ("p2", "2", 128) and profile["total_seconds"] > 0
+    prompts = {case.id: case.prompt for case in practice_cases("fake")}
+    public = store.get("attempt/logs/candidate.log")[:candidate["public_log_bytes"]].decode().splitlines()
+    assert public == [prompts["p1"]] * 3 + [prompts["p2"]] * 4  # the profiled image is the last
+
+    (tmp_path / "quick").mkdir()
+    made = result(store, tmp_path / "quick", arms=arms, groups=["practice"], kinds=["3"], practice_repeats=3,
+                  profile="3")
+    assert [run["case"] for run in made["arms"]["candidate"]["runs"]] == ["p3"] * 3
+    assert json.loads(store.get("attempt/profiles/candidate.json"))["case"] == "p3"
+
+
+def test_a_profile_that_fails_leaves_the_worker_running():
+    class Broken(Target):
+        def profile(self, case, trace_path):
+            raise RuntimeError("no profiler here")
+
+    case = asdict(practice_cases("fake")[0])
+    assert "no profiler here" in handle(Broken(), None, {"op": "profile", "case": case, "trace": None})["failed"]

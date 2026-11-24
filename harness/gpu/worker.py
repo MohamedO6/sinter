@@ -45,8 +45,12 @@ def handle(target: Target, code: Path, request: dict) -> dict:
         target.sync()
         return {"seconds": time.perf_counter() - start}
     if request["op"] == "profile":
-        return target.profile(Case(**request["case"]), request["trace"]) | {
-            "peak_memory_bytes": target.peak_memory_bytes()}
+        try:
+            profile = target.profile(Case(**request["case"]), request["trace"])
+        except Exception:  # the process goes on: a profile is no part of what the code under test must do
+            traceback.print_exc()
+            return {"failed": traceback.format_exc(limit=8)}
+        return profile | {"peak_memory_bytes": target.peak_memory_bytes()}
     raise ValueError(f"unknown request: {request['op']}")
 
 

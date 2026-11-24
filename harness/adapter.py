@@ -38,8 +38,8 @@ class Target:
         """The peak GPU memory of the last generate call."""
         return 0
 
-    def profile(self, case: Case, trace_path: str) -> dict:
-        """A profile of one generate call. The default has the stage times only."""
+    def profile(self, case: Case, trace_path: str | None) -> dict:
+        """A profile of one generate call. The default has the stage times only. A trace is written when a path is given."""
         self.generate(case)
         stages = [{"name": name, "seconds": seconds} for name, seconds in self.stage_seconds().items()]
         return {"total_seconds": sum(stage["seconds"] for stage in stages), "stages": stages}
