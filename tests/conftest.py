@@ -1,3 +1,4 @@
+import os
 import shutil
 from pathlib import Path
 
@@ -26,6 +27,14 @@ def edited(tmp_path: Path, name: str, old: str, new: str) -> Path:
     assert old in source
     (code / "fakemodel.py").write_text(source.replace(old, new))
     return code
+
+
+@pytest.fixture(autouse=True)
+def reachable_tmp_path(tmp_path):
+    """As root, an arm runs the code under test as another user, which must reach the folders of the test."""
+    if os.geteuid() == 0:
+        for folder in (tmp_path, *tmp_path.parents[:2]):  # pytest makes these three for the owner only
+            folder.chmod(0o755)
 
 
 @pytest.fixture
