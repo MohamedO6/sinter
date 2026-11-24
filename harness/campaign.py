@@ -23,7 +23,7 @@ from harness.briefing import briefing
 from harness.config import QUICK_REPEATS, STEPS_PER_CHANGE, TESTS_PER_ITERATION
 from harness.evaluation import evaluation_job, limits, read_result
 from harness.evaluation import rule as target_rule
-from harness.profiler import profile_job, read_profile, summary
+from harness.profiler import comparison, profile_job, read_profile, read_test_profiles, summary
 from harness.records import attempts, new_id, write_attempt
 from harness.store import open_store
 from harness.verdict import Rule, decide, kind_table, practice_report
@@ -149,15 +149,21 @@ class Campaign:
         lines.append(f"Allowed: mean {self.limits.mean:.4g}, worst {self.limits.worst:.4g}. {times}")
         return "\n".join(lines)
 
+    def profile_answer(self, out: str) -> str:
+        """The profiles of the two arms of a test, side by side, and how to read them again."""
+        text = comparison(read_test_profiles(self.store, out))
+        return f"{text}\nRead this again with `.harness/bin/kb profile {out.rsplit('/', 1)[1]}`." if text else ""
+
     def quick_answer(self, out: str, result: dict) -> tuple[str, int]:
-        """What the agent sees of the practice cases of a test."""
+        """What the agent sees of the practice cases of a test, with the profiles of the two arms."""
         if "harness_error" in result or result["arms"]["best"]["status"] != "ok":
             return "The harness failed. This is not a fault of your change. Try again.", 1
         arm = result["arms"]["candidate"]
         if arm["status"] != "ok" and arm["failed_in"] != "hidden":
             return self.failure(out, arm), 1
-        return self.practice_table(result, f"Each image ran {QUICK_REPEATS} times. The time is the mean of the runs "
-                                           "after the first."), 0
+        table = self.practice_table(result, f"Each image ran {QUICK_REPEATS} times. The time is the mean of the runs "
+                                            "after the first.")
+        return "\n\n".join(part for part in (table, self.profile_answer(out)) if part), 0
 
     def record(self, attempt: str, commit: str, verdict: str, reasons: list[str], decision: dict, run: dict,
                hypothesis: str | None = None) -> dict:
@@ -237,7 +243,7 @@ class Campaign:
             with scratch() as work:
                 candidate = workspace.snapshot(self.workspace, Path(work) / "candidate")
                 out, result, _ = self.evaluate("checks", candidate, Path(work), groups=["practice"], kinds=kinds,
-                                               practice_repeats=QUICK_REPEATS, caches=self.caches())
+                                               practice_repeats=QUICK_REPEATS, profile=kinds[0], caches=self.caches())
             return self.quick_answer(out, result)
         if not workspace.is_clean(self.workspace):
             if not hypothesis:
@@ -252,7 +258,7 @@ class Campaign:
             candidate = workspace.export(self.workspace, commit, Path(work) / "candidate")
             stop = {"limits": asdict(self.limits), "rule": asdict(self.rule)}
             out, result, run = self.evaluate("attempts", candidate, Path(work), quick=kinds, stop=stop,
-                                             practice_repeats=QUICK_REPEATS, caches=self.caches())
+                                             practice_repeats=QUICK_REPEATS, profile=kinds[0], caches=self.caches())
         quick, code = self.quick_answer(out, result)
         stopped = result.get("arms", {}).get("candidate", {}).get("stopped") or {}
         if code or stopped.get("stage") == "quick":  # no verdict: the iteration goes on

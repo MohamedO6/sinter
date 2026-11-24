@@ -5,6 +5,7 @@
   kb search <words>        the sections that match the words best
   kb attempts [<sql>]      past attempts; the table is named "attempts"
   kb diff <attempt id>     the change of one past attempt
+  kb profile <test id>     the profiles of the two arms of one past test, side by side
 """
 
 import json
@@ -13,6 +14,7 @@ import tempfile
 from pathlib import Path
 
 from harness import records
+from harness.profiler import comparison, read_test_profiles
 from harness.config import ROOT
 
 PAGES = ROOT / "knowledge"
@@ -98,6 +100,15 @@ def diff(store, target: str, attempt: str) -> str:
     return store.get(key).decode() if re.fullmatch(r"[\w-]+", attempt) and store.exists(key) else f"No attempt {attempt}."
 
 
+def profile(store, target: str, test: str) -> str:
+    """A test that gave a verdict is under attempts/, and a test with --quick under checks/."""
+    if re.fullmatch(r"[\w-]+", test):
+        for what in ("attempts", "checks"):
+            if text := comparison(read_test_profiles(store, f"{what}/{target}/{test}")):
+                return text
+    return f"No profile of a test {test}."
+
+
 def answer(arguments: list[str], store, target: str) -> str:
     match arguments:
         case ["index"]:
@@ -110,4 +121,6 @@ def answer(arguments: list[str], store, target: str) -> str:
             return attempts(store, target, " ".join(sql) or None)
         case ["diff", attempt]:
             return diff(store, target, attempt)
+        case ["profile", test]:
+            return profile(store, target, test)
     return __doc__

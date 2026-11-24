@@ -58,6 +58,9 @@ def test_a_good_change_is_kept_and_profiled(campaign, tmp_path):
     assert report["tested"].strip().endswith("Verdict: kept. This iteration is over. Stop now.")
     assert "The practice prompts of the quick stage:" in report["tested"]
     assert "Each image ran 3 times" in report["tested"]
+    assert "One profiled image of each arm: kind 1, 96x96" in report["tested"]
+    assert "One profiled image of each arm: kind 2, 128x64" in report["chosen"]
+    assert "stage generate" in report["quick"] and "kb profile" in report["quick"]
     assert "96x96" in report["quick"] and "128x64" not in report["quick"]  # no argument means the first kind
     assert "128x64" in report["chosen"] and "64x128" in report["chosen"] and "96x96" not in report["chosen"]
     assert "No kind 9" in report["unknown"] and campaign.tests == 3
@@ -68,6 +71,10 @@ def test_a_good_change_is_kept_and_profiled(campaign, tmp_path):
     assert record["verdict"] == "kept" and record["hypothesis"] == "compute each row once"
     assert record["special_note"] == "the row loop ran four times" and record["parent"] == state["base"]
     assert "if True" in campaign.store.get(f"attempts/fake/{record['id']}/change.diff").decode()
+    assert "kind 1, 96x96" in campaign.answer({"command": "kb", "arguments": ["profile", record["id"]]})[0]
+    check = report["chosen"].rsplit("kb profile ", 1)[1].split("`")[0]
+    assert "kind 2, 128x64" in campaign.answer({"command": "kb", "arguments": ["profile", check]})[0]
+    assert "No profile" in campaign.answer({"command": "kb", "arguments": ["profile", "../x"]})[0]
 
     final = campaign.finish(passes=3)
     assert len(final["decision"]["speed"]["kinds"]) == 3 and final["decision"]["correct"]["hidden"]
