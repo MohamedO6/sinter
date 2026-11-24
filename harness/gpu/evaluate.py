@@ -16,6 +16,8 @@ A job is a JSON object, and the file holds one job or a list of jobs:
   originals        the store prefix of the original images
   out              the store prefix of this job's outputs
   save_images      the arms whose images are kept as PNG files (evaluate)
+  short_warmup     the arms that warm a kind with the adapter's ``warm`` in place of its practice image (evaluate);
+                   such an arm has no practice run, so its practice images are not compared
   repeats          how many times each case runs (originals)
   passes           how many times the hidden cases run (evaluate); more than one is for the final measurement
   load_timeout_s, generate_timeout_s
@@ -52,7 +54,7 @@ from harness.gpu.arm import UNPRIVILEGED, Arm
 from harness.store import open_store
 
 DEFAULTS = {"groups": ["practice", "hidden"], "kinds": None, "practice_repeats": 1, "save_images": ["candidate"],
-            "repeats": 2, "passes": 1,
+            "short_warmup": [], "repeats": 2, "passes": 1,
             "load_timeout_s": 600,
             "generate_timeout_s": 300, "release_memory": False, "caches": {}}
 # Where Triton and PyTorch keep compiled kernels, under the home folder of an arm. The cache of the CUDA driver in
@@ -155,9 +157,12 @@ def run_case(arm: Arm, case: Case, job: dict) -> dict | None:
     return answer
 
 
-def summary(arm: Arm, load: dict | None, runs: list[dict], failed_in: str | None, public_log_bytes: int) -> dict:
+def summary(arm: Arm, load: dict | None, runs: list[dict], failed_in: str | None, public_log_bytes: int,
+            warmup_seconds: float = 0.0) -> dict:
+    """``warmup_seconds`` is the time of the short warm-ups. A practice image that warms a kind is in ``runs``."""
     return {"status": arm.status, "error": arm.error, "failed_in": failed_in, "load_seconds": load and load["seconds"],
-            "device": load and load.get("device"), "public_log_bytes": public_log_bytes, "runs": runs}
+            "device": load and load.get("device"), "public_log_bytes": public_log_bytes, "runs": runs,
+            "warmup_seconds": warmup_seconds}
 
 
 def make_originals(job: dict, store, workdir: Path) -> dict:
@@ -198,6 +203,7 @@ def evaluate(job: dict, store, workdir: Path) -> dict:
             originals = dict(zip([case.id for case in cases], pool.map(original, cases)))
         loaded = [future.result() for future in loading]
     runs = {arm.name: [] for arm in arms}
+    warmups = {arm.name: 0.0 for arm in arms}
     kept = {}  # the images to save. They are saved after the last run, so that the saving disturbs no timing.
     failed_in = {arm.name: None if load else "load" for arm, load in zip(arms, loaded)}
     public_log_bytes = {}
@@ -210,6 +216,14 @@ def evaluate(job: dict, store, workdir: Path) -> dict:
         if case.group == "hidden" and not public_log_bytes:
             public_log_bytes = {arm.name: arm.log_size() for arm in arms}
         for arm in alive if index % 2 == 0 else reversed(alive):  # the arm that goes first alternates
+            if case.group == "practice" and arm.name in job["short_warmup"]:
+                with spent("generate"):
+                    warmed = arm.request({"op": "warm", "case": asdict(case)}, job["generate_timeout_s"])
+                if warmed is None:
+                    failed_in[arm.name] = case.group
+                else:
+                    warmups[arm.name] += warmed["seconds"]
+                continue
             run = run_case(arm, case, job)
             if run is None:
                 failed_in[arm.name] = case.group
@@ -225,7 +239,7 @@ def evaluate(job: dict, store, workdir: Path) -> dict:
         store.put(f"{job['out']}/logs/{arm.name}.log", arm.log_path.read_bytes())
         # The agent may see the log only up to the end of the practice cases.
         public = public_log_bytes.get(arm.name, arm.log_size())
-        result[arm.name] = summary(arm, load, runs[arm.name], failed_in[arm.name], public)
+        result[arm.name] = summary(arm, load, runs[arm.name], failed_in[arm.name], public, warmups[arm.name])
     save_caches(arms, job, store)
     with spent("save_images"), ThreadPoolExecutor(THREADS) as pool:
         list(pool.map(lambda item: store.put(item[0], to_png(item[1])), kept.items()))

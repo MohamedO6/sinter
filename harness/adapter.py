@@ -22,6 +22,11 @@ class Target:
         """The image of ``case``: uint8, height x width x 3."""
         raise NotImplementedError
 
+    def warm(self, case: Case) -> None:
+        """Does the one-time work for the size and the text length of ``case``, so that the next image of that
+        shape is not slower than a later one. The default makes the whole image."""
+        self.generate(case)
+
     def sync(self) -> None:
         """Waits until the GPU work that is queued is done, so that a wall-clock time is correct."""
 

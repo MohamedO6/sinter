@@ -67,3 +67,11 @@ def test_a_failed_arm_does_not_stop_the_other_arms(store, tmp_path):
     arms = {"best": str(starting_code("fake")), "broken": str(broken), "fast": str(edited(tmp_path, "fast", *FAST))}
     made = result(store, tmp_path, arms=arms, save_images=[])["arms"]
     assert made["broken"]["status"] == "crash" and len(made["fast"]["runs"]) == len(made["best"]["runs"]) == 6
+
+
+def test_a_short_warmup_takes_the_place_of_the_practice_image(store, tmp_path):
+    arms = {"best": str(starting_code("fake")), "candidate": str(starting_code("fake"))}
+    made = result(store, tmp_path, arms=arms, short_warmup=["candidate"])["arms"]
+    assert [run["case"] for run in made["candidate"]["runs"]] == ["hid1", "hid2", "hid3"]
+    assert len(made["best"]["runs"]) == 6 and made["best"]["warmup_seconds"] == 0
+    assert 0 < made["candidate"]["warmup_seconds"] < sum(run["seconds"] for run in made["best"]["runs"][:3])

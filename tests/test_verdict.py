@@ -40,9 +40,9 @@ def test_each_kind_counts_the_same_whatever_its_time():
     assert verdict["improvement"] == pytest.approx(1 - 0.5 ** 0.5)
 
 
-def decision(store, tmp_path, candidate) -> dict:
+def decision(store, tmp_path, candidate, **fields) -> dict:
     arms = {"best": str(starting_code("fake")), "candidate": str(candidate)}
-    run_job(base_job(store, mode="evaluate", arms=arms, out="attempt"), tmp_path)
+    run_job(base_job(store, mode="evaluate", arms=arms, out="attempt", **fields), tmp_path)
     return decide(json.loads(store.get("attempt/result.json")), LIMITS, RULE)
 
 
@@ -79,3 +79,9 @@ def test_a_crash_is_rejected_with_its_error(store, tmp_path):
     broken = edited(tmp_path, "broken", "STEPS = 8", "STEPS = 8\nraise RuntimeError('broken on purpose')")
     made = decision(store, tmp_path, broken)
     assert made["verdict"] == "rejected" and "broken on purpose" in made["candidate_error"]
+
+
+def test_short_warmups_count_as_warmup_and_give_no_practice_rows(store, tmp_path):
+    made = decision(store, tmp_path, edited(tmp_path, "fast", *FAST), short_warmup=["best", "candidate"])
+    load = json.loads(store.get("attempt/result.json"))["arms"]["candidate"]["load_seconds"]
+    assert made["verdict"] == "kept" and made["practice"] == [] and made["load_warmup"]["seconds"] > load

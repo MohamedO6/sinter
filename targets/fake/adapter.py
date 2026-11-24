@@ -27,5 +27,8 @@ class Target(Base):
         self.seconds = time.perf_counter() - start
         return image
 
+    def warm(self, case: Case) -> None:
+        self.pipeline.generate(case.prompt, case.seed, case.width, case.height, steps=1)
+
     def stage_seconds(self) -> dict[str, float]:
         return {"generate": self.seconds}

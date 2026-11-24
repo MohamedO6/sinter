@@ -38,6 +38,12 @@ def handle(target: Target, code: Path, request: dict) -> dict:
         if request.get("release_memory"):
             target.release_memory()
         return answer
+    if request["op"] == "warm":
+        target.sync()
+        start = time.perf_counter()
+        target.warm(Case(**request["case"]))
+        target.sync()
+        return {"seconds": time.perf_counter() - start}
     if request["op"] == "profile":
         return target.profile(Case(**request["case"]), request["trace"]) | {
             "peak_memory_bytes": target.peak_memory_bytes()}

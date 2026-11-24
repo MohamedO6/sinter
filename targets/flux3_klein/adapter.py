@@ -17,6 +17,7 @@ from harness.adapter import Target as Base
 from harness.cases import Case
 
 MODEL, STEPS = "distilled", 16
+WARM_STEPS = 2  # the first step records what a shape needs, and the second step uses it
 WEIGHTS_ENV = "WEIGHTS_DIR"  # the folder that holds flux-3-image-klein/
 WATCHED = (("text_encode", "text_encoder", "encode"), ("decode", "autoencoder", "decode"))
 
@@ -64,6 +65,10 @@ class Target(Base):
         self.sync()
         self.total = time.perf_counter() - start
         return np.asarray(image.convert("RGB"))
+
+    def warm(self, case: Case) -> None:
+        self.pipeline.generate(MODEL, case.prompt, [], case.width, case.height, WARM_STEPS, None, case.seed)
+        self.sync()
 
     def profile(self, case: Case, trace_path: str) -> dict:
         from harness.gpu.torch_profile import profile

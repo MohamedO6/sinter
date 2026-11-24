@@ -111,7 +111,8 @@ def decide(result: dict, limits: Limits, rule: Rule = Rule(), arm: str = "candid
              for row in hidden_report(result, limits, arm)]
     decision["speed"] = speed(kinds, rule)
     decision["reasons"] += decision["speed"]["reasons"]
-    warmup = candidate["load_seconds"] + sum(c["seconds"] for _, c in pairs if group(c) == "practice")
+    warmup = candidate["load_seconds"] + candidate.get("warmup_seconds", 0.0) \
+        + sum(c["seconds"] for _, c in pairs if group(c) == "practice")
     decision["load_warmup"] = {"seconds": warmup, "ok": warmup <= rule.load_warmup_cap_s}
     if not decision["load_warmup"]["ok"]:
         decision["reasons"].append("load plus warmup is over the cap")
