@@ -93,6 +93,35 @@ if triton is not None:
         tl.store(var_ptr + g, tl.sum(acc, axis=0) / total)
 
 
+if triton is not None:
+    # Nearest-neighbour 2x upsample of a channels_last (H*W, C) map: each program copies BP input pixels to their four
+    # output pixels.
+    @triton.jit(do_not_specialize=["P"])
+    def _upsample2x_nhwc(x_ptr, y_ptr, P, W, C: tl.constexpr, BP: tl.constexpr):
+        rows = tl.program_id(0).to(tl.int64) * BP + tl.arange(0, BP)
+        valid = rows < P
+        cols = tl.arange(0, C)
+        x = tl.load(x_ptr + rows[:, None] * C + cols[None, :], mask=valid[:, None], other=0.0)
+        h = rows // W
+        base = (2 * h * (2 * W) + 2 * (rows - h * W)) * C
+        for k in tl.static_range(4):
+            off = base + ((k // 2) * 2 * W + (k % 2)) * C
+            tl.store(y_ptr + off[:, None] + cols[None, :], x, mask=valid[:, None])
+
+
+def _upsample_nhwc(x: Tensor) -> Tensor | None:
+    """F.interpolate(x, scale_factor=2.0, mode="nearest") of a batch-1 channels_last fp32 map, or None when the kernel
+    does not apply."""
+    n, c, h, w = x.shape
+    nhwc = x.permute(0, 2, 3, 1)
+    if triton is None or n != 1 or not nhwc.is_contiguous() or c > 512 or (c & (c - 1)):
+        return None
+    out = torch.empty(1, c, 2 * h, 2 * w, device=x.device, dtype=x.dtype, memory_format=torch.channels_last)
+    bp = max(1, 8192 // c)
+    _upsample2x_nhwc[(-(-h * w // bp),)](nhwc, out, h * w, w, C=c, BP=bp, num_warps=4)
+    return out
+
+
 def _group_stats_nhwc(x: Tensor, groups: int, bias: Tensor | None = None) -> tuple[Tensor, Tensor] | None:
     """(var, mean) of shape (1, groups, 1) of a batch-1 channels_last fp32 map (plus bias per channel), or None when the
     kernels do not apply."""
@@ -159,7 +188,9 @@ class Upsample(nn.Module):
         self.conv = nn.Conv2d(channels, channels, 3, padding=1)
 
     def forward(self, x: Tensor) -> Tensor:
-        return self.conv(F.interpolate(x, scale_factor=2.0, mode="nearest"))
+        up = _upsample_nhwc(x) if x.is_cuda and x.dtype == torch.float32 and x.dim() == 4 and not x.is_contiguous() \
+            and x.is_contiguous(memory_format=torch.channels_last) else None
+        return self.conv(up if up is not None else F.interpolate(x, scale_factor=2.0, mode="nearest"))
 
 
 class Downsample(nn.Module):
