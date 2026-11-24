@@ -1,19 +1,42 @@
 """Qwen3-VL-4B as text encoder """
 
 import math
+from contextlib import contextmanager
 
 import torch
 from torch import Tensor
-from transformers import AutoProcessor, Qwen3VLForConditionalGeneration
+from transformers import AutoProcessor, Qwen3VLForConditionalGeneration, initialization
 
 OUTPUT_LAYERS = (4, 8, 12, 16, 20, 24, 28, 32)
 MAX_LENGTH = 4096
 PAD_MULTIPLE = 80
 
 
+@contextmanager
+def no_random_draw():
+    """Turns off the random draw of the weight initialization in transformers, for a model whose checkpoint is whole.
+
+    transformers 5.8.1 ends ``from_pretrained`` with a pass that gives values to what the checkpoint lacks. For a
+    bf16 weight of a linear or convolution layer it makes a float32 copy, draws random values into the copy and
+    drops it. That takes about 16 s and changes nothing in the model. The rest of the pass stays on: it fills
+    the rotary position tables, which no checkpoint holds.
+    """
+    draw = initialization.TORCH_INIT_FUNCTIONS["normal_"]
+    initialization.TORCH_INIT_FUNCTIONS["normal_"] = lambda tensor, *args, **kwargs: tensor
+    try:
+        yield
+    finally:
+        initialization.TORCH_INIT_FUNCTIONS["normal_"] = draw
+
+
 class TextEncoder:
     def __init__(self, path: str, device: str = "cuda"):
-        self.model = Qwen3VLForConditionalGeneration.from_pretrained(path, torch_dtype=torch.bfloat16).to(device).eval()
+        with no_random_draw():
+            model, loaded = Qwen3VLForConditionalGeneration.from_pretrained(path, torch_dtype=torch.bfloat16,
+                                                                             output_loading_info=True)
+        if loaded["missing_keys"]:  # with the draw off, such a weight would have no value
+            raise RuntimeError(f"the text encoder checkpoint lacks {sorted(loaded['missing_keys'])[:5]}")
+        self.model = model.to(device).eval()
         self.processor = AutoProcessor.from_pretrained(path)
         self.processor.tokenizer.padding_side = "right"
         self.device = device
