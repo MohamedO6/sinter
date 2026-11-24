@@ -77,6 +77,20 @@ _quantize4 = torch.cuda.jiterator._create_jit_fn(_QUANTIZE4)
 
 
 if triton is not None:
+    # x / scale rounded to nearest even as the IEEE division does, then the E4M3 byte. The reciprocal is the correctly
+    # rounded 1 / scale, computed once per row (rcp); then q = x * rcp and one fused residual correction give the
+    # correctly rounded quotient (Markstein), in three instructions instead of the division sequence. x is rounded to
+    # bf16 first. The conversion is cvt.rn.satfinite.e4m3x2.f32 (nearest even; the clamp to +-448 is done before it).
+    @triton.jit
+    def _encode_e4m3(x, scale, rcp):
+        xb = x.to(tl.bfloat16).to(tl.float32)
+        q0 = xb * rcp
+        q = tl.fma(tl.fma(-q0, scale, xb), rcp, q0)
+        q = tl.minimum(tl.maximum(q, -448.0), 448.0)
+        return q.to(tl.float8e4nv).to(tl.uint8, bitcast=True)
+
+
+if triton is not None:
     # The whole of quantize_rows for fp32 rows that stand for bf16 values, one program per row: the peak of the row,
     # its scale (bf16 rounding, the multiplication by fp32(1 / 448) that aten::div does for a scalar divisor, the
     # 1e-12 floor) and the E4M3 bytes of quantize4. The row is read from memory once and no reduction, cast or
@@ -92,18 +106,9 @@ if triton is not None:
         p = ((p + 0x7FFF + ((p >> 16) & 1)) >> 16) << 16
         scale = tl.maximum(p.to(tl.float32, bitcast=True) * 0.002232142857142857, 1e-12)
         tl.store(scale_ptr + row, scale)
+        rcp = tl.div_rn(scale * 0.0 + 1.0, scale)
         for i in range(0, K, BLOCK):
-            u = tl.load(x_ptr + offsets + i).to(tl.uint32, bitcast=True)
-            u = ((u + 0x7FFF + ((u >> 16) & 1)) >> 16) << 16
-            q = tl.div_rn(u.to(tl.float32, bitcast=True), scale)  # the IEEE division; `/` is div.full here
-            q = tl.minimum(tl.maximum(q, -448.0), 448.0)
-            f = q.to(tl.uint32, bitcast=True)
-            sign = f & 0x80000000
-            f = f & 0x7FFFFFFF
-            small = ((f.to(tl.float32, bitcast=True) + 16384.0).to(tl.uint32, bitcast=True) - 0x46800000) & 0xFF
-            normal = (((f | 0x80000000) - 0x3C000000 + 0x7FFFF + ((f >> 20) & 1)) >> 20) & 0xFF
-            e = tl.where(f >= 0x43F00000, 0x7F, tl.where(f < 0x3C800000, small, normal))
-            tl.store(q_ptr + offsets + i, (e | (sign >> 24)).to(tl.uint8))
+            tl.store(q_ptr + offsets + i, _encode_e4m3(tl.load(x_ptr + offsets + i), scale, rcp))
 
 
 if triton is not None:
@@ -121,17 +126,8 @@ if triton is not None:
         p = ((p + 0x7FFF + ((p >> 16) & 1)) >> 16) << 16
         scale = tl.maximum(p.to(tl.float32, bitcast=True) * 0.002232142857142857, 1e-12)
         tl.store(scale_ptr + row, scale)
-        u = x.to(tl.uint32, bitcast=True)
-        u = ((u + 0x7FFF + ((u >> 16) & 1)) >> 16) << 16
-        q = tl.div_rn(u.to(tl.float32, bitcast=True), scale)
-        q = tl.minimum(tl.maximum(q, -448.0), 448.0)
-        f = q.to(tl.uint32, bitcast=True)
-        sign = f & 0x80000000
-        f = f & 0x7FFFFFFF
-        small = ((f.to(tl.float32, bitcast=True) + 16384.0).to(tl.uint32, bitcast=True) - 0x46800000) & 0xFF
-        normal = (((f | 0x80000000) - 0x3C000000 + 0x7FFFF + ((f >> 20) & 1)) >> 20) & 0xFF
-        e = tl.where(f >= 0x43F00000, 0x7F, tl.where(f < 0x3C800000, small, normal))
-        tl.store(q_ptr + row * (H * D) + hh * D + dd, (e | (sign >> 24)).to(tl.uint8), mask=hh < H)
+        rcp = tl.div_rn(scale * 0.0 + 1.0, scale)
+        tl.store(q_ptr + row * (H * D) + hh * D + dd, _encode_e4m3(x, scale, rcp), mask=hh < H)
 
 
 def quantize_heads(chunk: Tensor, length: int) -> tuple[Tensor, Tensor]:
