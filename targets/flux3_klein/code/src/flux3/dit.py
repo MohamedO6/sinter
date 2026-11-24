@@ -460,6 +460,58 @@ class LastLayer(nn.Module):
         return self.linear(layernorm_modulation(x, scale, shift))
 
 
+if _triton is not None:
+    from triton.language.extra import libdevice as _libdevice
+
+    # _SILU_MUL_PAIR with the bf16 product written as bf16 (half the bytes of the fp32 bits) instead of fp32. expf is
+    # the libdevice one and the division is IEEE; no product is contracted.
+    @_triton.jit
+    def _silu_mul_bf16_kernel(w_ptr, out_ptr, n, BLOCK: tl.constexpr):
+        offs = tl.program_id(0).to(tl.int64) * BLOCK + tl.arange(0, BLOCK)
+        mask = offs < n
+        v = tl.load(w_ptr + offs, mask=mask, other=0)
+        x = (v << 16).to(tl.float32, bitcast=True)
+        y = (v & -65536).to(tl.float32, bitcast=True)
+        e = _libdevice.exp(-x)
+        s = tl.div_rn(x, 1.0 + e).to(tl.bfloat16).to(tl.float32)
+        tl.store(out_ptr + offs, (s * y).to(tl.bfloat16), mask=mask)
+
+
+_silu_triton_ok: bool | None = None
+
+
+def _silu_mul_bf16(mlp: Tensor) -> Tensor | None:
+    """silu(gate_in) * up of an interleaved bf16 (rows, 2n) mlp output as bf16 (rows, n), or None when the Triton kernel
+    is not available or (checked once, on random pairs and on this input) differs from the jiterator kernel."""
+    global _silu_triton_ok
+    if _triton is None or _silu_triton_ok is False:
+        return None
+    def run(t):
+        out = torch.empty(t.shape[0], t.shape[1] // 2, dtype=torch.bfloat16, device=t.device)
+        n = out.numel()
+        _silu_mul_bf16_kernel[(-(-n // 1024),)](t.view(torch.int32), out, n, BLOCK=1024, num_warps=4, enable_fp_fusion=False)
+        return out
+    if _silu_triton_ok is None:
+        if torch.cuda.is_current_stream_capturing():
+            return None
+        try:
+            g = torch.Generator(device=mlp.device).manual_seed(7)
+            probe = (torch.randn(256, 2048, device=mlp.device, generator=g)
+                     * torch.pow(10.0, 6.0 * torch.rand(256, 2048, device=mlp.device, generator=g) - 3.0)).to(torch.bfloat16)
+            ok = True
+            for case in (mlp, probe):
+                want = _silu_mul_pair(case.view(torch.int32)).view(torch.float32)
+                got = run(case).float()
+                ok = ok and bool((want.view(torch.int32) == got.view(torch.int32)).all())
+        except Exception as error:
+            ok = False
+            print(f"Triton silu_mul disabled: {error!r}", flush=True)
+        _silu_triton_ok = ok
+        if not ok:
+            return None
+    return run(mlp)
+
+
 class Block(nn.Module):
     def __init__(self, hidden: int, heads: int, mlp_ratio: float):
         super().__init__()
@@ -514,7 +566,9 @@ class Block(nn.Module):
         else:
             attn = packed_attention(q, k, v.to(q.dtype), bounds, torch.float32 if fused else None)
         if self.mlp_interleaved and fused and mlp.dtype == torch.bfloat16 and mlp.is_contiguous():
-            hidden = _silu_mul_pair(mlp.view(torch.int32)).view(torch.float32)
+            hidden = _silu_mul_bf16(mlp)
+            if hidden is None:
+                hidden = _silu_mul_pair(mlp.view(torch.int32)).view(torch.float32)
         else:
             gate_in, up = (mlp[..., 0::2], mlp[..., 1::2]) if self.mlp_interleaved else mlp.chunk(2, dim=-1)
             hidden = F.silu(gate_in) * up
