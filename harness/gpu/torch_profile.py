@@ -6,7 +6,7 @@ An adapter marks a stage with ``torch.profiler.record_function("stage:<name>")``
 import time
 
 STAGE = "stage:"
-TOP = 15
+ROWS = 200  # the operations and the kernels that a profile keeps, so that two profiles can be compared row by row
 NOT_AN_OPERATION = ("Command Buffer Full",)  # a marker of the profiler itself
 
 
@@ -62,7 +62,7 @@ def profile(call, sync, trace_path: str | None = None, rest: str = "rest") -> di
                 and row.key not in NOT_AN_OPERATION]
         rows.sort(key=lambda row: row.self_device_time_total, reverse=True)
         out[group] = [{"name": row.key[:100], "gpu_seconds": row.self_device_time_total * micro, "calls": row.count}
-                      for row in rows[:TOP] if row.self_device_time_total > 0]
+                      for row in rows[:ROWS] if row.self_device_time_total > 0]
     gaps = sorted(((b_start - a_end, a_end) for (_, a_end), (b_start, _) in zip(busy, busy[1:])), reverse=True)
     first = busy[0][0] if busy else 0.0
     out["idle_gaps"] = [{"seconds": gap * micro, "at_seconds": (at - first) * micro} for gap, at in gaps[:5]]

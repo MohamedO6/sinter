@@ -7,6 +7,8 @@ import json
 from harness.evaluation import base_job
 from harness.store import open_store
 
+TOP = 15  # the operations and the kernels that a summary lists
+
 
 def profile_job(target: str, gpu: str, out: str, code, **fields) -> dict:
     return base_job(target, gpu) | {"mode": "profile", "arms": {"best": str(code)}, "out": out} | fields
@@ -52,7 +54,7 @@ def summary(profile: dict) -> str:
         if profile.get(key):
             lines.append(f"{title}:")
             lines += [f"  {row['gpu_seconds']:>7.3f} s {row['gpu_seconds'] / total:>4.0%} {row['calls']:>6} calls  "
-                      f"{row['name']}" for row in profile[key]]
+                      f"{row['name']}" for row in profile[key][:TOP]]
     if profile.get("idle_gaps"):
         gaps = ", ".join(f"{gap['seconds'] * 1000:.1f} ms at {gap['at_seconds']:.2f} s" for gap in profile["idle_gaps"])
         lines.append(f"Longest idle gaps: {gaps}")

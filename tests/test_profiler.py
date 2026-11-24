@@ -54,3 +54,9 @@ def test_a_sampled_call_shows_where_each_thread_waits(tmp_path):
     lines = (tmp_path / "stacks.txt").read_text().splitlines()
     assert any(line.startswith("caller;call ") and ";slow_part " in line for line in lines)
     assert any(line.startswith("other;") and ";slow_part " in line for line in lines)
+
+
+def test_a_summary_lists_the_top_operations_of_a_long_profile():
+    operations = [{"name": f"op{index}", "gpu_seconds": 1.0 / (index + 1), "calls": 1} for index in range(40)]
+    text = summary({"total_seconds": 5.0, "stages": [], "operations": operations})
+    assert "op14" in text and "op15" not in text
