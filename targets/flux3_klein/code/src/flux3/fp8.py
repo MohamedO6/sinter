@@ -112,6 +112,85 @@ if triton is not None:
 
 
 if triton is not None:
+    # One step of the combine of two Welford partials (cuWelfordCombine of aten's vectorized layer norm) for partials of
+    # C values each: the weights nA and nB are exactly 0.5 for every count met here, and the sum is not contracted.
+    @triton.jit
+    def _welford_combine(m1, s1, m2, s2, C: tl.constexpr):
+        d = m1 - m2
+        return 0.5 * m2 + 0.5 * m1, (s2 + s1) + ((d * d) * C) * 0.5
+
+    # [4, N] lane partials -> [4, N / 2], lane l combined with lane l + N / 2 as the shuffle-down of the warp does.
+    @triton.jit
+    def _welford_halve(m, s, C: tl.constexpr, N: tl.constexpr):
+        if N == 2:
+            m_lo, m_hi = tl.split(m)
+            s_lo, s_hi = tl.split(s)
+        else:
+            m_lo, m_hi = tl.split(tl.permute(tl.reshape(m, [4, 2, N // 2]), (0, 2, 1)))
+            s_lo, s_hi = tl.split(tl.permute(tl.reshape(s, [4, 2, N // 2]), (0, 2, 1)))
+        return _welford_combine(m_lo, s_lo, m_hi, s_hi, C)
+
+    # layer_norm (no affine, eps) of a bf16 row, the modulation (1 + scale) * normed + shift and the row quantization of
+    # _quantize_rows_kernel in one program per row. The mean and the variance are made as aten's vectorized layer-norm
+    # kernel for fp32 does with its 128 threads: each thread runs Welford over its 4-element vectors (thread t takes
+    # vectors t, t + 128, ...), the 32 lanes of a warp combine at offsets 16, 8, 4, 2, 1, then the 4 warps at 2 and 1.
+    @triton.jit
+    def _layernorm_quantize_kernel(x_ptr, shift_ptr, scale_ptr, q_ptr, qs_ptr, shift_stride, scale_stride, eps,
+                                   K: tl.constexpr, J: tl.constexpr, P: tl.constexpr):
+        row = tl.program_id(0)
+        xb = x_ptr + row * K
+        t = tl.arange(0, 128)
+        one = tl.full([128], 1.0, tl.float32)
+        mean = tl.zeros([128], dtype=tl.float32)
+        m2 = tl.zeros([128], dtype=tl.float32)
+        for j in tl.static_range(J):
+            for ii in tl.static_range(4):
+                val = tl.load(xb + (j * 128 + t) * 4 + ii).to(tl.float32)
+                inv = tl.div_rn(one, tl.full([128], (4 * j + ii + 1) * 1.0, tl.float32))
+                delta = val - mean
+                new_mean = tl.fma(delta, inv, mean)
+                m2 = tl.fma(delta, val - new_mean, m2)
+                mean = new_mean
+        m, s = tl.reshape(mean, [4, 32]), tl.reshape(m2, [4, 32])
+        m, s = _welford_halve(m, s, 4.0 * J, 32)
+        m, s = _welford_halve(m, s, 8.0 * J, 16)
+        m, s = _welford_halve(m, s, 16.0 * J, 8)
+        m, s = _welford_halve(m, s, 32.0 * J, 4)
+        m, s = _welford_halve(m, s, 64.0 * J, 2)
+        m_lo, m_hi = tl.split(tl.permute(tl.reshape(m, [2, 2]), (1, 0)))
+        s_lo, s_hi = tl.split(tl.permute(tl.reshape(s, [2, 2]), (1, 0)))
+        m, s = _welford_combine(m_lo, s_lo, m_hi, s_hi, 128.0 * J)
+        i2 = tl.arange(0, 2)
+        m0, m1 = tl.sum(tl.where(i2 == 0, m, 0.0), axis=0), tl.sum(tl.where(i2 == 1, m, 0.0), axis=0)
+        s0, s1 = tl.sum(tl.where(i2 == 0, s, 0.0), axis=0), tl.sum(tl.where(i2 == 1, s, 0.0), axis=0)
+        mu, sigma2 = _welford_combine(m0, s0, m1, s1, 256.0 * J)
+        rstd = tl.rsqrt(tl.div_rn(sigma2, sigma2 * 0.0 + K) + eps)
+        f = tl.arange(0, P)
+        mask = f < K
+        x = tl.load(xb + f, mask=mask, other=0.0).to(tl.float32)
+        y = rstd * (x - mu)
+        a = (1.0 + tl.load(scale_ptr + row * scale_stride + f, mask=mask, other=0.0).to(tl.float32)).to(tl.bfloat16).to(tl.float32)
+        z = a * y + tl.load(shift_ptr + row * shift_stride + f, mask=mask, other=0.0).to(tl.float32)
+        p = tl.max(tl.where(mask, tl.abs(z), 0.0), axis=0).to(tl.uint32, bitcast=True)
+        p = ((p + 0x7FFF + ((p >> 16) & 1)) >> 16) << 16
+        scale = tl.maximum(p.to(tl.float32, bitcast=True) * 0.002232142857142857, 1e-12)
+        tl.store(qs_ptr + row, scale)
+        rcp = tl.div_rn(scale * 0.0 + 1.0, scale)
+        tl.store(q_ptr + row * K + f, _encode_e4m3(z, scale, rcp), mask=mask)
+
+
+def layernorm_quantize(x: Tensor, shift: Tensor, scale: Tensor, eps: float = 1e-6) -> tuple[Tensor, Tensor]:
+    """x (M, K) bf16 contiguous; shift and scale (M, K) bf16 with unit column stride. The E4M3 rows and (M, 1) scales of
+    (1 + scale) * layer_norm(x.float()) + shift.float(), the activations the four projections of a block quantize."""
+    m, k = x.shape
+    quantized = torch.empty((m, k), dtype=torch.uint8, device=x.device)
+    row_scale = torch.empty((m, 1), dtype=torch.float32, device=x.device)
+    _layernorm_quantize_kernel[(m,)](x, shift, scale, quantized, row_scale, shift.stride(0), scale.stride(0), eps,
+                                     K=k, J=k // 512, P=triton.next_power_of_2(k), num_warps=4, enable_fp_fusion=False)
+    return quantized.view(FP8), row_scale
+
+
+if triton is not None:
     # quantize_rows of the attention output, read straight from the bf16 (1, H, L, D) result of the attention: the
     # same arithmetic as _quantize_rows_kernel on a row of H*D values, with the rows from `valid` on read as zeros.
     @triton.jit
