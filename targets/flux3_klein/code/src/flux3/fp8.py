@@ -135,9 +135,13 @@ if triton is not None:
     # kernel for fp32 does with its 128 threads: each thread runs Welford over its 4-element vectors (thread t takes
     # vectors t, t + 128, ...), the 32 lanes of a warp combine at offsets 16, 8, 4, 2, 1, then the 4 warps at 2 and 1.
     @triton.jit
-    def _layernorm_quantize_kernel(x_ptr, shift_ptr, scale_ptr, q_ptr, qs_ptr, shift_stride, scale_stride, eps,
-                                   K: tl.constexpr, J: tl.constexpr, P: tl.constexpr):
+    def _layernorm_quantize_kernel(x_ptr, shift_ptr, scale_ptr, q_ptr, qs_ptr, shift_stride, scale_stride, eps, b1, b2, b3,
+                                   K: tl.constexpr, J: tl.constexpr, P: tl.constexpr, COMPACT: tl.constexpr):
         row = tl.program_id(0)
+        if COMPACT:  # one modulation row per segment of rows: [0, b1), [b1, b2), [b2, b3), [b3, ...)
+            mrow = (row >= b1).to(tl.int32) + (row >= b2).to(tl.int32) + (row >= b3).to(tl.int32)
+        else:
+            mrow = row
         xb = x_ptr + row * K
         t = tl.arange(0, 128)
         one = tl.full([128], 1.0, tl.float32)
@@ -169,8 +173,8 @@ if triton is not None:
         mask = f < K
         x = tl.load(xb + f, mask=mask, other=0.0).to(tl.float32)
         y = rstd * (x - mu)
-        a = (1.0 + tl.load(scale_ptr + row * scale_stride + f, mask=mask, other=0.0).to(tl.float32)).to(tl.bfloat16).to(tl.float32)
-        z = a * y + tl.load(shift_ptr + row * shift_stride + f, mask=mask, other=0.0).to(tl.float32)
+        a = (1.0 + tl.load(scale_ptr + mrow * scale_stride + f, mask=mask, other=0.0).to(tl.float32)).to(tl.bfloat16).to(tl.float32)
+        z = a * y + tl.load(shift_ptr + mrow * shift_stride + f, mask=mask, other=0.0).to(tl.float32)
         p = tl.max(tl.where(mask, tl.abs(z), 0.0), axis=0).to(tl.uint32, bitcast=True)
         p = ((p + 0x7FFF + ((p >> 16) & 1)) >> 16) << 16
         scale = tl.maximum(p.to(tl.float32, bitcast=True) * 0.002232142857142857, 1e-12)
@@ -179,14 +183,17 @@ if triton is not None:
         tl.store(q_ptr + row * K + f, _encode_e4m3(z, scale, rcp), mask=mask)
 
 
-def layernorm_quantize(x: Tensor, shift: Tensor, scale: Tensor, eps: float = 1e-6) -> tuple[Tensor, Tensor]:
+def layernorm_quantize(x: Tensor, shift: Tensor, scale: Tensor, eps: float = 1e-6,
+                       segments: tuple[int, int, int] | None = None) -> tuple[Tensor, Tensor]:
     """x (M, K) bf16 contiguous; shift and scale (M, K) bf16 with unit column stride. The E4M3 rows and (M, 1) scales of
     (1 + scale) * layer_norm(x.float()) + shift.float(), the activations the four projections of a block quantize."""
     m, k = x.shape
     quantized = torch.empty((m, k), dtype=torch.uint8, device=x.device)
     row_scale = torch.empty((m, 1), dtype=torch.float32, device=x.device)
-    _layernorm_quantize_kernel[(m,)](x, shift, scale, quantized, row_scale, shift.stride(0), scale.stride(0), eps,
-                                     K=k, J=k // 512, P=triton.next_power_of_2(k), num_warps=4, enable_fp_fusion=False)
+    b = segments or (0, 0, 0)  # shift and scale then hold one row per segment, starting at these rows
+    _layernorm_quantize_kernel[(m,)](x, shift, scale, quantized, row_scale, shift.stride(0), scale.stride(0), eps, *b,
+                                     K=k, J=k // 512, P=triton.next_power_of_2(k), COMPACT=segments is not None,
+                                     num_warps=4, enable_fp_fusion=False)
     return quantized.view(FP8), row_scale
 
 
