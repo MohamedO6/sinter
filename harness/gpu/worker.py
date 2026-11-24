@@ -29,10 +29,10 @@ def handle(target: Target, code: Path, request: dict) -> dict:
     if request["op"] == "generate":
         case = Case(**request["case"])
         target.sync()
-        start = time.perf_counter()
+        start = target.clock()
         image = target.generate(case)
         target.sync()
-        seconds = time.perf_counter() - start
+        seconds = target.clock() - start
         np.save(request["save"], np.asarray(image))
         answer = {"seconds": seconds, "stages": target.stage_seconds(), "peak_memory_bytes": target.peak_memory_bytes()}
         if request.get("release_memory"):
@@ -40,10 +40,10 @@ def handle(target: Target, code: Path, request: dict) -> dict:
         return answer
     if request["op"] == "warm":
         target.sync()
-        start = time.perf_counter()
+        start = target.clock()
         target.warm(Case(**request["case"]))
         target.sync()
-        return {"seconds": time.perf_counter() - start}
+        return {"seconds": target.clock() - start}
     if request["op"] == "profile":
         try:
             profile = target.profile(Case(**request["case"]), request["trace"])

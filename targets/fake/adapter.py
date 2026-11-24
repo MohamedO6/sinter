@@ -1,7 +1,9 @@
-"""The adapter of the fake model. It runs on a laptop, with no GPU."""
+"""The adapter of the fake model. It runs on a laptop, with no GPU.
+
+Its clock counts the work that the model does, so a time is the same on every run and on every machine.
+"""
 
 import sys
-import time
 from pathlib import Path
 
 import numpy as np
@@ -13,22 +15,26 @@ from harness.cases import Case
 class Target(Base):
     name = "fake"
     stages = ("generate",)
+    SECONDS_PER_PIXEL = 1e-7  # one pixel of one row computed once
 
     def load(self, code_dir: Path) -> None:
         sys.path.insert(0, str(code_dir))
         import fakemodel
 
-        self.pipeline = fakemodel.Pipeline()
+        self.model, self.pipeline = fakemodel, fakemodel.Pipeline()
         self.seconds = 0.0
 
     def generate(self, case: Case) -> np.ndarray:
-        start = time.perf_counter()
+        start = self.clock()
         image = self.pipeline.generate(case.prompt, case.seed, case.width, case.height)
-        self.seconds = time.perf_counter() - start
+        self.seconds = self.clock() - start
         return image
 
     def warm(self, case: Case) -> None:
         self.pipeline.generate(case.prompt, case.seed, case.width, case.height, steps=1)
+
+    def clock(self) -> float:
+        return self.model.WORK[0] * self.SECONDS_PER_PIXEL
 
     def stage_seconds(self) -> dict[str, float]:
         return {"generate": self.seconds}

@@ -35,7 +35,7 @@ An agent session that fails before it runs a test, for example at a usage limit,
   - `harness/gpu/`: the part that runs on the GPU box. It has no Modal code.
 - `targets/<name>/`: one model. `code/` is the starting code, `adapter.py` loads it, `runtime.json` names the GPU and the packages, `cases/practice.json` holds one practice prompt for each kind of input, `calibration/` holds the candidates that set the allowed difference, and `limits.json` holds that difference for each GPU type.
   - `targets/flux3_klein/`: FLUX 3 Image Klein.
-  - `targets/fake/`: a tiny model that runs on a CPU, for tests of the harness.
+  - `targets/fake/`: a tiny model that runs on a CPU, for tests of the harness. It times an image by counting the pixels that it computes, so a time is the same on every run.
 - `tests/`: run them with `.venv/bin/python -m pytest`.
 
 ## Commands

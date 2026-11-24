@@ -1,6 +1,7 @@
 """What a model-specific adapter provides. An adapter lives in ``targets/<name>/adapter.py`` as a class ``Target``."""
 
 import importlib
+import time
 from pathlib import Path
 
 import numpy as np
@@ -26,6 +27,10 @@ class Target:
         """Does the one-time work for the size and the text length of ``case``, so that the next image of that
         shape is not slower than a later one. The default makes the whole image."""
         self.generate(case)
+
+    def clock(self) -> float:
+        """The time in seconds that the worker reads before and after an image."""
+        return time.perf_counter()
 
     def sync(self) -> None:
         """Waits until the GPU work that is queued is done, so that a wall-clock time is correct."""

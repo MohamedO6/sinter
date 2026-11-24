@@ -1,10 +1,13 @@
+diff --git a/fakemodel.py b/fakemodel.py
+index 9384845..ecb6ef0 100644
 --- a/fakemodel.py
 +++ b/fakemodel.py
-@@ -23,6 +23,6 @@
+@@ -26,7 +26,7 @@ def blur(x: np.ndarray) -> np.ndarray:
      for row in range(x.shape[0]):
          above, below = x[max(row - 1, 0)], x[min(row + 1, last)]
          left, right = np.roll(x[row], 1, axis=0), np.roll(x[row], -1, axis=0)
 -        for _ in range(4):  # the same row, computed four times
 +        if True:
              out[row] = (x[row] + above + below + left + right) / 5
+             WORK[0] += x.shape[1]
      return out

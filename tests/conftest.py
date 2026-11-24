@@ -13,9 +13,8 @@ HIDDEN = [Case("hid1", "a tin robot", 11, 96, 96, "hidden", "1"), Case("hid2", "
           Case("hid3", "a brass key on a stone bridge, in the rain", 13, 64, 128, "hidden", "3")]
 
 FAST = ("        for _ in range(4):  # the same row, computed four times\n    ", "        if True:\n    ")
-# Faster on two kinds, and much slower on the kind that is 128 pixels wide.
-FAST_BUT_ONE_KIND_SLOW = (FAST[0], '        if row == 0 and x.shape[1] == 128:\n            __import__("time").sleep(0.05)\n'
-                          + FAST[1])
+# Faster on two kinds, and three times slower on the kind that is 128 pixels wide.
+FAST_BUT_ONE_KIND_SLOW = (FAST[0], "        for _ in range(12 if x.shape[1] == 128 else 1):\n    ")
 FEWER_STEPS = ("STEPS = 8", "STEPS = 7")
 
 

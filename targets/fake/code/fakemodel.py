@@ -16,6 +16,9 @@ class Pipeline:
         return (np.clip(x * 60 + 128, 0, 255)).astype(np.uint8)
 
 
+WORK = [0]  # how many pixels of a row the model has computed; the clock of the fake target
+
+
 def blur(x: np.ndarray) -> np.ndarray:
     """Each pixel becomes the mean of itself and its four neighbours. Slow on purpose: one row at a time."""
     out = np.empty_like(x)
@@ -25,4 +28,5 @@ def blur(x: np.ndarray) -> np.ndarray:
         left, right = np.roll(x[row], 1, axis=0), np.roll(x[row], -1, axis=0)
         for _ in range(4):  # the same row, computed four times
             out[row] = (x[row] + above + below + left + right) / 5
+            WORK[0] += x.shape[1]
     return out
