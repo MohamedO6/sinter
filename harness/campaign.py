@@ -30,6 +30,7 @@ from harness.verdict import Rule, decide, kind_table, practice_report
 
 GRACE_S = 180  # after a verdict, the agent has this long to add a note and stop
 ITERATION_S = 3 * 3600
+RETRY_S = 600  # the wait after a session that failed before it ran a test, for example at a usage limit
 OVER = "This iteration is over. Stop now."
 
 
@@ -364,7 +365,13 @@ class Campaign:
         self.state["iterations"] += 1
         if not self.submitted:
             self.keep_unfinished()
-            self.failed()  # a session with no verdict counts as an evaluation with no kept change
+            if report.get("is_error") and not self.tests:
+                # The session failed before it ran a test, for example at a usage limit. It is no failure of a
+                # change. The wait counts toward the time limit, so the campaign still ends.
+                print(f"the session failed: {str(report.get('result'))[:200]}; waiting {RETRY_S} s", flush=True)
+                time.sleep(RETRY_S)
+            else:
+                self.failed()  # a session with no verdict counts as an evaluation with no kept change
         workspace.reset(self.workspace, self.state["best"])
         self.state["seconds"] += time.time() - started
         self.backup()

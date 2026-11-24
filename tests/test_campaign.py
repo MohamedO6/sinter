@@ -242,3 +242,9 @@ def test_a_change_that_does_not_apply_is_left_to_the_agent(patient):
     assert workspace.is_clean(patient.workspace) and patient.chain["change"] == "stale"
     assert patient.continue_attempt(["../x"])[0].startswith("Name one attempt")
 
+
+def test_a_session_that_fails_before_a_test_is_not_a_failure(patient, monkeypatch):
+    monkeypatch.setattr("harness.campaign.RETRY_S", 0)
+    failed = [sys.executable, "-c", "print('{\"is_error\": true, \"result\": \"usage limit reached\"}')"]
+    patient.iteration(arguments=failed)
+    assert patient.state["streak"] == 0 and patient.state["iterations"] == 1

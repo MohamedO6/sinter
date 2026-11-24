@@ -23,6 +23,8 @@ The agent tests a change with `test`, which is one GPU run in two stages:
 
 A change may take several iterations. `continue <attempt id>` puts the files of an earlier attempt that was not kept back into the workspace. An iteration that ends with no verdict leaves its files as an attempt with the verdict `unfinished`. The attempts of one change count together as one evaluation with no kept change, and a change has at most four attempts.
 
+An agent session that fails before it runs a test, for example at a usage limit, is not counted. The campaign waits ten minutes and starts the next session.
+
 `targets/flux3_klein/README.md` lists the 24 kinds of FLUX 3 Image Klein.
 
 ## Layout
