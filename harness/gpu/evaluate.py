@@ -258,14 +258,14 @@ def profile_load(job: dict, store, workdir: Path) -> dict:
     """Loads the code three times and makes no image: alone with a profiler, alone again, then two copies at once.
 
     The first load reads the weights for the first time on this machine. The last one shows how much two loads
-    slow each other.
+    slow each other. The raw profile of the first load goes to the store as ``load.pstats``.
     """
     (name, code), = job["arms"].items()
     rounds, first = [], None
     for index, (copies, profiled) in enumerate(((1, True), (1, False), (2, False))):
         arms = [Arm(name, job["target"], Path(code), workdir / f"{index}-{copy}") for copy in range(copies)]
         restore_caches(arms, job, store)
-        request = {"op": "load", "profile": profiled}
+        request = {"op": "load", "profile": str(arms[0].out / "load.pstats") if profiled else None}
         with ThreadPoolExecutor(copies) as pool:
             loads = list(pool.map(lambda arm: arm.request(request, job["load_timeout_s"]), arms))
         for arm in arms:
@@ -277,6 +277,7 @@ def profile_load(job: dict, store, workdir: Path) -> dict:
     if load:
         made = {"rounds": rounds, "functions": load["functions"], "device": load["device"]}
         store.put(f"{job['out']}/load_profile.json", json.dumps(made, indent=1).encode())
+        store.put(f"{job['out']}/load.pstats", (arm.out / "load.pstats").read_bytes())  # for the pstats module
     return {name: summary(arm, load, [], None if load else "load", arm.log_size())}
 
 

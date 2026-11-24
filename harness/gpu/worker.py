@@ -37,7 +37,10 @@ def handle(target: Target, code: Path, request: dict) -> dict:
             target.load(code)
         target.sync()
         answer = {"seconds": time.perf_counter() - start, "device": target.device()}
-        return answer | ({"functions": slowest_functions(profiler)} if profiler else {})
+        if profiler:
+            profiler.dump_stats(request["profile"])
+            answer["functions"] = slowest_functions(profiler)
+        return answer
     if request["op"] == "generate":
         case = Case(**request["case"])
         target.sync()

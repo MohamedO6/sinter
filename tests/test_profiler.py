@@ -34,3 +34,4 @@ def test_a_load_profile_times_one_copy_and_two_copies(tmp_path):
     assert [len(row["seconds"]) for row in profile["rounds"]] == [1, 1, 2]
     text = load_summary(profile)
     assert "2 copies at the same time" in text and "load (adapter.py:" in text
+    assert (tmp_path / "profiles/2/load.pstats").stat().st_size
