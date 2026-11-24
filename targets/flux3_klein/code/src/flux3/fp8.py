@@ -101,14 +101,14 @@ if triton is not None:
         offsets = row * K + tl.arange(0, BLOCK)
         peak = tl.zeros((BLOCK,), dtype=tl.float32)
         for i in range(0, K, BLOCK):
-            peak = tl.maximum(peak, tl.abs(tl.load(x_ptr + offsets + i)))
+            peak = tl.maximum(peak, tl.abs(tl.load(x_ptr + offsets + i).to(tl.float32)))
         p = tl.max(peak, axis=0).to(tl.uint32, bitcast=True)
         p = ((p + 0x7FFF + ((p >> 16) & 1)) >> 16) << 16
         scale = tl.maximum(p.to(tl.float32, bitcast=True) * 0.002232142857142857, 1e-12)
         tl.store(scale_ptr + row, scale)
         rcp = tl.div_rn(scale * 0.0 + 1.0, scale)
         for i in range(0, K, BLOCK):
-            tl.store(q_ptr + offsets + i, _encode_e4m3(tl.load(x_ptr + offsets + i), scale, rcp))
+            tl.store(q_ptr + offsets + i, _encode_e4m3(tl.load(x_ptr + offsets + i).to(tl.float32), scale, rcp))
 
 
 if triton is not None:
@@ -224,6 +224,7 @@ def _quantize_rows_fused(rows: Tensor) -> tuple[Tensor, Tensor]:
     m, k = rows.shape
     quantized = torch.empty((m, k), dtype=torch.uint8, device=rows.device)
     scale = torch.empty(m, dtype=torch.float32, device=rows.device)
+    # rows may be bf16: the kernel widens each load to fp32 (exact)
     _quantize_rows_kernel[(m,)](rows, quantized, scale, K=k, BLOCK=1024 if k % 1024 == 0 else 256,
                                 num_warps=4, enable_fp_fusion=False)
     return quantized.view(FP8), scale
@@ -305,7 +306,12 @@ class FP8Linear(nn.Module):
         k, m = _ceil(self.in_features, GEMM_ALIGNMENT), _ceil(rows, ROW_ALIGNMENT)
         if (m, k) != (rows, self.in_features):
             flat = F.pad(flat, (0, k - self.in_features, 0, m - rows))
-        q, q_scale = quantize_rows(flat.contiguous(), fp32)
+        flat = flat.contiguous()
+        if (not fp32 and flat.is_cuda and flat.numel() > 0 and k % 256 == 0 and (known := _fused_checked.get(k)) is not False
+                and (known or _fused_matches(flat.float()))):  # bf16 rows read by the Triton kernel, no fp32 copy
+            q, q_scale = _quantize_rows_fused(flat)
+            return q.reshape(flat.shape), q_scale[:, None].contiguous()
+        q, q_scale = quantize_rows(flat, fp32)
         return q, q_scale[:, None].contiguous()
 
     def forward(self, x: Tensor, quantized: tuple[Tensor, Tensor] | None = None) -> Tensor:
