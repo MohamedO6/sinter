@@ -1,4 +1,8 @@
+import threading
+import time
+
 from harness.adapter import starting_code
+from harness.gpu.stacks import sampled
 from harness.gpu.torch_profile import busy_between, merged
 from harness.profiler import load_profile_job, load_summary, profile_job, read_profile, summary
 from harness.runners import LocalRunner
@@ -32,6 +36,21 @@ def test_a_load_profile_times_one_copy_and_two_copies(tmp_path):
     runner.run([load_profile_job("fake", "cpu", "profiles/2", starting_code("fake"))])
     profile = read_profile(str(tmp_path), "profiles/2", "load_profile.json")
     assert [len(row["seconds"]) for row in profile["rounds"]] == [1, 1, 2]
-    text = load_summary(profile)
-    assert "2 copies at the same time" in text and "load (adapter.py:" in text
-    assert (tmp_path / "profiles/2/load.pstats").stat().st_size
+    assert "2 copies at the same time" in load_summary(profile) and (tmp_path / "profiles/2/load_stacks.txt").exists()
+
+
+def test_a_sampled_call_shows_where_each_thread_waits(tmp_path):
+    def slow_part():
+        time.sleep(0.3)
+
+    def call():
+        other = threading.Thread(target=slow_part)
+        other.start()
+        slow_part()
+        other.join()
+
+    functions = {row["name"].split(" ")[0]: row for row in sampled(call, str(tmp_path / "stacks.txt"))}
+    assert 0.2 < functions["slow_part"]["own_seconds"] < 0.5 and functions["call"]["own_seconds"] < 0.1
+    lines = (tmp_path / "stacks.txt").read_text().splitlines()
+    assert any(line.startswith("caller;call ") and ";slow_part " in line for line in lines)
+    assert any(line.startswith("other;") and ";slow_part " in line for line in lines)

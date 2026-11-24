@@ -254,30 +254,37 @@ def make_profile(job: dict, store, workdir: Path) -> dict:
     return {name: summary(arm, load, [], None if profile else "practice", arm.log_size())}
 
 
+def cache_files(arm: Arm) -> int:
+    return sum(len(names) for cache in CACHE_FOLDERS for _, _, names in os.walk(arm.out / "home" / cache))
+
+
 def profile_load(job: dict, store, workdir: Path) -> dict:
     """Loads the code three times and makes no image: alone with a profiler, alone again, then two copies at once.
 
     The first load reads the weights for the first time on this machine. The last one shows how much two loads
-    slow each other. The raw profile of the first load goes to the store as ``load.pstats``.
+    slow each other. A compile cache that gets files during a load did not hold every kernel that the load needs.
+    The stacks of the first load go to the store as ``load_stacks.txt``.
     """
     (name, code), = job["arms"].items()
     rounds, first = [], None
     for index, (copies, profiled) in enumerate(((1, True), (1, False), (2, False))):
         arms = [Arm(name, job["target"], Path(code), workdir / f"{index}-{copy}") for copy in range(copies)]
         restore_caches(arms, job, store)
-        request = {"op": "load", "profile": str(arms[0].out / "load.pstats") if profiled else None}
+        before = [cache_files(arm) for arm in arms]
+        request = {"op": "load", "profile": str(arms[0].out / "home" / "load_stacks.txt") if profiled else None}
         with ThreadPoolExecutor(copies) as pool:
             loads = list(pool.map(lambda arm: arm.request(request, job["load_timeout_s"]), arms))
         for arm in arms:
             arm.stop()
         first = first or (arms[0], loads[0])
-        rounds.append({"copies": copies, "profiled": profiled, "seconds": [load and load["seconds"] for load in loads]})
+        rounds.append({"copies": copies, "profiled": profiled, "seconds": [load and load["seconds"] for load in loads],
+                       "cache_files": [[count, cache_files(arm)] for count, arm in zip(before, arms)]})
     arm, load = first
     store.put(f"{job['out']}/logs/{name}.log", arm.log_path.read_bytes())
     if load:
         made = {"rounds": rounds, "functions": load["functions"], "device": load["device"]}
         store.put(f"{job['out']}/load_profile.json", json.dumps(made, indent=1).encode())
-        store.put(f"{job['out']}/load.pstats", (arm.out / "load.pstats").read_bytes())  # for the pstats module
+        store.put(f"{job['out']}/load_stacks.txt", (arm.out / "home" / "load_stacks.txt").read_bytes())
     return {name: summary(arm, load, [], None if load else "load", arm.log_size())}
 
 

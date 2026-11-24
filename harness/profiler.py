@@ -26,11 +26,12 @@ def load_summary(profile: dict) -> str:
     for row in profile["rounds"]:
         seconds = " and ".join("failed" if value is None else f"{value:.1f} s" for value in row["seconds"])
         what = "one copy alone" if row["copies"] == 1 else f"{row['copies']} copies at the same time"
-        lines.append(f"  {what}{', with the profiler' if row['profiled'] else ''}: {seconds}")
+        files = " and ".join(f"{before} to {after}" for before, after in row["cache_files"])
+        lines.append(f"  {what}{', with the profiler' if row['profiled'] else ''}: {seconds}; files in the compile "
+                     f"cache: {files}")
     lines.append("The functions of the first load with the most time in them and in what they call:")
-    lines.append(f"{'seconds':>9}{'own s':>9}{'calls':>9}  function")
-    lines += [f"{row['seconds']:>9.2f}{row['own_seconds']:>9.2f}{row['calls']:>9}  {row['name']}"
-              for row in profile["functions"]]
+    lines.append(f"{'seconds':>9}{'own s':>9}  function")
+    lines += [f"{row['seconds']:>9.2f}{row['own_seconds']:>9.2f}  {row['name']}" for row in profile["functions"]]
     return "\n".join(lines)
 
 

@@ -2,10 +2,8 @@
 stdin and reads one JSON line per request from the reply pipe. Everything the model code prints goes to the log."""
 
 import argparse
-import cProfile
 import json
 import os
-import pstats
 import sys
 import time
 import traceback
@@ -15,32 +13,19 @@ import numpy as np
 
 from harness.adapter import Target, load_target
 from harness.cases import Case
-
-
-FUNCTIONS = 40  # the functions that a profile of the load lists
-
-
-def slowest_functions(profiler: cProfile.Profile) -> list[dict]:
-    """The functions with the most time in them and in what they call. Only the thread that loads is measured."""
-    rows = [{"name": f"{name} ({Path(file).name}:{line})", "seconds": total, "own_seconds": own, "calls": calls}
-            for (file, line, name), (_, calls, own, total, _) in pstats.Stats(profiler).stats.items()]
-    return sorted(rows, key=lambda row: -row["seconds"])[:FUNCTIONS]
+from harness.gpu.stacks import sampled
 
 
 def handle(target: Target, code: Path, request: dict) -> dict:
     if request["op"] == "load":
-        profiler = cProfile.Profile() if request.get("profile") else None
-        start = time.perf_counter()
-        if profiler:
-            profiler.runcall(target.load, code)
-        else:
+        def load() -> None:
             target.load(code)
-        target.sync()
+            target.sync()
+
+        start = time.perf_counter()
+        functions = sampled(load, request["profile"]) if request.get("profile") else load()
         answer = {"seconds": time.perf_counter() - start, "device": target.device()}
-        if profiler:
-            profiler.dump_stats(request["profile"])
-            answer["functions"] = slowest_functions(profiler)
-        return answer
+        return answer | ({"functions": functions} if functions is not None else {})
     if request["op"] == "generate":
         case = Case(**request["case"])
         target.sync()

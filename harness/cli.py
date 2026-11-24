@@ -219,7 +219,7 @@ def profile(args) -> None:
     report_run(run, read_result(run_on.store, out))
     if args.load:
         print(load_summary(made) if made else run.log[-3000:])
-        print(f"raw profile: {out}/load.pstats")
+        print(f"every stack: {out}/load_stacks.txt")
     else:
         print(summary(made) if made else run.log[-3000:])
         print(f"raw trace: {out}/trace.json.gz")
