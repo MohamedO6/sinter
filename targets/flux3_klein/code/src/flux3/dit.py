@@ -149,6 +149,66 @@ _gated_residual = torch.cuda.jiterator._create_jit_fn(_GATED_RESIDUAL)
 _scale_shift = torch.cuda.jiterator._create_jit_fn(_SCALE_SHIFT)
 
 
+if _triton is not None:
+    import triton.language as tl
+
+    # _NORM_ROTATE_PAIR as one Triton program per position: the (head, pair) tile of that position, the rotation and
+    # the scale read once per pair for all heads. No product is followed by a sum without a rounding in between
+    # (fp contraction is off), the result is rounded to bf16 to nearest even and packed as two bf16 in an int32.
+    @_triton.jit
+    def _norm_rotate_kernel(w_ptr, r_ptr, s_ptr, f_ptr, out_ptr, H, HP: tl.constexpr, P: tl.constexpr):
+        pos = tl.program_id(0)
+        hh = tl.arange(0, HP)[:, None]
+        pp = tl.arange(0, P)[None, :]
+        mask = hh < H
+        offsets = pos * H * P + hh * P + pp
+        w = tl.load(w_ptr + offsets, mask=mask, other=0).to(tl.uint32, bitcast=True)
+        r = tl.load(r_ptr + pos * H + hh, mask=mask, other=0.0)
+        s0 = tl.load(s_ptr + pp * 2)
+        s1 = tl.load(s_ptr + pp * 2 + 1)
+        fb = f_ptr + pos * P * 4 + pp * 4
+        f00, f01, f10, f11 = tl.load(fb), tl.load(fb + 1), tl.load(fb + 2), tl.load(fb + 3)
+        x0 = (w << 16).to(tl.float32, bitcast=True)
+        x1 = (w & 0xFFFF0000).to(tl.float32, bitcast=True)
+        a = (x0 * r) * s0
+        b = (x1 * r) * s1
+        o0 = f00 * a + f01 * b
+        o1 = f10 * a + f11 * b
+        lo = o0.to(tl.bfloat16).to(tl.uint16, bitcast=True).to(tl.uint32)
+        hi = o1.to(tl.bfloat16).to(tl.uint16, bitcast=True).to(tl.uint32)
+        tl.store(out_ptr + offsets, (lo | (hi << 16)).to(tl.int32, bitcast=True), mask=mask)
+
+
+_norm_rotate_checked: dict[int, bool] = {}  # head dim -> the Triton kernel gave the bits of the jiterator kernel
+
+
+def _norm_rotate_triton(rows_i32: Tensor, r: Tensor, s: Tensor, f: Tensor, reference) -> Tensor | None:
+    """rows_i32 (1, l, h, d // 2) int32, r (1, l, h, 1) int32 bits, s (d // 2, 2) int32 bits, f (1, l, d // 2, 2, 2)
+    int32 bits. None when the jiterator kernel is to be used. reference() is that kernel's result."""
+    if _triton is None or not rows_i32.is_cuda or not f.is_contiguous():
+        return None
+    _, l, h, p = rows_i32.shape
+    key = p
+    known = _norm_rotate_checked.get(key)
+    if known is False or (known is None and torch.cuda.is_current_stream_capturing()):
+        return None
+    out = torch.empty_like(rows_i32)
+    _norm_rotate_kernel[(l,)](rows_i32, r.contiguous().view(torch.float32), s.contiguous().view(torch.float32),
+                              f.view(torch.float32), out, h, HP=_triton.next_power_of_2(h), P=p,
+                              num_warps=4, enable_fp_fusion=False)
+    if known is None:
+        try:
+            ok = bool(torch.equal(out, reference()))
+        except Exception:
+            ok = False
+        _norm_rotate_checked[key] = ok
+        if not ok:
+            print("Triton norm-rotate disabled: result differs from the jiterator kernel", flush=True)
+            return None
+    return out
+
+
+
 def rmsnorm_rope(x: Tensor, scale: Tensor, freqs: Tensor, eps: float = 1e-6) -> Tensor:
     with torch.autocast(device_type="cuda", enabled=False):
         b, h, l, d = x.shape
@@ -165,8 +225,11 @@ def rmsnorm_rope(x: Tensor, scale: Tensor, freqs: Tensor, eps: float = 1e-6) -> 
                 r = x.float().pow(2).mean(-1, keepdim=True).add(eps).rsqrt().transpose(1, 2).view(i32)
             f = freqs.view(i32)[0, 0, :, None]  # (l, 1, d // 2, 2, 2)
             s = scale.float().contiguous().view(i32).reshape(d // 2, 2)
-            packed = _norm_rotate_pair(rows.view(i32), r, s[:, 0], s[:, 1],
-                                       f[..., 0, 0], f[..., 0, 1], f[..., 1, 0], f[..., 1, 1])
+            reference = lambda: _norm_rotate_pair(rows.view(i32), r, s[:, 0], s[:, 1],
+                                                  f[..., 0, 0], f[..., 0, 1], f[..., 1, 0], f[..., 1, 1])
+            packed = _norm_rotate_triton(rows.view(i32), r, s, freqs.view(i32)[0, 0], reference)
+            if packed is None:
+                packed = reference()
             return packed.contiguous().view(torch.bfloat16).transpose(1, 2)
         x_f = x.float()
         r = x_f.pow(2).mean(-1, keepdim=True).add(eps).rsqrt()
