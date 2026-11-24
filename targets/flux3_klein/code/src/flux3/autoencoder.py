@@ -25,8 +25,92 @@ _AFFINE_SWISH = """template <typename T> T affine_swish(T x, T a, T b) {
     return y * (T(1) / (T(1) + expf(-y)));
 }"""
 _AFFINE = "template <typename T> T affine(T x, T a, T b) { return a * x + b; }"
+# The residual sum of a ResNet block with the biases of the two convolutions that were run without one: the same two
+# roundings in the same order as add_(bias) after each convolution and then the residual add.
+_RESIDUAL_BIAS = "template <typename T> T residual_bias(T x, T h, T bh) { return x + (h + bh); }"
+_RESIDUAL_BIAS2 = "template <typename T> T residual_bias2(T x, T bx, T h, T bh) { return (x + bx) + (h + bh); }"
+_residual_bias = torch.cuda.jiterator._create_jit_fn(_RESIDUAL_BIAS)
+_residual_bias2 = torch.cuda.jiterator._create_jit_fn(_RESIDUAL_BIAS2)
+# affine_swish of a convolution output that has not had its bias added yet: the bias add keeps its own rounding.
+_AFFINE_SWISH_BIAS = """template <typename T> T affine_swish_bias(T x, T bias, T a, T b) {
+    T y = a * (x + bias) + b;
+    return y * (T(1) / (T(1) + expf(-y)));
+}"""
+_affine_swish_bias = torch.cuda.jiterator._create_jit_fn(_AFFINE_SWISH_BIAS)
 _affine_swish = torch.cuda.jiterator._create_jit_fn(_AFFINE_SWISH)
 _affine = torch.cuda.jiterator._create_jit_fn(_AFFINE)
+
+
+try:
+    import triton
+    import triton.language as tl
+except Exception:
+    triton = None
+
+if triton is not None:
+    # Group statistics of a channels_last (P, C) fp32 map (plus a per-channel bias): each program reduces BP pixels of all
+    # C channels to a (mean, centred sum of squares) pair per group, and _gn_combine merges the partials of a group
+    # (Chan's formula).
+    @triton.jit(do_not_specialize=["P"])
+    def _gn_partial(x_ptr, bias_ptr, pm_ptr, pm2_ptr, P, C: tl.constexpr, G: tl.constexpr, BP: tl.constexpr,
+                    HAS_BIAS: tl.constexpr):
+        pid = tl.program_id(0)
+        rows = pid.to(tl.int64) * BP + tl.arange(0, BP)
+        valid = rows < P
+        cols = tl.arange(0, C)
+        x = tl.load(x_ptr + rows[:, None] * C + cols[None, :], mask=valid[:, None], other=0.0)
+        if HAS_BIAS:
+            x = x + tl.load(bias_ptr + cols)[None, :]
+        x3 = tl.reshape(x, [BP, G, C // G])
+        count = (tl.minimum(P - pid * BP, BP) * (C // G)).to(tl.float32)
+        m = tl.sum(tl.sum(tl.where(valid[:, None, None], x3, 0.0), axis=2), axis=0) / count
+        d = tl.where(valid[:, None, None], x3 - m[None, :, None], 0.0)
+        m2 = tl.sum(tl.sum(d * d, axis=2), axis=0)
+        g = tl.arange(0, G)
+        tl.store(pm_ptr + pid * G + g, m)
+        tl.store(pm2_ptr + pid * G + g, m2)
+
+    @triton.jit(do_not_specialize=["P", "nblk"])
+    def _gn_combine(pm_ptr, pm2_ptr, mean_ptr, var_ptr, nblk, P, CG: tl.constexpr, G: tl.constexpr, BP: tl.constexpr,
+                    BLOCK: tl.constexpr):
+        g = tl.program_id(0)
+        total = (P * CG).to(tl.float32)
+        acc = tl.zeros([BLOCK], dtype=tl.float32)
+        for i in range(0, nblk, BLOCK):
+            idx = i + tl.arange(0, BLOCK)
+            ok = idx < nblk
+            n = (tl.minimum(P - idx * BP, BP) * CG).to(tl.float32)
+            acc += tl.where(ok, n * tl.load(pm_ptr + idx * G + g, mask=ok, other=0.0), 0.0)
+        mean = tl.sum(acc, axis=0) / total
+        acc = tl.zeros([BLOCK], dtype=tl.float32)
+        for i in range(0, nblk, BLOCK):
+            idx = i + tl.arange(0, BLOCK)
+            ok = idx < nblk
+            n = (tl.minimum(P - idx * BP, BP) * CG).to(tl.float32)
+            d = tl.load(pm_ptr + idx * G + g, mask=ok, other=0.0) - mean
+            acc += tl.where(ok, tl.load(pm2_ptr + idx * G + g, mask=ok, other=0.0) + n * d * d, 0.0)
+        tl.store(mean_ptr + g, mean)
+        tl.store(var_ptr + g, tl.sum(acc, axis=0) / total)
+
+
+def _group_stats_nhwc(x: Tensor, groups: int, bias: Tensor | None = None) -> tuple[Tensor, Tensor] | None:
+    """(var, mean) of shape (1, groups, 1) of a batch-1 channels_last fp32 map (plus bias per channel), or None when the
+    kernels do not apply."""
+    n, c, h, w = x.shape
+    nhwc = x.permute(0, 2, 3, 1)
+    if triton is None or n != 1 or not nhwc.is_contiguous() or c % groups or c > 512 or (c & (c - 1)):
+        return None
+    pixels = h * w
+    bp = max(1, 8192 // c)
+    nblk = -(-pixels // bp)
+    pm = torch.empty(nblk * groups, device=x.device, dtype=torch.float32)
+    pm2 = torch.empty_like(pm)
+    mean = torch.empty(1, groups, 1, device=x.device, dtype=torch.float32)
+    var = torch.empty_like(mean)
+    _gn_partial[(nblk,)](nhwc, bias if bias is not None else nhwc, pm, pm2, pixels, C=c, G=groups, BP=bp,
+                         HAS_BIAS=bias is not None, num_warps=8)
+    _gn_combine[(groups,)](pm, pm2, mean, var, nblk, pixels, CG=c // groups, G=groups, BP=bp, BLOCK=1024, num_warps=4)
+    return var, mean
 
 
 class GroupNorm(nn.GroupNorm):
@@ -34,21 +118,34 @@ class GroupNorm(nn.GroupNorm):
     native_group_norm, and the normalization is one pass with the swish that follows it. The values agree with
     F.group_norm to fp32 rounding."""
 
-    def forward(self, x: Tensor, swish_after: bool = False) -> Tensor:
+    def forward(self, x: Tensor, swish_after: bool = False, bias: Tensor | None = None) -> Tensor:
+        """bias: a per-channel bias that the input has not had added yet (the normalized values are those of x + bias)."""
         if not x.is_cuda or x.dtype != torch.float32 or x.numel() == 0:
+            if bias is not None:
+                x = x + bias.view(1, -1, *(1,) * (x.dim() - 2))
             out = super().forward(x)
             return swish(out) if swish_after else out
         n, c = x.shape[:2]
+        shape = (n, c) + (1,) * (x.dim() - 2)
+        stats = None
         if x.dim() == 4 and not x.is_contiguous() and x.is_contiguous(memory_format=torch.channels_last):
-            grouped = x.permute(0, 2, 3, 1).reshape(n, -1, self.num_groups, c // self.num_groups)
-            var, mean = torch.var_mean(grouped, dim=(1, 3), correction=0, keepdim=True)
-            var, mean = var.reshape(n, self.num_groups, 1), mean.reshape(n, self.num_groups, 1)
-        else:
-            var, mean = torch.var_mean(x.reshape(n, self.num_groups, -1), dim=-1, correction=0, keepdim=True)
+            stats = _group_stats_nhwc(x, self.num_groups, bias)
+            if stats is not None:
+                var, mean = stats
+        if stats is None:
+            if bias is not None:
+                x, bias = x + bias.view(shape), None
+            if x.dim() == 4 and not x.is_contiguous() and x.is_contiguous(memory_format=torch.channels_last):
+                grouped = x.permute(0, 2, 3, 1).reshape(n, -1, self.num_groups, c // self.num_groups)
+                var, mean = torch.var_mean(grouped, dim=(1, 3), correction=0, keepdim=True)
+                var, mean = var.reshape(n, self.num_groups, 1), mean.reshape(n, self.num_groups, 1)
+            else:
+                var, mean = torch.var_mean(x.reshape(n, self.num_groups, -1), dim=-1, correction=0, keepdim=True)
         per_channel = lambda t: t.expand(n, self.num_groups, c // self.num_groups).reshape(n, c)
         a = per_channel((var + self.eps).rsqrt()) * self.weight
         b = self.bias - per_channel(mean) * a
-        shape = (n, c) + (1,) * (x.dim() - 2)
+        if bias is not None:
+            return _affine_swish_bias(x, bias.view(shape), a.view(shape), b.view(shape))
         return (_affine_swish if swish_after else _affine)(x, a.view(shape), b.view(shape))
 
 
@@ -87,6 +184,14 @@ class ResnetBlock(nn.Module):
             self.nin_shortcut = nn.Conv2d(in_channels, out_channels, 1)
 
     def forward(self, x: Tensor) -> Tensor:
+        if x.is_cuda and x.dtype == torch.float32 and x.numel() > 0:
+            h = self.conv1._conv_forward(self.norm1(x, True), self.conv1.weight, None)
+            h = self.conv2._conv_forward(self.norm2(h, True, self.conv1.bias), self.conv2.weight, None)
+            bias = lambda conv: conv.bias.view(1, -1, 1, 1)
+            if self.in_channels != self.out_channels:
+                x = self.nin_shortcut._conv_forward(x, self.nin_shortcut.weight, None)
+                return _residual_bias2(x, bias(self.nin_shortcut), h, bias(self.conv2))
+            return _residual_bias(x, h, bias(self.conv2))
         h = self.conv1(self.norm1(x, True))
         h = self.conv2(self.norm2(h, True))
         if self.in_channels != self.out_channels:
