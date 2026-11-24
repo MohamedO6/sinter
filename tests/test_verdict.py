@@ -10,7 +10,7 @@ from harness.evaluation import rule
 from harness.gpu.evaluate import run_job
 from harness.verdict import Rule, decide, early_stop, gate, speed, timed
 
-RULE = rule("fake")  # laptop timings of a tiny model are noisy, so the fake target has a looser rule
+RULE = rule("fake")
 LIMITS = Limits(mean=0.01, worst=0.5)
 
 
@@ -91,6 +91,7 @@ def test_a_lossy_candidate_is_rejected_without_detail_on_hidden_cases(store, tmp
 def test_an_unchanged_candidate_is_rejected_as_not_faster(store, tmp_path):
     made = decision(store, tmp_path, starting_code("fake"))
     assert made["verdict"] == "rejected" and made["correct"] == {"practice": True, "hidden": True}
+    assert made["speed"]["improvement"] == pytest.approx(0) and made["reasons"] == ["not faster by 1% on average over the kinds"]
 
 
 def test_a_crash_is_rejected_with_its_error(store, tmp_path):

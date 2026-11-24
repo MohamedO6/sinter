@@ -1,6 +1,7 @@
 import json
 from dataclasses import asdict
 
+import pytest
 from conftest import FAST, FAST_BUT_ONE_KIND_SLOW, FEWER_STEPS, base_job, edited
 
 from harness.adapter import Target, practice_cases, starting_code
@@ -21,6 +22,8 @@ def test_originals_are_stored_and_repeat_exactly(store):
     assert len(runs) == 2 * len(made["cases"]) == 12
     assert all(run["diff"]["worst"] == 0 for run in runs)
     assert len(store.keys("originals/")) == 6
+    seconds = [run["seconds"] for run in runs]
+    assert seconds[::2] == pytest.approx(seconds[1::2]) and min(seconds) > 0  # the fake model's time is counted, so it repeats
 
 
 def test_a_faster_arm_with_the_same_output_shows_no_difference(store, tmp_path):
@@ -81,8 +84,7 @@ def test_a_short_warmup_takes_the_place_of_the_practice_image(store, tmp_path):
     assert 0 < made["candidate"]["warmup_seconds"] < sum(run["seconds"] for run in made["best"]["runs"][:3])
 
 
-# No average is out of reach under this rule, so that the timing noise of this machine stops no job.
-STOP = {"limits": asdict(Limits(mean=0.01, worst=0.5)), "rule": asdict(rule("fake")) | {"min_effect": -1.0}}
+STOP = {"limits": asdict(Limits(mean=0.01, worst=0.5)), "rule": asdict(rule("fake"))}
 
 
 def test_a_job_with_a_stop_rule_runs_kind_by_kind_and_ends_when_the_candidate_cannot_be_kept(store, tmp_path):
@@ -95,15 +97,14 @@ def test_a_job_with_a_stop_rule_runs_kind_by_kind_and_ends_when_the_candidate_ca
     slow = str(edited(tmp_path, "one-kind-slow", *FAST_BUT_ONE_KIND_SLOW))
     candidate = result(store, tmp_path / "slow", arms={"best": best, "candidate": slow}, stop=STOP)["arms"]["candidate"]
     assert [run["case"] for run in candidate["runs"]] == ["hid2"]
-    assert candidate["stopped"] == {"stage": "full", "kinds": 1, "of": 3, "why": "a kind is more than 50% slower"}
+    assert candidate["stopped"] == {"stage": "full", "kinds": 1, "of": 3, "why": "a kind is more than 10% slower"}
 
 
 def test_a_quick_stage_runs_the_named_kinds_first_and_ends_the_job_when_the_candidate_is_slower_there(store, tmp_path):
     best = str(starting_code("fake"))
     fields = {"stop": STOP, "practice_repeats": 3}
-    never = STOP | {"rule": STOP["rule"] | {"worst_kind": 10.0, "gate_slower": 10.0}}  # no timing stops this job
     made = result(store, tmp_path, arms={"best": best, "candidate": str(edited(tmp_path, "fast", *FAST))}, quick=["1"],
-                  **fields | {"stop": never})
+                  **fields)
     candidate = made["arms"]["candidate"]
     assert [run["case"] for run in candidate["runs"]] == ["p1", "p1", "p1", "hid1", "hid2", "hid3"]
     assert "stopped" not in candidate and candidate["warmup_seconds"] > 0  # kinds 2 and 3 are warmed, kind 1 is not
@@ -131,7 +132,7 @@ def test_after_a_hidden_case_a_failure_shows_as_one_on_a_hidden_case(store, tmp_
 
 
 def test_each_arm_profiles_one_practice_image_before_any_hidden_case(store, tmp_path):
-    never = STOP | {"rule": STOP["rule"] | {"worst_kind": 10.0, "gate_slower": 10.0}}  # no timing stops this job
+    never = STOP | {"rule": STOP["rule"] | {"min_effect": -1.0}}  # no average is out of reach, so every kind runs
     loud = edited(tmp_path, "loud", "        key = int(", "        print(prompt, flush=True)\n        key = int(")
     arms = {"best": str(starting_code("fake")), "candidate": str(loud)}
     made = result(store, tmp_path, arms=arms, quick=["2", "1"], stop=never, practice_repeats=3, profile="2")

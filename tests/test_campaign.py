@@ -15,7 +15,6 @@ from harness.export import code_patches, export_branch
 from harness.records import attempts, write_attempt
 from harness.runners import LocalRunner
 from harness.store import LocalStore
-from harness.verdict import Rule
 
 CAPS = {"gpu_dollars": 10.0, "agent_dollars": 10.0, "hours": 1.0, "max_failures_in_a_row": 2}
 AGENT = '''
@@ -178,7 +177,6 @@ out = {{}}
 print(json.dumps({{"total_cost_usd": 0.0, "source": source.read_text()}} | out))
 '''
 WRONG = "        x = x * 0\n"  # a line that makes every image black
-ANY_SPEED = Rule(min_effect=-1.0, worst_kind=10.0, gate_slower=10.0)  # a correct change is kept, whatever its timing
 
 
 def scripted(campaign: Campaign, tmp_path, body: str) -> dict:
@@ -187,71 +185,65 @@ def scripted(campaign: Campaign, tmp_path, body: str) -> dict:
     return campaign.iteration(arguments=[sys.executable, str(script)])
 
 
-@pytest.fixture
-def patient(campaign, tmp_path) -> Campaign:
-    """A campaign on the store of ``campaign`` that keeps every correct change."""
-    return Campaign.create(tmp_path / "fake-2", "fake", campaign.runner, dict(CAPS), rule=ANY_SPEED)
-
-
-def test_a_change_takes_several_iterations_and_counts_as_one_failure(patient, tmp_path):
+def test_a_change_takes_several_iterations_and_counts_as_one_failure(campaign, tmp_path):
     # Wrong only on images that are 64 pixels wide, so the quick stage on kind 1 passes and the full stage rejects.
     wrong = f"edit({FAST[0]!r}, '        if x.shape[1] == 64:\\n    ' + {WRONG!r} + {FAST[1]!r})"
-    scripted(patient, tmp_path, wrong + "\nout['tested'] = run('.harness/bin/test', '1', 'compute each row once')")
-    (first,) = attempts(patient.store, "fake")
-    assert first["verdict"] == "rejected" and patient.state["streak"] == 1 and "continues" not in first
+    scripted(campaign, tmp_path, wrong + "\nout['tested'] = run('.harness/bin/test', '1', 'compute each row once')")
+    (first,) = attempts(campaign.store, "fake")
+    assert first["verdict"] == "rejected" and campaign.state["streak"] == 1 and "continues" not in first
 
-    again = scripted(patient, tmp_path, f"out['continued'] = run('.harness/bin/continue', {first['id']!r})\n"
+    again = scripted(campaign, tmp_path, f"out['continued'] = run('.harness/bin/continue', {first['id']!r})\n"
                      "out['restored'] = source.read_text()\n"
                      "out['tested'] = run('.harness/bin/test', '1', 'compute each row once, second try')")
-    second = max(attempts(patient.store, "fake"), key=lambda record: record["created"] + record["id"])
+    second = max(attempts(campaign.store, "fake"), key=lambda record: record["created"] + record["id"])
     assert "step 2 of 4" in again["continued"] and "x * 0" in again["restored"]  # the files of the first attempt
-    assert second["verdict"] == "rejected" and patient.state["streak"] == 1  # the same change: no second failure
+    assert second["verdict"] == "rejected" and campaign.state["streak"] == 1  # the same change: no second failure
     assert (second["continues"], second["change"], second["step"]) == (first["id"], first["id"], 2)
 
-    fixed = scripted(patient, tmp_path, f"out['continued'] = run('.harness/bin/continue', {second['id']!r})\n"
+    fixed = scripted(campaign, tmp_path, f"out['continued'] = run('.harness/bin/continue', {second['id']!r})\n"
                      f"edit('        if x.shape[1] == 64:\\n    ' + {WRONG!r}, '')\n"
                      "out['tested'] = run('.harness/bin/test', '1', 'compute each row once, fixed')")
-    third = next(record for record in attempts(patient.store, "fake") if record.get("step") == 3)
-    assert "Verdict: kept." in fixed["tested"] and patient.state["streak"] == 0 and patient.state["kept"] == 1
+    third = next(record for record in attempts(campaign.store, "fake") if record.get("step") == 3)
+    assert "Verdict: kept." in fixed["tested"] and campaign.state["streak"] == 0 and campaign.state["kept"] == 1
     assert (third["continues"], third["change"]) == (second["id"], first["id"])
 
 
-def test_an_iteration_with_no_verdict_can_be_continued(patient, tmp_path):
-    scripted(patient, tmp_path, f"edit({FAST[0]!r}, {FAST[1]!r})")  # an edit and no test
-    (unfinished,) = attempts(patient.store, "fake")
+def test_an_iteration_with_no_verdict_can_be_continued(campaign, tmp_path):
+    scripted(campaign, tmp_path, f"edit({FAST[0]!r}, {FAST[1]!r})")  # an edit and no test
+    (unfinished,) = attempts(campaign.store, "fake")
     assert unfinished["verdict"] == "unfinished" and unfinished["hypothesis"] == "unfinished work"
-    assert patient.state["streak"] == 1 and "if True" not in (patient.workspace / "fakemodel.py").read_text()
-    done = scripted(patient, tmp_path, f"out['continued'] = run('.harness/bin/continue', {unfinished['id']!r})\n"
+    assert campaign.state["streak"] == 1 and "if True" not in (campaign.workspace / "fakemodel.py").read_text()
+    done = scripted(campaign, tmp_path, f"out['continued'] = run('.harness/bin/continue', {unfinished['id']!r})\n"
                     "out['late'] = run('.harness/bin/continue', 'nothing')\n"
                     "out['tested'] = run('.harness/bin/test', '1', 'compute each row once')")
-    assert "Verdict: kept." in done["tested"] and patient.state["streak"] == 0
-    assert "if True" in (patient.workspace / "fakemodel.py").read_text()  # the kept change came from the attempt
+    assert "Verdict: kept." in done["tested"] and campaign.state["streak"] == 0
+    assert "if True" in (campaign.workspace / "fakemodel.py").read_text()  # the kept change came from the attempt
     assert "already continues" in done["late"] or "No attempt" in done["late"]
 
 
-def test_a_change_has_a_limit_on_its_steps(patient, tmp_path, monkeypatch):
+def test_a_change_has_a_limit_on_its_steps(campaign, tmp_path, monkeypatch):
     monkeypatch.setattr("harness.campaign.STEPS_PER_CHANGE", 2)
-    scripted(patient, tmp_path, f"edit({FAST[0]!r}, {WRONG!r} + {FAST[1]!r})")
-    (first,) = attempts(patient.store, "fake")
-    scripted(patient, tmp_path, f"run('.harness/bin/continue', {first['id']!r})")  # step 2, again with no verdict
-    second = next(record for record in attempts(patient.store, "fake") if record.get("step") == 2)
-    assert patient.state["streak"] == 1
-    third = scripted(patient, tmp_path, f"out['continued'] = run('.harness/bin/continue', {second['id']!r})")
-    assert "has used its 2 steps" in third["continued"] and patient.state["streak"] == 2
-    assert len(attempts(patient.store, "fake")) == 2  # the refused iteration changed no file, so it left no attempt
+    scripted(campaign, tmp_path, f"edit({FAST[0]!r}, {WRONG!r} + {FAST[1]!r})")
+    (first,) = attempts(campaign.store, "fake")
+    scripted(campaign, tmp_path, f"run('.harness/bin/continue', {first['id']!r})")  # step 2, again with no verdict
+    second = next(record for record in attempts(campaign.store, "fake") if record.get("step") == 2)
+    assert campaign.state["streak"] == 1
+    third = scripted(campaign, tmp_path, f"out['continued'] = run('.harness/bin/continue', {second['id']!r})")
+    assert "has used its 2 steps" in third["continued"] and campaign.state["streak"] == 2
+    assert len(attempts(campaign.store, "fake")) == 2  # the refused iteration changed no file, so it left no attempt
 
 
-def test_a_change_that_does_not_apply_is_left_to_the_agent(patient):
+def test_a_change_that_does_not_apply_is_left_to_the_agent(campaign):
     record = {"id": "stale", "target": "fake", "verdict": "rejected", "created": "2026-01-01 00:00:00"}
-    write_attempt(patient.store, record, "--- a/fakemodel.py\n+++ b/fakemodel.py\n@@ -1,1 +1,1 @@\n-no such line\n+x\n")
-    text, code = patient.continue_attempt(["stale"])
+    write_attempt(campaign.store, record, "--- a/fakemodel.py\n+++ b/fakemodel.py\n@@ -1,1 +1,1 @@\n-no such line\n+x\n")
+    text, code = campaign.continue_attempt(["stale"])
     assert code == 1 and "does not apply" in text and "kb diff stale" in text and "step 2 of 4" in text
-    assert workspace.is_clean(patient.workspace) and patient.chain["change"] == "stale"
-    assert patient.continue_attempt(["../x"])[0].startswith("Name one attempt")
+    assert workspace.is_clean(campaign.workspace) and campaign.chain["change"] == "stale"
+    assert campaign.continue_attempt(["../x"])[0].startswith("Name one attempt")
 
 
-def test_a_session_that_fails_before_a_test_is_not_a_failure(patient, monkeypatch):
+def test_a_session_that_fails_before_a_test_is_not_a_failure(campaign, monkeypatch):
     monkeypatch.setattr("harness.campaign.RETRY_S", 0)
     failed = [sys.executable, "-c", "print('{\"is_error\": true, \"result\": \"usage limit reached\"}')"]
-    patient.iteration(arguments=failed)
-    assert patient.state["streak"] == 0 and patient.state["iterations"] == 1
+    campaign.iteration(arguments=failed)
+    assert campaign.state["streak"] == 0 and campaign.state["iterations"] == 1
