@@ -1,0 +1,40 @@
+import json
+from types import SimpleNamespace
+
+from conftest import base_job, edited
+
+from harness.adapter import starting_code
+from harness.gpu.evaluate import DEFAULTS, restore_caches, run_job, save_caches
+
+# The fake model with a kernel cache: it writes one file under the home folder when it is imported.
+CACHING = ("STEPS = 8", "STEPS = 8\nfrom pathlib import Path\nKERNEL = Path.home() / '.cache' / 'kernels' / 'blur'\n"
+           "print('cache hit' if KERNEL.exists() else 'cache miss', flush=True)\nKERNEL.parent.mkdir(parents=True, exist_ok=True)\n"
+           "KERNEL.write_text('compiled')")
+
+
+def test_a_cache_keeps_only_the_files_in_the_cache_folders(tmp_path, store):
+    first, second = (SimpleNamespace(name="candidate", status="ok", out=tmp_path / name) for name in ("a", "b"))
+    kernel = first.out / "home" / ".triton" / "cache" / "kernel.so"
+    kernel.parent.mkdir(parents=True)
+    kernel.write_text("compiled")
+    (kernel.parent / "link").symlink_to("/etc/passwd")
+    (first.out / "home" / "notes.txt").write_text("not a cache")
+    job = DEFAULTS | {"mode": "evaluate", "groups": ["practice"], "caches": {"candidate": {"read": ["c.tar"], "write": "c.tar"}}}
+    save_caches([first], job, store)
+    (second.out / "home").mkdir(parents=True)
+    restore_caches([second], job, store)
+    assert sorted(str(path.relative_to(second.out)) for path in second.out.rglob("*") if path.is_file()) == \
+        ["home/.triton/cache/kernel.so"]
+
+
+def test_only_a_run_with_no_hidden_case_writes_a_cache(store, tmp_path):
+    arms = {"best": str(starting_code("fake")), "candidate": str(edited(tmp_path, "caching", *CACHING))}
+    caches = {"candidate": {"read": ["seed.tar", "mine.tar"], "write": "mine.tar"}}
+    logs = []
+    for name, groups in (("first", ["practice", "hidden"]), ("second", ["practice"]), ("third", ["practice", "hidden"])):
+        (tmp_path / name).mkdir()
+        run_job(base_job(store, mode="evaluate", arms=arms, out=name, groups=groups, caches=caches), tmp_path / name)
+        assert json.loads(store.get(f"{name}/result.json"))["arms"]["candidate"]["status"] == "ok"
+        logs.append(store.get(f"{name}/logs/candidate.log").decode().strip())
+        assert store.exists("mine.tar") == (name != "first")  # the run with hidden cases wrote nothing
+    assert logs == ["cache miss", "cache miss", "cache hit"]

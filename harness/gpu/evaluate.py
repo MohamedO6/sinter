@@ -20,13 +20,19 @@ A job is a JSON object, and the file holds one job or a list of jobs:
   passes           how many times the hidden cases run (evaluate); more than one is for the final measurement
   load_timeout_s, generate_timeout_s
   release_memory   true to return cached GPU memory after each image, for a GPU that is too small for two arms
+  caches           {arm name: {"read": [store keys], "write": store key}}: the compile caches of the arms
+
+A compile cache holds the kernels that an arm compiled at load. With it, the next load of the same code compiles
+less. A job writes a cache only when it runs no hidden case, so a cache never holds anything from a hidden prompt.
 """
 
 import gzip
 import hashlib
 import io
 import json
+import os
 import sys
+import tarfile
 import tempfile
 import time
 import traceback
@@ -42,13 +48,17 @@ from PIL import Image
 from harness.adapter import practice_cases
 from harness.cases import Case, loads
 from harness.compare import difference
-from harness.gpu.arm import Arm
+from harness.gpu.arm import UNPRIVILEGED, Arm
 from harness.store import open_store
 
 DEFAULTS = {"groups": ["practice", "hidden"], "kinds": None, "practice_repeats": 1, "save_images": ["candidate"],
             "repeats": 2, "passes": 1,
             "load_timeout_s": 600,
-            "generate_timeout_s": 300, "release_memory": False}
+            "generate_timeout_s": 300, "release_memory": False, "caches": {}}
+# Where Triton and PyTorch keep compiled kernels, under the home folder of an arm. The cache of the CUDA driver in
+# .nv is left out: it is about 200 MB, and a load is not faster with it.
+CACHE_FOLDERS = (".triton", ".cache")
+CACHE_LIMIT = 32 * 2**20  # a larger cache is not stored
 
 
 SPENT = defaultdict(float)  # the wall time of each part of the job that runs now; result.json holds it
@@ -95,6 +105,42 @@ def load_cases(job: dict, store) -> list[Case]:
     # The practice case of a kind runs before its hidden case, so the hidden case does not pay for the first use
     # of the shape.
     return sorted(cases, key=lambda case: case.group != "practice")
+
+
+def restore_caches(arms: list[Arm], job: dict, store) -> None:
+    """Puts the stored compile caches of each arm in its home folder, before the arm loads."""
+    with spent("caches"):
+        for arm in arms:
+            home = arm.out / "home"
+            for key in job["caches"].get(arm.name, {}).get("read", []):
+                if store.exists(key):
+                    with tarfile.open(fileobj=io.BytesIO(store.get(key))) as tar:
+                        tar.extractall(home, filter="data")  # no links and no paths that leave the folder
+            if os.geteuid() == 0:
+                for folder, _, names in os.walk(home):
+                    for path in [folder, *(os.path.join(folder, name) for name in names)]:
+                        os.chown(path, UNPRIVILEGED, UNPRIVILEGED)
+
+
+def save_caches(arms: list[Arm], job: dict, store) -> None:
+    """Stores the compile cache of each arm that worked. A job that ran a hidden case stores none."""
+    if "hidden" in job["groups"] and job["mode"] == "evaluate":
+        return
+    with spent("caches"):
+        for arm in arms:
+            key, home = job["caches"].get(arm.name, {}).get("write"), arm.out / "home"
+            if not key or arm.status != "ok":
+                continue
+            buffer, files = io.BytesIO(), 0
+            with tarfile.open(fileobj=buffer, mode="w") as tar:
+                for cache in CACHE_FOLDERS:
+                    for folder, _, names in os.walk(home / cache):
+                        for path in sorted(Path(folder) / name for name in names):
+                            if path.is_file() and not path.is_symlink():  # the code under test wrote these files
+                                tar.add(path, arcname=str(path.relative_to(home)), recursive=False)
+                                files += 1
+            if files and buffer.tell() <= CACHE_LIMIT:
+                store.put(key, buffer.getvalue())
 
 
 def run_case(arm: Arm, case: Case, job: dict) -> dict | None:
@@ -144,6 +190,7 @@ def make_originals(job: dict, store, workdir: Path) -> dict:
 def evaluate(job: dict, store, workdir: Path) -> dict:
     cases = load_cases(job, store)
     arms = [Arm(name, job["target"], Path(code), workdir) for name, code in job["arms"].items()]
+    restore_caches(arms, job, store)
     original = lambda case: np.load(io.BytesIO(store.get(original_key(job["originals"], case))))
     with spent("load"), ThreadPoolExecutor(len(arms) + THREADS) as pool:
         loading = [pool.submit(arm.request, {"op": "load"}, job["load_timeout_s"]) for arm in arms]
@@ -179,6 +226,7 @@ def evaluate(job: dict, store, workdir: Path) -> dict:
         # The agent may see the log only up to the end of the practice cases.
         public = public_log_bytes.get(arm.name, arm.log_size())
         result[arm.name] = summary(arm, load, runs[arm.name], failed_in[arm.name], public)
+    save_caches(arms, job, store)
     with spent("save_images"), ThreadPoolExecutor(THREADS) as pool:
         list(pool.map(lambda item: store.put(item[0], to_png(item[1])), kept.items()))
     return result
@@ -188,6 +236,7 @@ def make_profile(job: dict, store, workdir: Path) -> dict:
     """Profiles one image of the first practice case, after two images of warmup."""
     (name, code), = job["arms"].items()
     arm = Arm(name, job["target"], Path(code), workdir)
+    restore_caches([arm], job, store)
     load = arm.request({"op": "load"}, job["load_timeout_s"])
     case = practice_cases(job["target"])[0]
     for _ in range(2):
@@ -195,6 +244,7 @@ def make_profile(job: dict, store, workdir: Path) -> dict:
     trace = arm.out / "trace.json"
     profile = arm.request({"op": "profile", "case": asdict(case), "trace": str(trace)}, job["generate_timeout_s"])
     arm.stop()
+    save_caches([arm], job, store)
     store.put(f"{job['out']}/logs/{name}.log", arm.log_path.read_bytes())
     if profile:
         profile |= {"case": case.id, "width": case.width, "height": case.height, "device": load["device"]}

@@ -111,6 +111,17 @@ class Campaign:
             return f"{caps['max_failures_in_a_row']} evaluations in a row kept no change"
         return None
 
+    def caches(self, write: bool) -> dict:
+        """The compile caches of the two arms, so that a load does not compile every kernel again.
+
+        The best has one cache for its commit. The candidate has one for this iteration, and it starts from the
+        cache of the best. Only a run with no hidden case writes a cache.
+        """
+        prefix = f"caches/{self.state['id']}"
+        best, candidate = f"{prefix}/{self.state['best']}.tar", f"{prefix}/iteration-{self.state['iterations'] + 1}.tar"
+        return {"best": {"read": [best], "write": best if write else None},
+                "candidate": {"read": [best, candidate], "write": candidate if write else None}}
+
     # The agent's commands. Each returns the text that the agent sees, and an exit code.
 
     def evaluate(self, what: str, candidate: Path, work: Path, **fields) -> tuple[str, dict, dict]:
@@ -149,7 +160,7 @@ class Campaign:
         with scratch() as work:
             candidate = workspace.snapshot(self.workspace, Path(work) / "candidate")
             out, result, _ = self.evaluate("checks", candidate, Path(work), groups=["practice"], kinds=kinds,
-                                           practice_repeats=2)
+                                           practice_repeats=2, caches=self.caches(write=True))
         if "harness_error" in result or result["arms"]["best"]["status"] != "ok":
             return "The harness failed. This is not a fault of your change. Try again.", 1
         arm = result["arms"]["candidate"]
@@ -172,7 +183,7 @@ class Campaign:
             return "Nothing to submit. The files are the same as the current best.", 1
         with scratch() as work:
             candidate = workspace.export(self.workspace, commit, Path(work) / "candidate")
-            out, result, run = self.evaluate("attempts", candidate, Path(work))
+            out, result, run = self.evaluate("attempts", candidate, Path(work), caches=self.caches(write=False))
         decision = decide(result, self.limits, self.rule)
         record = {"id": out.rsplit("/", 1)[1], "target": self.state["target"], "gpu": self.runner.gpu,
                   "campaign": self.state["id"], "created": time.strftime("%Y-%m-%d %H:%M:%S"),
@@ -218,7 +229,8 @@ class Campaign:
         out = f"profiles/{self.state['target']}/{new_id()}"
         with scratch() as work:
             best = workspace.export(self.workspace, self.state["best"], Path(work) / "best")
-            self.paid(profile_job(self.state["target"], self.runner.gpu, out, best))
+            self.paid(profile_job(self.state["target"], self.runner.gpu, out, best,
+                                  caches={"best": self.caches(write=True)["best"]}))
         if read_profile(self.runner.store, out):
             self.state["profile"] = out
         self.save()
