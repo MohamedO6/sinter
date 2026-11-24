@@ -513,6 +513,8 @@ class LastLayer(nn.Module):
 
     def forward(self, x: Tensor, vec: Tensor) -> Tensor:
         shift, scale = self.adaLN_modulation(vec).chunk(2, dim=-1)
+        if shift.shape[0] != x.shape[0]:  # one modulation for all rows
+            shift, scale = shift[:1].expand(x.shape[0], -1), scale[:1].expand(x.shape[0], -1)
         return self.linear(layernorm_modulation(x, scale, shift))
 
 
@@ -644,6 +646,17 @@ class Block(nn.Module):
         return x + gate * (attn + hidden)
 
 
+def _rows_agree(linear: nn.Linear, rows: int, candidate: int) -> bool:
+    """Whether the linear gives the same bits on the first `candidate` rows as in a call on `rows` rows, for random rows
+    and for one row repeated (every row of the tall call equal to the short call's first)."""
+    generator = torch.Generator(device=linear.weight.device).manual_seed(rows)
+    x = torch.randn(rows, linear.in_features, device=linear.weight.device, generator=generator).to(torch.bfloat16)
+    if not torch.equal(linear(x)[:candidate], linear(x[:candidate])):
+        return False
+    tall = linear(x[:1].expand(rows, -1).contiguous())
+    return torch.equal(tall, linear(x[:1].expand(candidate, -1).contiguous())[:1].expand_as(tall))
+
+
 class DiT(nn.Module):
     def __init__(self, flow_map: bool = False) -> None:
         super().__init__()
@@ -662,6 +675,50 @@ class DiT(nn.Module):
         self.single_blocks = nn.ModuleList([Block(HIDDEN, HEADS, MLP_RATIO) for _ in range(DEPTH_SINGLE)])
         self.final_layer = nn.ModuleDict({"image": LastLayer(HIDDEN, IN_CHANNELS["image"])})
 
+    def _modulation_chain(self, m: str, ts: Tensor, ref: Tensor | None):
+        v = self.time_in(timestep_embedding(ts))
+        if ref is not None:
+            v = v + ref[0:1].expand(v.shape[0], -1)
+        k = "txt" if m == "text" else m
+        return v, self.early_stream_modulations[k](v), self.single_stream_modulations[k](v)
+
+    def _modulation_linears(self, m: str):
+        k = "txt" if m == "text" else m
+        linears = [self.time_in.in_layer, self.time_in.out_layer, self.early_stream_modulations[k].lin,
+                   self.single_stream_modulations[k].lin]
+        return linears + [self.final_layer["image"].adaLN_modulation[1]] if m == "image" else linears
+
+    def _reduced_rows(self, m: str, rows: int, ts: Tensor, ref: Tensor | None, num_samples: int) -> int:
+        """The number of leading rows that give the modulation of all `rows` rows of mode m (0: use every row). Decided
+        once per row count, in an eager call: the smallest candidate whose rows equal, bit for bit, every row of the
+        full computation (a GEMM of another height could pick another kernel)."""
+        cache = self.__dict__.setdefault("_reduced", {})
+        key = (m, rows)
+        if key in cache:
+            return cache[key]
+        if num_samples != 1 or rows < 1024 or not ts.is_cuda or torch.cuda.is_current_stream_capturing():
+            return 0
+        found = 0
+        try:
+            full = self._modulation_chain(m, ts, ref)
+            last = self.final_layer["image"].adaLN_modulation(full[0]) if m == "image" else None
+            for candidate in (128, 256, 512):
+                if rows < 2 * candidate:
+                    break
+                if not all(_rows_agree(lin, rows, candidate) for lin in self._modulation_linears(m)):
+                    continue
+                got = self._modulation_chain(m, ts[:candidate], ref)
+                pairs = [(full[0], got[0])] + list(zip(full[1], got[1])) + list(zip(full[2], got[2]))
+                if last is not None:
+                    pairs.append((last, self.final_layer["image"].adaLN_modulation(got[0])))
+                if all(torch.equal(a, b[:1].expand_as(a)) for a, b in pairs):
+                    found = candidate
+                    break
+        except Exception:
+            found = 0
+        cache[key] = found
+        return found
+
     def forward(self, packed: Packed, timesteps_ref: Tensor | None = None) -> Tensor:
         """Velocity prediction for the image tokens, in packed.data["image"] order.
         timesteps_ref: flow map only, the time each sample jumps to."""
@@ -674,22 +731,33 @@ class DiT(nn.Module):
             active = ("image",)
             data["image"], ids["image"], timesteps["image"] = data["image"].new_zeros(1, data["image"].shape[1]), ids["image"].new_zeros(1, 4), timesteps["image"].new_zeros(1)
         mod_key = lambda m: "txt" if m == "text" else m
-        vec = {m: self.time_in(timestep_embedding(timesteps[m])) for m in active}
-        if timesteps_ref is not None:
-            ref = self.ref_time_in(timestep_embedding(timesteps_ref.to(timesteps["image"].dtype)))
-            for m in active:
+        ref = self.ref_time_in(timestep_embedding(timesteps_ref.to(timesteps["image"].dtype))) if timesteps_ref is not None else None
+        vec, early, single, early_compact = {}, {}, {}, {}
+        for m in active:
+            rows = self._reduced_rows(m, data[m].shape[0], timesteps[m], ref, packed.num_samples)
+            if rows:  # one sample: every row of the mode has this modulation, computed on a few rows and broadcast
+                v, e, sg = self._modulation_chain(m, timesteps[m][:rows], ref)
+                total = data[m].shape[0]
+                vec[m] = v
+                one = fp32_modulation(tuple(t[:1] for t in e))  # the fp32 variants made on one row, never materialized
+                early[m] = tuple(t.expand(total, -1) for t in one)
+                early_compact[m] = (one[0], one[1], one[2], (1 << 30,) * 3)
+                single[m] = tuple(t[:1].expand(total, -1) for t in sg)
+                continue
+            vec[m] = self.time_in(timestep_embedding(timesteps[m]))
+            if ref is not None:
                 parts = [ref[s].expand(b - a, -1) for s, (a, b) in enumerate(packed.mode_indices[m]) if b > a]
                 if parts:
                     vec[m] = vec[m] + torch.cat(parts)
-        early = {m: fp32_modulation(self.early_stream_modulations[mod_key(m)](vec[m])) for m in active}
-        single = {m: self.single_stream_modulations[mod_key(m)](vec[m]) for m in active}
+            early[m] = fp32_modulation(self.early_stream_modulations[mod_key(m)](vec[m]))
+            single[m] = self.single_stream_modulations[mod_key(m)](vec[m])
         x = {m: (self.txt_in if m == "text" else self.emb_in[m])(data[m]) for m in active}
         freqs = {m: rope_embed(ids[m][None]) for m in active}
         for d in range(DEPTH):
             for m in ("image", "image_cond"):
                 if m not in active:
                     continue
-                x[m] = self.content_mode_blocks[m][d](x[m], freqs[m], packed.mode_indices[m], early[m])
+                x[m] = self.content_mode_blocks[m][d](x[m], freqs[m], packed.mode_indices[m], early[m], early_compact.get(m))
             if "text" in active:
                 x["text"] = self.txt_mode_blocks[d](x["text"], freqs["text"], packed.mode_indices["text"], early["text"])
 
