@@ -146,6 +146,57 @@ _mean_eps_lanes = torch.cuda.jiterator._create_jit_fn(_MEAN_EPS_LANES)
 _norm_rotate_pair = torch.cuda.jiterator._create_jit_fn(_NORM_ROTATE_PAIR)
 _silu_mul_pair = torch.cuda.jiterator._create_jit_fn(_SILU_MUL_PAIR)
 _gated_residual = torch.cuda.jiterator._create_jit_fn(_GATED_RESIDUAL)
+
+if _triton is not None:
+    import triton.language as tl
+
+    # x + gate * (attn + hidden) of _GATED_RESIDUAL on bf16, the gate read once per segment of rows instead of per row.
+    @_triton.jit
+    def _gated_residual_kernel(x_ptr, g_ptr, a_ptr, b_ptr, out_ptr, g_stride, b1, b2, b3, K: tl.constexpr, BLOCK: tl.constexpr):
+        row = tl.program_id(0)
+        cols = tl.program_id(1) * BLOCK + tl.arange(0, BLOCK)
+        mrow = (row >= b1).to(tl.int32) + (row >= b2).to(tl.int32) + (row >= b3).to(tl.int32)
+        off = row.to(tl.int64) * K + cols
+        fx = tl.load(x_ptr + off).to(tl.float32)
+        fa = tl.load(a_ptr + off).to(tl.float32)
+        fb = tl.load(b_ptr + off).to(tl.float32)
+        fg = tl.load(g_ptr + mrow * g_stride + cols).to(tl.float32)
+        s = (fa + fb).to(tl.bfloat16).to(tl.float32)
+        m = (fg * s).to(tl.bfloat16).to(tl.float32)
+        tl.store(out_ptr + off, (fx + m).to(tl.bfloat16))
+
+
+_gated_residual_ok: dict[int, bool] = {}
+
+
+def _gated_residual_compact(x: Tensor, attn: Tensor, hidden: Tensor, compact: tuple) -> Tensor | None:
+    """The gated residual with the gate of compact = (shift, scale, gate, segments), or None when it is not run."""
+    gate, segs = compact[2], compact[3]
+    k = x.shape[1]
+    if (_triton is None or x.dim() != 2 or k % 1024 or gate.stride(1) != 1 or not gate.is_contiguous()):
+        return None
+    known = _gated_residual_ok.get(k)
+    if known is False or (known is None and torch.cuda.is_current_stream_capturing()):
+        return None
+    out = torch.empty_like(x)
+    _gated_residual_kernel[(x.shape[0], k // 1024)](x, gate, attn, hidden, out, gate.stride(0), *segs, K=k, BLOCK=1024,
+                                                    num_warps=4, enable_fp_fusion=False)
+    if known is None:
+        i16 = torch.int16
+        ok = True
+        try:
+            r = torch.arange(x.shape[0], device=x.device)
+            full = gate[(r >= segs[0]).long() + (r >= segs[1]).long() + (r >= segs[2]).long()]
+            want = _gated_residual(x.view(i16), full.view(i16), attn.view(i16), hidden.view(i16)).view(torch.bfloat16)
+            ok = bool(torch.equal(want.view(i16), out.view(i16)))
+        except Exception:
+            ok = False
+        _gated_residual_ok[k] = ok
+        if not ok:
+            print("Triton gated residual disabled: result differs from the jiterator kernel", flush=True)
+            return None
+    return out
+
 _scale_shift = torch.cuda.jiterator._create_jit_fn(_SCALE_SHIFT)
 
 
@@ -351,7 +402,8 @@ def layernorm_modulation(x: Tensor, scale: Tensor, shift: Tensor, fp32: tuple[Te
 _layernorm_checked: dict[int, bool] = {}  # width -> the Triton kernel gave the bytes and scales of the separate kernels
 
 
-def layernorm_modulation_quantize(x: Tensor, mod: tuple[Tensor, ...], linear: FP8Linear) -> tuple[Tensor, Tensor] | None:
+def layernorm_modulation_quantize(x: Tensor, mod: tuple[Tensor, ...], linear: FP8Linear,
+                                  compact: tuple | None = None) -> tuple[Tensor, Tensor] | None:
     """The quantized modulated layer norm of x that linear.quantize_input(layernorm_modulation(x, ...)) gives, made by
     one kernel from the bf16 x. None when the separate kernels are to be used. The kernel is compared with them once per
     width, on this input and on random rows."""
@@ -365,10 +417,14 @@ def layernorm_modulation_quantize(x: Tensor, mod: tuple[Tensor, ...], linear: FP
     known = _layernorm_checked.get(k)
     if known is False or (known is None and torch.cuda.is_current_stream_capturing()):
         return None
-    got = layernorm_quantize(x, shift, scale)
+    fast = layernorm_quantize(x, compact[0], compact[1], segments=compact[3]) if compact is not None else None
+    got = layernorm_quantize(x, shift, scale) if fast is None or known is None else None
     if known is None:
         ok = True
         try:
+            if fast is not None and (not torch.equal(fast[0].view(torch.uint8), got[0].view(torch.uint8))
+                                     or not torch.equal(fast[1], got[1])):
+                raise RuntimeError("the per-segment modulation differs from the per-row one")
             generator = torch.Generator(device=x.device).manual_seed(k)
             rand = lambda *shape: torch.randn(*shape, device=x.device, generator=generator)
             probes = [(x, shift, scale, mod[3:]),
@@ -389,7 +445,7 @@ def layernorm_modulation_quantize(x: Tensor, mod: tuple[Tensor, ...], linear: FP
         _layernorm_checked[k] = ok
         if not ok:
             return None
-    return got
+    return got if fast is None else fast
 
 
 def packed_attention(q: Tensor, k: Tensor, v: Tensor, bounds: list[tuple[int, int]],
@@ -537,12 +593,12 @@ class Block(nn.Module):
         linear.weight_scale = linear.weight_scale.view(2, n // 2).T.reshape(n).contiguous()
         self.mlp_interleaved = True
 
-    def forward(self, x: Tensor, freqs: Tensor, bounds: list[tuple[int, int]], mod: tuple[Tensor, Tensor, Tensor]) -> Tensor:
+    def forward(self, x: Tensor, freqs: Tensor, bounds: list[tuple[int, int]], mod: tuple[Tensor, Tensor, Tensor], compact: tuple | None = None) -> Tensor:
         shift, scale, gate = mod[:3]
         split = lambda t: t.reshape(1, t.shape[0], self.heads, -1).transpose(1, 2)  # L (H D) -> 1 H L D
         projections = (self.q_proj, self.k_proj, self.v_proj, self.mlp_in)
         if all(isinstance(p, FP8Linear) for p in projections) and x.shape[0] > 0:
-            shared = layernorm_modulation_quantize(x, mod, self.q_proj)  # the four projections quantize the same input
+            shared = layernorm_modulation_quantize(x, mod, self.q_proj, compact)  # the four projections quantize the same input
             x_mod = x if shared is not None else layernorm_modulation(x, scale, shift, mod[3:])
             if shared is None:
                 shared = self.q_proj.quantize_input(x_mod)
@@ -579,6 +635,10 @@ class Block(nn.Module):
             attn, hidden = self.attn_out(attn), self.mlp_out(hidden)
         bf16 = all(t.dtype == torch.bfloat16 and t.shape == x.shape and t.is_contiguous() for t in (x, gate, attn, hidden))
         if fused and bf16:
+            if compact is not None:
+                out = _gated_residual_compact(x, attn, hidden, compact)
+                if out is not None:
+                    return out
             i16 = torch.int16
             return _gated_residual(x.view(i16), gate.view(i16), attn.view(i16), hidden.view(i16)).view(torch.bfloat16)
         return x + gate * (attn + hidden)
@@ -654,9 +714,17 @@ class DiT(nn.Module):
                 mods[i].append(mods[i][0].new_zeros(pad, HIDDEN))
         h = torch.cat(chunks)
         freqs_sm = rope_embed(torch.cat(id_chunks)[None])
+        # every row of a mode of a sample has the same modulation (one time per sample): one row per segment is kept
+        starts = [p[3] for p in placement] + ([offset] if pad else [])
+        compact = None
+        if packed.num_samples == 1 and 0 < len(starts) <= 4 and _triton is not None:
+            comp = [torch.cat([mods[i][j][:1] for j in range(len(starts))]).contiguous() for i in range(3)]
+            big = 1 << 30
+            segs = tuple((starts[1:] + [big] * 3)[:3])
+            compact = (comp[0], comp[1], comp[2], segs)
         mods = fp32_modulation(tuple(torch.cat(c) for c in mods))
         for block in self.single_blocks:
-            h = block(h, freqs_sm, bounds, mods)
+            h = block(h, freqs_sm, bounds, mods, compact)
 
         image = torch.empty_like(x["image"])
         for m, a, b, start in placement:
