@@ -68,6 +68,8 @@ def originals(args) -> None:
         raise SystemExit(f"no originals: {arm and arm['error']}\n{run.log[-3000:]}")
     seconds = [item["seconds"] for item in arm["runs"]]
     print(f"{len(result['cases'])} originals in {result['job']['originals']} from {arm['device']}")
+    if not seconds:
+        return print("Every case had its original already. Nothing was made.")
     print(f"median {statistics.median(seconds):.3f} s per image, from {min(seconds):.3f} to {max(seconds):.3f}")
     print(f"largest difference between two runs of one case: mean "
           f"{max(item['diff']['mean'] for item in arm['runs']):.4f}, worst spot "
