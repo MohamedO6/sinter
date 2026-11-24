@@ -178,6 +178,56 @@ if _triton is not None:
         hi = o1.to(tl.bfloat16).to(tl.uint16, bitcast=True).to(tl.uint32)
         tl.store(out_ptr + offsets, (lo | (hi << 16)).to(tl.int32, bitcast=True), mask=mask)
 
+    # _norm_rotate_kernel with the 1/rms of each 128-wide row computed in the kernel, summing the squares in the order of
+    # the aten mean kernel (32 lanes of 4 adjacent squares in sequence, then the lanes at offsets 16, 8, 4, 2, 1).
+    @_triton.jit
+    def _norm_rope_fused_kernel(w_ptr, s_ptr, f_ptr, out_ptr, H, HP: tl.constexpr, P: tl.constexpr):
+        pos = tl.program_id(0)
+        hh = tl.arange(0, HP)[:, None]
+        pp = tl.arange(0, P)[None, :]
+        mask = hh < H
+        offsets = pos * H * P + hh * P + pp
+        w = tl.load(w_ptr + offsets, mask=mask, other=0).to(tl.uint32, bitcast=True)
+        s0 = tl.load(s_ptr + pp * 2)
+        s1 = tl.load(s_ptr + pp * 2 + 1)
+        fb = f_ptr + pos * P * 4 + pp * 4
+        f00, f01, f10, f11 = tl.load(fb), tl.load(fb + 1), tl.load(fb + 2), tl.load(fb + 3)
+        x0 = (w << 16).to(tl.float32, bitcast=True)
+        x1 = (w & 0xFFFF0000).to(tl.float32, bitcast=True)
+        q0 = tl.reshape(x0 * x0, [HP, P // 2, 2])
+        q1 = tl.reshape(x1 * x1, [HP, P // 2, 2])
+        a, c = tl.split(q0)
+        b, d = tl.split(q1)
+        t = ((a + b) + c) + d  # (HP, 32): lane l holds elements 4l .. 4l + 3
+        t = tl.reshape(t, [HP, 2, 16])
+        t = tl.permute(t, (0, 2, 1))
+        lo, hi = tl.split(t)
+        t = lo + hi
+        t = tl.reshape(t, [HP, 2, 8])
+        t = tl.permute(t, (0, 2, 1))
+        lo, hi = tl.split(t)
+        t = lo + hi
+        t = tl.reshape(t, [HP, 2, 4])
+        t = tl.permute(t, (0, 2, 1))
+        lo, hi = tl.split(t)
+        t = lo + hi
+        t = tl.reshape(t, [HP, 2, 2])
+        t = tl.permute(t, (0, 2, 1))
+        lo, hi = tl.split(t)
+        t = lo + hi
+        t = tl.reshape(t, [HP, 2, 1])
+        t = tl.permute(t, (0, 2, 1))
+        lo, hi = tl.split(t)
+        t = lo + hi  # (HP, 1)
+        r = tl.math.rsqrt(t * 0.0078125 + 1e-6)
+        a = (x0 * r) * s0
+        b = (x1 * r) * s1
+        o0 = f00 * a + f01 * b
+        o1 = f10 * a + f11 * b
+        lo = o0.to(tl.bfloat16).to(tl.uint16, bitcast=True).to(tl.uint32)
+        hi = o1.to(tl.bfloat16).to(tl.uint16, bitcast=True).to(tl.uint32)
+        tl.store(out_ptr + offsets, (lo | (hi << 16)).to(tl.int32, bitcast=True), mask=mask)
+
 
 _norm_rotate_checked: dict[int, bool] = {}  # head dim -> the Triton kernel gave the bits of the jiterator kernel
 
@@ -208,6 +258,33 @@ def _norm_rotate_triton(rows_i32: Tensor, r: Tensor, s: Tensor, f: Tensor, refer
     return out
 
 
+_norm_rope_fused_ok: dict[int, bool] = {}
+
+
+def _norm_rope_fused(rows_i32: Tensor, s: Tensor, f: Tensor, reference) -> Tensor | None:
+    """The result of reference() (bf16 pairs packed in int32) made by one kernel, or None when it differs or cannot run."""
+    if _triton is None or not rows_i32.is_cuda or not f.is_contiguous() or rows_i32.shape[-1] != 64:
+        return None
+    known = _norm_rope_fused_ok.get(0)
+    if known is False or (known is None and torch.cuda.is_current_stream_capturing()):
+        return None
+    _, l, h, p = rows_i32.shape
+    out = torch.empty_like(rows_i32)
+    try:
+        _norm_rope_fused_kernel[(l,)](rows_i32, s.contiguous().view(torch.float32), f.view(torch.float32), out, h,
+                                      HP=_triton.next_power_of_2(h), P=p, num_warps=4, enable_fp_fusion=False)
+        if known is None:
+            ok = bool(torch.equal(out, reference()))
+            _norm_rope_fused_ok[0] = ok
+            if not ok:
+                print("Triton fused norm-rope disabled: result differs from the jiterator kernels", flush=True)
+                return None
+    except Exception as error:
+        _norm_rope_fused_ok[0] = False
+        print(f"Triton fused norm-rope disabled: {error!r}", flush=True)
+        return None
+    return out
+
 
 def rmsnorm_rope(x: Tensor, scale: Tensor, freqs: Tensor, eps: float = 1e-6) -> Tensor:
     with torch.autocast(device_type="cuda", enabled=False):
@@ -216,6 +293,22 @@ def rmsnorm_rope(x: Tensor, scale: Tensor, freqs: Tensor, eps: float = 1e-6) -> 
         rows = x.transpose(1, 2)  # (b, l, h, d): the layout the projection wrote
         if x.is_cuda and x.numel() > 0 and b == 1 and x.dtype == torch.bfloat16 and rows.is_contiguous() and freqs.is_contiguous():
             i32 = torch.int32
+            if d == 128 and eps == 1e-6:
+                f = freqs.view(i32)[0, 0, :, None]
+                s = scale.float().contiguous().view(i32).reshape(d // 2, 2)
+
+                def reference():
+                    lanes = rows.view(torch.int64).view(b, l, h, 8, 4)
+                    y = _square_sum_lanes(*(lanes[..., g, :] for g in range(8)))
+                    mean = _mean_eps_lanes(y[..., 0], y[..., 1], y[..., 2], y[..., 3])
+                    r = mean.view(i32).view(b, l, h, 2)[..., :1].view(torch.float32).rsqrt().view(i32)
+                    return _norm_rotate_pair(rows.view(i32), r, s[:, 0], s[:, 1],
+                                             f[..., 0, 0], f[..., 0, 1], f[..., 1, 0], f[..., 1, 1])
+
+                packed = _norm_rope_fused(rows.view(i32), s, freqs.view(i32)[0, 0], reference)
+                if packed is None:
+                    packed = reference()
+                return packed.contiguous().view(torch.bfloat16).transpose(1, 2)
             if d == 128 and eps == 1e-6:
                 lanes = rows.view(torch.int64).view(b, l, h, 8, 4)
                 y = _square_sum_lanes(*(lanes[..., g, :] for g in range(8)))
