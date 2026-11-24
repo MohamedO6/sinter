@@ -13,9 +13,9 @@ from flux3.fp8 import FP8Linear, ROW_ALIGNMENT
 from flux3.fp8 import triton as _triton
 
 if _triton is not None:
-    from flux3.fp8 import quantize_heads
+    from flux3.fp8 import layernorm_quantize, quantize_heads
 else:
-    quantize_heads = None
+    layernorm_quantize = quantize_heads = None
 
 MODES = ("image", "image_cond", "text")  # sorted; the order tokens take inside a sample
 IN_CHANNELS = {"image": 128, "image_cond": 128, "text": 20480}
@@ -255,6 +255,50 @@ def layernorm_modulation(x: Tensor, scale: Tensor, shift: Tensor, fp32: tuple[Te
     return (1.0 + scale) * normed + shift
 
 
+_layernorm_checked: dict[int, bool] = {}  # width -> the Triton kernel gave the bytes and scales of the separate kernels
+
+
+def layernorm_modulation_quantize(x: Tensor, mod: tuple[Tensor, ...], linear: FP8Linear) -> tuple[Tensor, Tensor] | None:
+    """The quantized modulated layer norm of x that linear.quantize_input(layernorm_modulation(x, ...)) gives, made by
+    one kernel from the bf16 x. None when the separate kernels are to be used. The kernel is compared with them once per
+    width, on this input and on random rows."""
+    shift, scale = mod[0], mod[1]
+    if (_triton is None or not x.is_cuda or x.dim() != 2 or x.dtype != torch.bfloat16 or not x.is_contiguous()
+            or shift.dtype != torch.bfloat16 or scale.dtype != torch.bfloat16 or shift.shape != x.shape
+            or scale.shape != x.shape or shift.stride(1) != 1 or scale.stride(1) != 1 or x.shape[0] % ROW_ALIGNMENT
+            or x.shape[1] % 512 or x.shape[1] != linear.in_features or x.shape[1] % 256):
+        return None
+    k = x.shape[1]
+    known = _layernorm_checked.get(k)
+    if known is False or (known is None and torch.cuda.is_current_stream_capturing()):
+        return None
+    got = layernorm_quantize(x, shift, scale)
+    if known is None:
+        ok = True
+        try:
+            generator = torch.Generator(device=x.device).manual_seed(k)
+            rand = lambda *shape: torch.randn(*shape, device=x.device, generator=generator)
+            probes = [(x, shift, scale, mod[3:]),
+                      ((rand(256, k) * 3 + 5).bfloat16(), rand(256, k).bfloat16(), rand(256, k).bfloat16(), None),
+                      ((rand(256, k) * 0.05 - 2).bfloat16(), (rand(256, k) * 4).bfloat16(), (rand(256, k) * 0.5).bfloat16(), None)]
+            for px, psh, psc, fp32 in probes:
+                if fp32 is None:
+                    fp32 = ((1.0 + psc).float(), psh.float())
+                want = linear.quantize_input(layernorm_modulation(px, psc, psh, fp32))
+                have = got if px is x else layernorm_quantize(px, psh, psc)
+                differ = int((want[0].view(torch.uint8) != have[0].view(torch.uint8)).sum())
+                scales = int((want[1].view(torch.int32) != have[1].view(torch.int32)).sum())
+                if differ or scales:
+                    raise RuntimeError(f"{differ} of {px.numel()} bytes and {scales} of {px.shape[0]} scales differ")
+        except Exception as error:
+            ok = False
+            print(f"Triton layer-norm quantization disabled: {error!r}", flush=True)
+        _layernorm_checked[k] = ok
+        if not ok:
+            return None
+    return got
+
+
 def packed_attention(q: Tensor, k: Tensor, v: Tensor, bounds: list[tuple[int, int]],
                      dtype: torch.dtype | None = None) -> Tensor:
     """Per-sample attention over (1, H, L, D); samples never attend to each other.
@@ -350,13 +394,16 @@ class Block(nn.Module):
 
     def forward(self, x: Tensor, freqs: Tensor, bounds: list[tuple[int, int]], mod: tuple[Tensor, Tensor, Tensor]) -> Tensor:
         shift, scale, gate = mod[:3]
-        x_mod = layernorm_modulation(x, scale, shift, mod[3:])
         split = lambda t: t.reshape(1, t.shape[0], self.heads, -1).transpose(1, 2)  # L (H D) -> 1 H L D
         projections = (self.q_proj, self.k_proj, self.v_proj, self.mlp_in)
-        if all(isinstance(p, FP8Linear) for p in projections) and x_mod.shape[0] > 0:
-            shared = self.q_proj.quantize_input(x_mod)  # the four projections quantize the same input
+        if all(isinstance(p, FP8Linear) for p in projections) and x.shape[0] > 0:
+            shared = layernorm_modulation_quantize(x, mod, self.q_proj)  # the four projections quantize the same input
+            x_mod = x if shared is not None else layernorm_modulation(x, scale, shift, mod[3:])
+            if shared is None:
+                shared = self.q_proj.quantize_input(x_mod)
             q_raw, k_raw, v_raw, mlp = (p(x_mod, shared) for p in projections)
         else:
+            x_mod = layernorm_modulation(x, scale, shift, mod[3:])
             q_raw, k_raw, v_raw, mlp = (p(x_mod) for p in projections)
         q, k = self.norm(split(q_raw), split(k_raw), freqs)
         v = split(v_raw)
