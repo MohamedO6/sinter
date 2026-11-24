@@ -1,4 +1,6 @@
-"""The profile of the current best, as a short text for the agent. The raw trace stays in the store."""
+"""The profile of the current best, as a short text for the agent. The raw trace stays in the store.
+
+Also the profile of a load, for a person: what the time before the first image goes to."""
 
 import json
 
@@ -10,9 +12,26 @@ def profile_job(target: str, gpu: str, out: str, code, **fields) -> dict:
     return base_job(target, gpu) | {"mode": "profile", "arms": {"best": str(code)}, "out": out} | fields
 
 
-def read_profile(store_uri: str, out: str) -> dict | None:
+def load_profile_job(target: str, gpu: str, out: str, code, **fields) -> dict:
+    return profile_job(target, gpu, out, code, **fields) | {"mode": "load"}
+
+
+def read_profile(store_uri: str, out: str, name: str = "profile.json") -> dict | None:
     store = open_store(store_uri)
-    return json.loads(store.get(f"{out}/profile.json")) if store.exists(f"{out}/profile.json") else None
+    return json.loads(store.get(f"{out}/{name}")) if store.exists(f"{out}/{name}") else None
+
+
+def load_summary(profile: dict) -> str:
+    lines = [f"Loads on {profile['device']}:"]
+    for row in profile["rounds"]:
+        seconds = " and ".join("failed" if value is None else f"{value:.1f} s" for value in row["seconds"])
+        what = "one copy alone" if row["copies"] == 1 else f"{row['copies']} copies at the same time"
+        lines.append(f"  {what}{', with the profiler' if row['profiled'] else ''}: {seconds}")
+    lines.append("The functions of the first load with the most time in them and in what they call:")
+    lines.append(f"{'seconds':>9}{'own s':>9}{'calls':>9}  function")
+    lines += [f"{row['seconds']:>9.2f}{row['own_seconds']:>9.2f}{row['calls']:>9}  {row['name']}"
+              for row in profile["functions"]]
+    return "\n".join(lines)
 
 
 def summary(profile: dict) -> str:

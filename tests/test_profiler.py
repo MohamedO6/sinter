@@ -1,6 +1,6 @@
 from harness.adapter import starting_code
 from harness.gpu.torch_profile import busy_between, merged
-from harness.profiler import profile_job, read_profile, summary
+from harness.profiler import load_profile_job, load_summary, profile_job, read_profile, summary
 from harness.runners import LocalRunner
 
 
@@ -25,3 +25,12 @@ def test_a_gpu_profile_lists_operations_and_idle_time():
                "idle_gaps": [{"seconds": 0.004, "at_seconds": 0.5}]}
     text = summary(profile)
     assert "idle for 0.500 s" in text and "aten::_scaled_mm" in text and "80%" in text and "4.0 ms at 0.50 s" in text
+
+
+def test_a_load_profile_times_one_copy_and_two_copies(tmp_path):
+    runner = LocalRunner(str(tmp_path))
+    runner.run([load_profile_job("fake", "cpu", "profiles/2", starting_code("fake"))])
+    profile = read_profile(str(tmp_path), "profiles/2", "load_profile.json")
+    assert [len(row["seconds"]) for row in profile["rounds"]] == [1, 1, 2]
+    text = load_summary(profile)
+    assert "2 copies at the same time" in text and "load (adapter.py:" in text

@@ -5,6 +5,7 @@
   harness calibrate --target T                  run the calibration candidates and print the allowed difference
   harness submit    --target T --candidate DIR  evaluate one candidate and print the verdict
   harness profile   --target T                  profile the starting code, or the folder given with --candidate
+                    --load                      profile the load, and not an image
   harness campaign  --target T --gpu-dollars G --agent-dollars A --hours H --max-failures-in-a-row N
                                                 start a campaign of the agent
   harness campaign  --resume ID                 continue a campaign from what the store holds
@@ -26,7 +27,7 @@ from harness.campaign import Campaign
 from harness.config import CAMPAIGNS, load_env, store_uri
 from harness.export import code_patches, export_branch
 from harness.evaluation import evaluation_job, limits, originals_job, read_result, rule
-from harness.profiler import profile_job, read_profile, summary
+from harness.profiler import load_profile_job, load_summary, profile_job, read_profile, summary
 from harness.records import attempts, new_id
 from harness.runners import LocalRunner, ModalRunner
 from harness.store import open_store
@@ -211,12 +212,16 @@ def campaign(args) -> None:
 def profile(args) -> None:
     run_on = runner(args)
     out = f"profiles/{args.target}/{new_id()}"
-    run = run_on.run([profile_job(args.target, run_on.gpu, out, args.candidate or starting_code(args.target),
-                                  **options(args))])
-    made = read_profile(run_on.store, out)
+    job = load_profile_job if args.load else profile_job
+    run = run_on.run([job(args.target, run_on.gpu, out, args.candidate or starting_code(args.target),
+                          **options(args))])
+    made = read_profile(run_on.store, out, "load_profile.json" if args.load else "profile.json")
     report_run(run, read_result(run_on.store, out))
-    print(summary(made) if made else run.log[-3000:])
-    print(f"raw trace: {out}/trace.json.gz")
+    if args.load:
+        print(load_summary(made) if made else run.log[-3000:])
+    else:
+        print(summary(made) if made else run.log[-3000:])
+        print(f"raw trace: {out}/trace.json.gz")
 
 
 def export(args) -> None:
@@ -282,7 +287,9 @@ def main(argv: list[str] | None = None) -> None:
     sub = command("export", export, target=False)
     sub.add_argument("--campaign", metavar="ID", help="the campaign, read from the store")
     sub.add_argument("--folder", type=Path, help="the folder of the campaign on this machine")
-    command("profile", profile).add_argument("--candidate", type=Path, help="a folder of inference code")
+    sub = command("profile", profile)
+    sub.add_argument("--candidate", type=Path, help="a folder of inference code")
+    sub.add_argument("--load", action="store_true", help="profile the load of the model, and not an image")
     sub = command("submit", submit)
     sub.add_argument("--candidate", required=True, type=Path, help="a folder of inference code")
     sub.add_argument("--best", type=Path, help="the folder of the current best; the default is the starting code")

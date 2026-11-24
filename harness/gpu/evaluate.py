@@ -6,9 +6,9 @@ It writes raw numbers only. The verdict is computed from them elsewhere. Nothing
 
 A job is a JSON object, and the file holds one job or a list of jobs:
 
-  mode             "originals", "evaluate" or "profile"
+  mode             "originals", "evaluate", "profile" or "load"
   target           the name of the adapter
-  arms             {name: folder of that arm's inference code}; "originals" and "profile" use one arm
+  arms             {name: folder of that arm's inference code}; "originals", "profile" and "load" use one arm
   groups           the case groups to run: "practice", "hidden" or both
   kinds            the kinds of input to run; the default is every kind
   practice_repeats how many times in a row each practice case runs (evaluate); the first run warms its shape
@@ -254,7 +254,33 @@ def make_profile(job: dict, store, workdir: Path) -> dict:
     return {name: summary(arm, load, [], None if profile else "practice", arm.log_size())}
 
 
-MODES = {"originals": make_originals, "evaluate": evaluate, "profile": make_profile}
+def profile_load(job: dict, store, workdir: Path) -> dict:
+    """Loads the code three times and makes no image: alone with a profiler, alone again, then two copies at once.
+
+    The first load reads the weights for the first time on this machine. The last one shows how much two loads
+    slow each other.
+    """
+    (name, code), = job["arms"].items()
+    rounds, first = [], None
+    for index, (copies, profiled) in enumerate(((1, True), (1, False), (2, False))):
+        arms = [Arm(name, job["target"], Path(code), workdir / f"{index}-{copy}") for copy in range(copies)]
+        restore_caches(arms, job, store)
+        request = {"op": "load", "profile": profiled}
+        with ThreadPoolExecutor(copies) as pool:
+            loads = list(pool.map(lambda arm: arm.request(request, job["load_timeout_s"]), arms))
+        for arm in arms:
+            arm.stop()
+        first = first or (arms[0], loads[0])
+        rounds.append({"copies": copies, "profiled": profiled, "seconds": [load and load["seconds"] for load in loads]})
+    arm, load = first
+    store.put(f"{job['out']}/logs/{name}.log", arm.log_path.read_bytes())
+    if load:
+        made = {"rounds": rounds, "functions": load["functions"], "device": load["device"]}
+        store.put(f"{job['out']}/load_profile.json", json.dumps(made, indent=1).encode())
+    return {name: summary(arm, load, [], None if load else "load", arm.log_size())}
+
+
+MODES = {"originals": make_originals, "evaluate": evaluate, "profile": make_profile, "load": profile_load}
 
 
 def run_job(job: dict, workdir: Path) -> None:

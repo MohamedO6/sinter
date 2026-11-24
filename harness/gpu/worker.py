@@ -2,8 +2,10 @@
 stdin and reads one JSON line per request from the reply pipe. Everything the model code prints goes to the log."""
 
 import argparse
+import cProfile
 import json
 import os
+import pstats
 import sys
 import time
 import traceback
@@ -15,12 +17,27 @@ from harness.adapter import Target, load_target
 from harness.cases import Case
 
 
+FUNCTIONS = 40  # the functions that a profile of the load lists
+
+
+def slowest_functions(profiler: cProfile.Profile) -> list[dict]:
+    """The functions with the most time in them and in what they call. Only the thread that loads is measured."""
+    rows = [{"name": f"{name} ({Path(file).name}:{line})", "seconds": total, "own_seconds": own, "calls": calls}
+            for (file, line, name), (_, calls, own, total, _) in pstats.Stats(profiler).stats.items()]
+    return sorted(rows, key=lambda row: -row["seconds"])[:FUNCTIONS]
+
+
 def handle(target: Target, code: Path, request: dict) -> dict:
     if request["op"] == "load":
+        profiler = cProfile.Profile() if request.get("profile") else None
         start = time.perf_counter()
-        target.load(code)
+        if profiler:
+            profiler.runcall(target.load, code)
+        else:
+            target.load(code)
         target.sync()
-        return {"seconds": time.perf_counter() - start, "device": target.device()}
+        answer = {"seconds": time.perf_counter() - start, "device": target.device()}
+        return answer | ({"functions": slowest_functions(profiler)} if profiler else {})
     if request["op"] == "generate":
         case = Case(**request["case"])
         target.sync()
