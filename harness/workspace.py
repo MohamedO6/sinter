@@ -93,6 +93,13 @@ def diff(folder: Path, base: str, commit: str) -> str:
     return git(folder, "diff", base, commit)
 
 
+def apply_diff(folder: Path, change: str) -> bool:
+    """Applies a diff to the files of the working tree. False, with no file changed, when it does not apply."""
+    done = subprocess.run(["git", *IDENTITY, "apply", "--whitespace=nowarn", "-"], cwd=folder, input=change, text=True,
+                          capture_output=True)
+    return done.returncode == 0
+
+
 def export(folder: Path, commit: str, destination: Path) -> Path:
     """The files of one commit, in a new folder."""
     destination.mkdir(parents=True)

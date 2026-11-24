@@ -19,7 +19,7 @@ from pathlib import Path
 from harness.config import ROOT
 from harness.workspace import PRIVATE
 
-COMMANDS = ("test", "profile", "kb", "note")
+COMMANDS = ("test", "continue", "profile", "kb", "note")
 TOOLS = "Bash,Read,Edit,Write,Grep,Glob,WebSearch,WebFetch"
 # The hosts that a shell command can reach: code, packages, papers and documentation. Claude Code has no setting
 # that opens every host to the sandbox.
@@ -87,6 +87,12 @@ def other_user() -> pwd.struct_passwd | None:
     return pwd.getpwnam(name) if name and os.geteuid() == 0 else None
 
 
+def give(workspace: Path) -> None:
+    """Makes the session's user the owner of every file in the workspace, after the harness has written there."""
+    if user := other_user():
+        subprocess.run(["chown", "-R", f"{user.pw_uid}:{user.pw_gid}", str(workspace)], check=True)
+
+
 def environment() -> dict:
     env = {key: value for key, value in os.environ.items() if key in KEPT or key == LOGIN or key.startswith("LC_")}
     if user := other_user():
@@ -105,10 +111,9 @@ def start(workspace: Path, prompt: str, log: Path, model: str | None = None, max
     settings_file = log.with_suffix(".settings.json")
     settings_file.write_text(json.dumps(settings(workspace), indent=2))
     line = arguments or command(prompt, settings_file, model, max_turns, max_dollars)
-    identity = {}
-    if user := other_user():
-        subprocess.run(["chown", "-R", f"{user.pw_uid}:{user.pw_gid}", str(workspace)], check=True)
-        identity = {"user": user.pw_uid, "group": user.pw_gid, "extra_groups": []}
+    give(workspace)
+    user = other_user()
+    identity = {"user": user.pw_uid, "group": user.pw_gid, "extra_groups": []} if user else {}
     return subprocess.Popen(line, cwd=workspace, env=environment(), stdin=subprocess.DEVNULL,
                             stdout=log.open("w"), stderr=subprocess.STDOUT, **identity)
 

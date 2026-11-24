@@ -139,7 +139,7 @@ def status(args) -> None:
     store, caps = open_store(args.store or store_uri()), state["caps"]
     mine = [record for record in attempts(store, state["target"]) if record["campaign"] == state["id"]]
     counts = ", ".join(f"{sum(record['verdict'] == verdict for record in mine)} {verdict}"
-                       for verdict in ("kept", "rejected", "error"))
+                       for verdict in ("kept", "rejected", "unfinished", "error"))
     print(f"{'stopped: ' + state['stopped'] if state['stopped'] else 'not stopped'}; saved {state['saved']}")
     if state["host"] == "modal-cpu":
         sandbox = hosts.find(state["id"])

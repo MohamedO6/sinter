@@ -9,6 +9,7 @@ After every iteration the campaign is also saved to the store, so that another m
 """
 
 import json
+import re
 import tempfile
 import time
 from contextlib import contextmanager
@@ -19,7 +20,7 @@ from pathlib import Path
 from harness import agent, kb, workspace
 from harness.adapter import practice_cases
 from harness.briefing import briefing
-from harness.config import QUICK_REPEATS, TESTS_PER_ITERATION
+from harness.config import QUICK_REPEATS, STEPS_PER_CHANGE, TESTS_PER_ITERATION
 from harness.evaluation import evaluation_job, limits, read_result
 from harness.evaluation import rule as target_rule
 from harness.profiler import profile_job, read_profile, summary
@@ -50,6 +51,7 @@ class Campaign:
         self.rule = rule or target_rule(self.state["target"])
         self.submitted = None  # the id of the attempt of this iteration
         self.tests = 0  # the tests of this iteration
+        self.chain = {}  # continues, change and step, when this iteration continues an earlier attempt
 
     @classmethod
     def create(cls, folder: Path, target: str, runner, caps: dict, rule: Rule | None = None,
@@ -156,6 +158,64 @@ class Campaign:
         return self.practice_table(result, f"Each image ran {QUICK_REPEATS} times. The time is the mean of the runs "
                                            "after the first."), 0
 
+    def record(self, attempt: str, commit: str, verdict: str, reasons: list[str], decision: dict, run: dict,
+               hypothesis: str | None = None) -> dict:
+        """Stores one attempt of this iteration, with its change against the current best."""
+        record = {"id": attempt, "target": self.state["target"], "gpu": self.runner.gpu,
+                  "campaign": self.state["id"], "created": time.strftime("%Y-%m-%d %H:%M:%S"),
+                  "parent": self.state["best"], "commit": commit,
+                  "hypothesis": hypothesis or workspace.subject(self.workspace, commit),
+                  "verdict": verdict, "reasons": reasons, "decision": decision,
+                  "seconds": run["seconds"], "dollars": run["dollars"], "special_note": None} | self.chain
+        write_attempt(self.store, record, workspace.diff(self.workspace, self.state["best"], commit))
+        return record
+
+    def failed(self) -> None:
+        """Counts an iteration that kept nothing. The steps of one change count once, with its first step."""
+        self.state["streak"] += not self.chain
+
+    def continue_attempt(self, arguments: list[str]) -> tuple[str, int]:
+        """Puts the change of an earlier attempt into the workspace, and makes this iteration a step of that change."""
+        if self.submitted or self.stop_reason():
+            return OVER, 1
+        if len(arguments) != 1 or not re.fullmatch(r"[\w-]+", arguments[0]):
+            return "Name one attempt: .harness/bin/continue <attempt id>.", 1
+        attempt, prefix = arguments[0], f"attempts/{self.state['target']}/{arguments[0]}"
+        if not self.store.exists(f"{prefix}/record.json"):
+            return f"No attempt {attempt}.", 1
+        earlier = json.loads(self.store.get(f"{prefix}/record.json"))
+        if earlier["verdict"] == "kept":
+            return f"Attempt {attempt} was kept. Its change is part of the code already.", 1
+        if self.chain:
+            return f"This iteration already continues attempt {self.chain['continues']}.", 1
+        workspace.drop_placeholders(self.workspace)
+        if not workspace.is_clean(self.workspace) or workspace.head(self.workspace) != self.state["best"]:
+            return "Run continue first, before you change a file.", 1
+        change = earlier.get("change") or earlier["id"]
+        steps = 1 + sum(record.get("change") == change for record in attempts(self.store, self.state["target"]))
+        if steps >= STEPS_PER_CHANGE:
+            return f"The change of attempt {attempt} has used its {STEPS_PER_CHANGE} steps. Start another change.", 1
+        self.chain = {"continues": attempt, "change": change, "step": steps + 1}
+        counted = f"This iteration is step {steps + 1} of {STEPS_PER_CHANGE} of that change."
+        if not workspace.apply_diff(self.workspace, self.store.get(f"{prefix}/change.diff").decode()):
+            return (f"The change of attempt {attempt} does not apply to the current best. Read it with "
+                    f"`.harness/bin/kb diff {attempt}` and make its edits by hand. {counted}"), 1
+        agent.give(self.workspace)
+        return f"The files of attempt {attempt} are in this folder, not committed. {counted}", 0
+
+    def keep_unfinished(self) -> None:
+        """Stores the files of an iteration with no verdict as an attempt, so that a later iteration can continue."""
+        workspace.drop_placeholders(self.workspace)
+        tested = workspace.head(self.workspace)  # the commit of a test that gave no verdict has the hypothesis
+        if not workspace.is_clean(self.workspace):
+            workspace.git(self.workspace, "add", "-A")
+            workspace.git(self.workspace, "-c", "user.name=agent", "commit", "-q", "-m", "unfinished work")
+        commit = workspace.head(self.workspace)
+        if commit != self.state["best"]:
+            named = workspace.subject(self.workspace, tested) if tested != self.state["best"] else None
+            self.record(new_id(), commit, "unfinished", ["the iteration ended with no verdict"], {},
+                        {"seconds": 0.0, "dollars": 0.0}, named)
+
     def test(self, arguments: list[str]) -> tuple[str, int]:
         """The quick stage on the kinds that the agent names, then every kind. ``--quick`` runs the first only."""
         if self.submitted or self.stop_reason():
@@ -198,12 +258,7 @@ class Campaign:
             why = f"\nThe test ended after the quick stage: {stopped['why']}." if stopped else ""
             return f"{quick}{why}\nNo attempt is recorded. Change the files and test again, or stop.", 1
         decision = decide(result, self.limits, self.rule)
-        record = {"id": out.rsplit("/", 1)[1], "target": self.state["target"], "gpu": self.runner.gpu,
-                  "campaign": self.state["id"], "created": time.strftime("%Y-%m-%d %H:%M:%S"),
-                  "parent": self.state["best"], "commit": commit, "hypothesis": workspace.subject(self.workspace, commit),
-                  "verdict": decision["verdict"], "reasons": decision["reasons"], "decision": decision,
-                  "seconds": run["seconds"], "dollars": run["dollars"], "special_note": None}
-        write_attempt(self.store, record, workspace.diff(self.workspace, self.state["best"], commit))
+        record = self.record(out.rsplit("/", 1)[1], commit, decision["verdict"], decision["reasons"], decision, run)
         self.submitted = record["id"]
         text = [f"Verdict: {decision['verdict']}."] + [f"- {reason}" for reason in decision["reasons"]]
         speed = decision.get("speed", {})
@@ -223,7 +278,8 @@ class Campaign:
             self.profile_best()
         else:
             workspace.reset(self.workspace, self.state["best"])
-            self.state["streak"] += decision["verdict"] == "rejected"  # a harness failure does not count
+            if decision["verdict"] == "rejected":  # a harness failure does not count
+                self.failed()
         self.save()
         # The verdict is also the last line, for an agent that reads only the end of a long answer.
         return "\n".join(text + [f"Verdict: {decision['verdict']}. {OVER}"]), 0
@@ -254,6 +310,8 @@ class Campaign:
         match request["command"]:
             case "test":
                 return self.test(request["arguments"])
+            case "continue":
+                return self.continue_attempt(request["arguments"])
             case "note":
                 return self.note(request["arguments"])
             case "profile":
@@ -280,7 +338,7 @@ class Campaign:
     def iteration(self, model: str | None = None, arguments: list[str] | None = None) -> dict:
         """One session of the agent. Returns what the session reported."""
         workspace.reset(self.workspace, self.state["best"])
-        self.submitted, self.tests = None, 0
+        self.submitted, self.tests, self.chain = None, 0, {}
         agent.install_commands(self.workspace)  # a campaign that continues gets the commands as they are now
         if not self.state["profile"]:
             self.profile_best()
@@ -305,7 +363,8 @@ class Campaign:
         self.state["agent_dollars"] += report.get("total_cost_usd") or 0.0
         self.state["iterations"] += 1
         if not self.submitted:
-            self.state["streak"] += 1  # a session with no submit counts as an evaluation with no kept change
+            self.keep_unfinished()
+            self.failed()  # a session with no verdict counts as an evaluation with no kept change
         workspace.reset(self.workspace, self.state["best"])
         self.state["seconds"] += time.time() - started
         self.backup()

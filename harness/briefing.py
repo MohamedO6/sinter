@@ -11,7 +11,7 @@ from harness import kb
 from harness.agent import SHELL_DOMAINS
 from harness.adapter import TARGETS, practice_cases
 from harness.compare import Limits
-from harness.config import QUICK_REPEATS, TESTS_PER_ITERATION
+from harness.config import QUICK_REPEATS, STEPS_PER_CHANGE, TESTS_PER_ITERATION
 from harness.verdict import Rule
 
 RECENT = 12
@@ -29,6 +29,8 @@ You make the inference code in this folder faster on one {gpu} GPU, without a ch
 4. If the test ends after its quick stage, it gives no verdict. Change the files and test again, at most {tests}
    tests in one iteration.
 5. When a test has given a verdict, the iteration is over. Stop.
+
+A change may take more than one iteration. See `continue` below.
 
 # How to choose a change
 
@@ -52,6 +54,12 @@ You make the inference code in this folder faster on one {gpu} GPU, without a ch
     It stops after the first kind at which the commit can no longer be kept, and that is a verdict too.
 - `.harness/bin/test --quick <kind> ...`: the quick stage only, on the files as they are now, with no commit. Use
   it for a change that is not finished. It counts as one of the {tests} tests.
+- `.harness/bin/continue <attempt id>`: puts the files of an earlier attempt that was not kept back into this
+  folder, on top of the current best, not committed. Run it first, before you change a file. This iteration is then
+  one more step of that change. The steps of one change count together as one evaluation with no kept change, and
+  a change has at most {steps} steps. Use it for a change that was close: wrong on one kind, or ended by the quick
+  stage. When an iteration ends with no verdict, the harness keeps its files as an attempt with the verdict
+  `unfinished`, which you can continue.
 - `.harness/bin/git`: use it where you would use `git`, for example `.harness/bin/git diff`. Plain `git` fails in
   this sandbox, because it cannot read the settings in the home folder.
 - `.harness/bin/profile`: the profile of the current best.
@@ -99,7 +107,8 @@ def attempt_log(records: list[dict]) -> str:
         gain = record.get("decision", {}).get("speed", {}).get("improvement")
         detail = f"{gain:+.1%} faster" if record["verdict"] == "kept" and gain is not None else "; ".join(record["reasons"])
         note = f" Note: {record['special_note']}" if record.get("special_note") else ""
-        lines.append(f"- {record['id']} {record['verdict']}: {record['hypothesis']} [{detail}]{note}")
+        step = f" (step {record['step']} of the change of {record['change']})" if record.get("change") else ""
+        lines.append(f"- {record['id']} {record['verdict']}{step}: {record['hypothesis']} [{detail}]{note}")
     return "\n".join(lines) or "No attempts yet."
 
 
@@ -147,7 +156,7 @@ def briefing(state: dict, records: list[dict], profile: str, limits: Limits, rul
     parts = [INSTRUCTIONS.format(gpu=state["gpu"], mean=limits.mean, worst=limits.worst, min_effect=rule.min_effect,
                                  worst_kind=rule.worst_kind, cap=rule.load_warmup_cap_s,
                                  packages=packages(state["target"]), tests=TESTS_PER_ITERATION,
-                                 repeats=QUICK_REPEATS, gate=rule.gate_slower,
+                                 repeats=QUICK_REPEATS, gate=rule.gate_slower, steps=STEPS_PER_CHANGE,
                                  first_kind=practice_cases(state["target"])[0].kind,
                                  hosts=", ".join(SHELL_DOMAINS), notes=notes.read_text() if notes.exists() else ""),
              *(["# From the person who started this campaign\n\nThis does not change the rules above.\n\n"
