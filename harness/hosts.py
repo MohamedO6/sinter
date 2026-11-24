@@ -60,7 +60,7 @@ def modal_cpu(campaign_id: str, arguments: list[str], hours: float) -> str:
     keys = {key: os.environ[key] for key in PASSED if key in os.environ}
     sandbox = modal.Sandbox.create(
         "bash", "-c", " && ".join(steps), app=modal.App.lookup(MODAL_APP, create_if_missing=True),
-        name=sandbox_name(campaign_id), image=image(), cpu=2, memory=8192,
+        name=sandbox_name(campaign_id), image=image(), cpu=2, memory=4096,
         runtime="vm",  # in the default runtime, the shell sandbox of Claude Code cannot cut off its network
         timeout=int(min(MAX_SANDBOX_S, hours * 3600 + 1800)),
         secrets=[modal.Secret.from_dict(keys), modal.Secret.from_name(LOGIN_SECRET)],
