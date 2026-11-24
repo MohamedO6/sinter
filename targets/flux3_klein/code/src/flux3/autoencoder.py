@@ -89,6 +89,35 @@ class ResnetBlock(nn.Module):
         return x + h
 
 
+def _split_tf32(x: Tensor) -> tuple[Tensor, Tensor]:
+    """x = hi + lo with hi holding the 10 leading mantissa bits (exact in TF32) and lo the remainder."""
+    hi = (x.contiguous().view(torch.int32) & -8192).view(torch.float32).view(x.shape)
+    return hi, x - hi
+
+
+def _attention_3xtf32(q: Tensor, k: Tensor, v: Tensor, chunk: int = 4096) -> Tensor:
+    """Single-head attention over (1, C, H, W) maps, as three TF32 tensor-core products per matmul (about fp32
+    accuracy), in blocks of query rows so the score matrix stays small; returns (1, C, H, W)."""
+    _, c, height, width = q.shape
+    q, k, v = (t.reshape(c, height * width) for t in (q, k, v))
+    kh, kl = _split_tf32(k)
+    vh, vl = _split_tf32(v.t())
+    out = torch.empty(height * width, c, device=q.device, dtype=torch.float32)
+    previous = torch.backends.cuda.matmul.allow_tf32
+    torch.backends.cuda.matmul.allow_tf32 = True
+    try:
+        for start in range(0, height * width, chunk):
+            qh, ql = _split_tf32(q[:, start:start + chunk].t())
+            scores = torch.addmm(qh @ kh, qh, kl)
+            scores = torch.addmm(scores, ql, kh).mul_(1.0 / math.sqrt(c))
+            ph, pl = _split_tf32(torch.softmax(scores, dim=-1))
+            o = torch.addmm(ph @ vh, ph, vl)
+            out[start:start + chunk] = torch.addmm(o, pl, vh)
+    finally:
+        torch.backends.cuda.matmul.allow_tf32 = previous
+    return out.t().reshape(1, c, height, width)
+
+
 class AttnBlock(nn.Module):
     def __init__(self, channels: int):
         super().__init__()
@@ -101,6 +130,8 @@ class AttnBlock(nn.Module):
     def forward(self, x: Tensor) -> Tensor:
         h = self.norm(x)
         b, c, height, width = h.shape
+        if x.is_cuda and b == 1 and x.dtype == torch.float32 and height * width > 1024:
+            return x + self.proj_out(_attention_3xtf32(self.q(h), self.k(h), self.v(h)).reshape(b, c, height, width))
         flat = lambda t: t.reshape(b, c, height * width).permute(0, 2, 1).unsqueeze(1).contiguous()
         h = F.scaled_dot_product_attention(flat(self.q(h)), flat(self.k(h)), flat(self.v(h)))
         return x + self.proj_out(h.squeeze(1).permute(0, 2, 1).reshape(b, c, height, width))
