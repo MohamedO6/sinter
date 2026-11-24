@@ -19,13 +19,13 @@ from pathlib import Path
 from harness.config import ROOT
 from harness.workspace import PRIVATE
 
-COMMANDS = ("check", "submit", "profile", "kb", "note")
+COMMANDS = ("test", "profile", "kb", "note")
 TOOLS = "Bash,Read,Edit,Write,Grep,Glob,WebSearch,WebFetch"
 # The hosts that a shell command can reach: code, packages, papers and documentation. Claude Code has no setting
 # that opens every host to the sandbox.
 SHELL_DOMAINS = ["github.com", "*.github.com", "*.githubusercontent.com", "pypi.org", "files.pythonhosted.org",
                  "pytorch.org", "*.pytorch.org", "huggingface.co", "*.huggingface.co", "*.nvidia.com", "arxiv.org"]
-BASH_TIMEOUT_MS = 45 * 60 * 1000  # a submit command waits for a whole evaluation
+BASH_TIMEOUT_MS = 45 * 60 * 1000  # a test command waits for a whole evaluation
 # The only variables of the user's shell that the session gets. Any other variable can hold a key.
 KEPT = ("PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "TERM", "TMPDIR", "TZ", "CLAUDE_CONFIG_DIR",
         "HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY", "https_proxy", "http_proxy", "no_proxy",

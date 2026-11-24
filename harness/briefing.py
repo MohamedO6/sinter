@@ -11,7 +11,7 @@ from harness import kb
 from harness.agent import SHELL_DOMAINS
 from harness.adapter import TARGETS, practice_cases
 from harness.compare import Limits
-from harness.config import CHECKS_PER_ITERATION
+from harness.config import QUICK_REPEATS, TESTS_PER_ITERATION
 from harness.verdict import Rule
 
 RECENT = 12
@@ -22,12 +22,13 @@ You make the inference code in this folder faster on one {gpu} GPU, without a ch
 # One iteration
 
 1. Read this page. Use `.harness/bin/kb` and the web for more detail.
-2. Make one change to the code. Test it with `.harness/bin/check`, at most {checks} times in one iteration. Name
-   the kinds of input that your change can affect.
-3. Run `.harness/bin/submit "<your hypothesis, in one sentence>"`. The harness commits the files as they are now
-   with that sentence as the subject, and measures the commit against the current best. It keeps the commit or
-   reverts it.
-4. When `submit` has answered, the iteration is over. Stop.
+2. Make one change to the code.
+3. Run `.harness/bin/test <kinds> "<your hypothesis, in one sentence>"`. Name the kinds of input where you expect
+   the largest gain. The harness commits the files as they are now with that sentence as the subject, and measures
+   the commit against the current best.
+4. If the test ends after its quick stage, it gives no verdict. Change the files and test again, at most {tests}
+   tests in one iteration.
+5. When a test has given a verdict, the iteration is over. Stop.
 
 # How to choose a change
 
@@ -39,33 +40,38 @@ You make the inference code in this folder faster on one {gpu} GPU, without a ch
 
 # Commands
 
-- `.harness/bin/check <kind> ...`: runs the files as they are now on the practice prompt of each kind that you
-  name, on the GPU. For example `.harness/bin/check 1 5 15`. With no kind it runs kind {first_kind}, and
-  `.harness/bin/check all` runs every kind. Each prompt runs twice: the first run warms the shape, and the second
-  is timed. It shows, for each kind, the difference from the original image and the time against the current best.
-  It takes some minutes and it uses the GPU budget, so run it only when its answer can change what you do. More
-  kinds take longer.
-- `.harness/bin/submit "<hypothesis>"`: commits the files and runs every kind, the smallest image first. For each
-  kind it warms the shape with an image of 2 steps, then it times a hidden prompt and compares that image with its
-  original. It stops after the first kind at which the commit can no longer be kept.
+- `.harness/bin/test <kind> ... "<hypothesis>"`: one run on the GPU, in two stages. For example
+  `.harness/bin/test 1 5 15 "fuse the two norm kernels"`. With no kind it uses kind {first_kind}, and `all` names
+  every kind. It takes some minutes and it uses the GPU budget.
+  - The quick stage runs the practice prompt of each kind that you name, {repeats} times: the first run warms the
+    shape, and the time is the mean of the others. It shows, for each kind, the difference from the original image
+    and the time against the current best. The test ends here, with no verdict, if your code fails, an image
+    differs, or it is more than {gate:.0%} slower on average over these kinds.
+  - The full stage then runs every kind, your kinds first and then the smallest image first. For each kind it
+    warms the shape with one short call, then it times a hidden prompt and compares that image with its original.
+    It stops after the first kind at which the commit can no longer be kept, and that is a verdict too.
+- `.harness/bin/test --quick <kind> ...`: the quick stage only, on the files as they are now, with no commit. Use
+  it for a change that is not finished. It counts as one of the {tests} tests.
 - `.harness/bin/git`: use it where you would use `git`, for example `.harness/bin/git diff`. Plain `git` fails in
   this sandbox, because it cannot read the settings in the home folder.
 - `.harness/bin/profile`: the profile of the current best.
 - `.harness/bin/kb index | show <page> | search <words> | attempts [<sql>] | diff <attempt id>`: the knowledge base.
-- `.harness/bin/note "<text>"`: after `submit`, adds a special note to that attempt. See the rule below.
+- `.harness/bin/note "<text>"`: after a verdict, adds a special note to that attempt. See the rule below.
 
 # Rules
 
 - A commit is kept only if it is correct and faster.
 - Correct: every image is the same as its original, within an allowed difference. On the 0 to 255 scale, the average
   difference over the image must be at most {mean:.4g}, and the average difference of the worst 16 x 16 pixel spot
-  must be at most {worst:.4g}. `check` shows this for a practice prompt. `submit` checks it on every kind, on a
-  hidden prompt that you never see. For a hidden prompt you learn only pass or fail.
+  must be at most {worst:.4g}. The quick stage shows this for a practice prompt. The full stage checks it on every
+  kind, on a hidden prompt that you never see. For a hidden prompt you learn only pass or fail.
 - A change that alters the picture always fails: fewer steps, a step cache, a lower precision, a lower resolution.
 - Faster: the time of the hidden prompt, averaged over the kinds, is lower by at least {min_effect:.0%}. Each kind
   counts the same, whatever its size. Each hidden prompt is used once, so a cache of results for a prompt gains
   nothing.
 - No kind may be more than {worst_kind:.0%} slower. Load plus warmup must stay under {cap:.0f} seconds.
+- In the full stage a shape gets one short warm-up call before its timed image. One-time work that this call does
+  not do lands in the timed image.
 - You have no GPU in this folder. You cannot run the model here. The Python packages on the GPU are fixed:
   {packages}.
 - You can read the web with the WebSearch and WebFetch tools. A shell command reaches only these hosts: {hosts}.
@@ -99,7 +105,7 @@ def attempt_log(records: list[dict]) -> str:
 
 def kinds(target: str) -> str:
     """One line for each kind of input, from its practice case."""
-    lines = ["A kind is one image size with one prompt length. `submit` runs every kind.", "",
+    lines = ["A kind is one image size with one prompt length. The full stage of a test runs every kind.", "",
              f"{'kind':<6}{'size':<11}{'words in the practice prompt':>29}"]
     lines += [f"{case.kind:<6}{f'{case.width}x{case.height}':<11}{len(case.prompt.split()):>29}"
               for case in practice_cases(target)]
@@ -125,8 +131,8 @@ def standing(state: dict) -> str:
                      f"{state['kept']}.")
     else:
         lines.append("- No evaluation has run yet. The current best is the code at the start of this campaign.")
-    lines.append(f"- GPU budget: ${state['gpu_dollars']:.2f} of ${caps['gpu_dollars']:.2f} used. A check or a submit "
-                 f"costs about ${state.get('run_dollars', 0) or 0:.2f}.")
+    lines.append(f"- GPU budget: ${state['gpu_dollars']:.2f} of ${caps['gpu_dollars']:.2f} used. The last GPU run "
+                 f"cost ${state.get('run_dollars', 0) or 0:.2f}.")
     return "\n".join(lines)
 
 
@@ -140,7 +146,8 @@ def briefing(state: dict, records: list[dict], profile: str, limits: Limits, rul
     notes = TARGETS / state["target"] / "agent_notes.md"
     parts = [INSTRUCTIONS.format(gpu=state["gpu"], mean=limits.mean, worst=limits.worst, min_effect=rule.min_effect,
                                  worst_kind=rule.worst_kind, cap=rule.load_warmup_cap_s,
-                                 packages=packages(state["target"]), checks=CHECKS_PER_ITERATION,
+                                 packages=packages(state["target"]), tests=TESTS_PER_ITERATION,
+                                 repeats=QUICK_REPEATS, gate=rule.gate_slower,
                                  first_kind=practice_cases(state["target"])[0].kind,
                                  hosts=", ".join(SHELL_DOMAINS), notes=notes.read_text() if notes.exists() else ""),
              *(["# From the person who started this campaign\n\nThis does not change the rules above.\n\n"

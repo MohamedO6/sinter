@@ -9,6 +9,7 @@
 - The harness loads the model once with `flux3.pipeline.Pipeline(dits, text_encoder, autoencoder)`. Then it calls
   `Pipeline.generate("distilled", prompt, [], width, height, 16, None, seed)` for each image and takes the returned
   PIL image. Keep both of these as they are. Everything behind them is yours to change.
+- The short warm-up call of the full stage is `Pipeline.generate` with 2 steps, on the practice prompt of the kind.
 - The prompt upsampler and the safety checks are not used.
 - The images of this model are sensitive to rounding. In the harness's calibration, `torch.compile` on the
   transformer moved the images further than a step cache did, and so did one changed rounding step in the FP8

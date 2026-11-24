@@ -13,12 +13,13 @@ import tempfile
 import time
 from contextlib import contextmanager
 from dataclasses import asdict
+from itertools import takewhile
 from pathlib import Path
 
 from harness import agent, kb, workspace
 from harness.adapter import practice_cases
 from harness.briefing import briefing
-from harness.config import CHECKS_PER_ITERATION
+from harness.config import QUICK_REPEATS, TESTS_PER_ITERATION
 from harness.evaluation import evaluation_job, limits, read_result
 from harness.evaluation import rule as target_rule
 from harness.profiler import profile_job, read_profile, summary
@@ -26,7 +27,7 @@ from harness.records import attempts, new_id, write_attempt
 from harness.store import open_store
 from harness.verdict import Rule, decide, kind_table, practice_report
 
-GRACE_S = 180  # after submit, the agent has this long to add a note and stop
+GRACE_S = 180  # after a verdict, the agent has this long to add a note and stop
 ITERATION_S = 3 * 3600
 OVER = "This iteration is over. Stop now."
 
@@ -48,7 +49,7 @@ class Campaign:
         self.limits = limits(self.state["target"], runner.gpu)
         self.rule = rule or target_rule(self.state["target"])
         self.submitted = None  # the id of the attempt of this iteration
-        self.checks = 0  # the checks of this iteration
+        self.tests = 0  # the tests of this iteration
 
     @classmethod
     def create(cls, folder: Path, target: str, runner, caps: dict, rule: Rule | None = None,
@@ -112,16 +113,15 @@ class Campaign:
             return f"{caps['max_failures_in_a_row']} evaluations in a row kept no change"
         return None
 
-    def caches(self, write: bool) -> dict:
+    def caches(self) -> dict:
         """The compile caches of the two arms, so that a load does not compile every kernel again.
 
         The best has one cache for its commit. The candidate has one for this iteration, and it starts from the
-        cache of the best. Only a run with no hidden case writes a cache.
+        cache of the best. A job writes a cache from before its first hidden case.
         """
         prefix = f"caches/{self.state['id']}"
         best, candidate = f"{prefix}/{self.state['best']}.tar", f"{prefix}/iteration-{self.state['iterations'] + 1}.tar"
-        return {"best": {"read": [best], "write": best if write else None},
-                "candidate": {"read": [best, candidate], "write": candidate if write else None}}
+        return {"best": {"read": [best], "write": best}, "candidate": {"read": [best, candidate], "write": candidate}}
 
     # The agent's commands. Each returns the text that the agent sees, and an exit code.
 
@@ -146,47 +146,57 @@ class Campaign:
         lines.append(f"Allowed: mean {self.limits.mean:.4g}, worst {self.limits.worst:.4g}. {times}")
         return "\n".join(lines)
 
-    def check(self, arguments: list[str]) -> tuple[str, int]:
-        if self.submitted or self.stop_reason():
-            return OVER, 1
-        known = [case.kind for case in practice_cases(self.state["target"])]
-        kinds = known if arguments == ["all"] else arguments or known[:1]
-        unknown = [kind for kind in kinds if kind not in known]
-        if unknown:
-            return f"No kind {', '.join(unknown)}. Name kinds from {known[0]} to {known[-1]}, or `all`.", 1
-        if self.checks >= CHECKS_PER_ITERATION:
-            return f"This iteration has used its {CHECKS_PER_ITERATION} checks. Commit and submit, or stop.", 1
-        self.checks += 1
-        workspace.drop_placeholders(self.workspace)
-        with scratch() as work:
-            candidate = workspace.snapshot(self.workspace, Path(work) / "candidate")
-            out, result, _ = self.evaluate("checks", candidate, Path(work), groups=["practice"], kinds=kinds,
-                                           practice_repeats=2, caches=self.caches(write=True))
+    def quick_answer(self, out: str, result: dict) -> tuple[str, int]:
+        """What the agent sees of the practice cases of a test."""
         if "harness_error" in result or result["arms"]["best"]["status"] != "ok":
             return "The harness failed. This is not a fault of your change. Try again.", 1
         arm = result["arms"]["candidate"]
-        if arm["status"] != "ok":
+        if arm["status"] != "ok" and arm["failed_in"] != "hidden":
             return self.failure(out, arm), 1
-        return self.practice_table(result, "Each image ran twice. The time is of the second run."), 0
+        return self.practice_table(result, f"Each image ran {QUICK_REPEATS} times. The time is the mean of the runs "
+                                           "after the first."), 0
 
-    def submit(self, arguments: list[str]) -> tuple[str, int]:
+    def test(self, arguments: list[str]) -> tuple[str, int]:
+        """The quick stage on the kinds that the agent names, then every kind. ``--quick`` runs the first only."""
         if self.submitted or self.stop_reason():
             return OVER, 1
-        hypothesis = " ".join(arguments).strip()
+        words = [word for word in arguments if word != "--quick"]
+        known = [case.kind for case in practice_cases(self.state["target"])]
+        named = list(takewhile(lambda word: word == "all" or word in known or word.isdigit(), words))
+        hypothesis = " ".join(words[len(named):]).strip()
+        kinds = known if "all" in named else named or known[:1]
+        unknown = [kind for kind in kinds if kind not in known]
+        if unknown:
+            return f"No kind {', '.join(unknown)}. Name kinds from {known[0]} to {known[-1]}, or `all`.", 1
+        if self.tests >= TESTS_PER_ITERATION:
+            return f"This iteration has used its {TESTS_PER_ITERATION} tests. Stop now.", 1
         workspace.drop_placeholders(self.workspace)
+        if "--quick" in arguments:
+            self.tests += 1
+            with scratch() as work:
+                candidate = workspace.snapshot(self.workspace, Path(work) / "candidate")
+                out, result, _ = self.evaluate("checks", candidate, Path(work), groups=["practice"], kinds=kinds,
+                                               practice_repeats=QUICK_REPEATS, caches=self.caches())
+            return self.quick_answer(out, result)
         if not workspace.is_clean(self.workspace):
             if not hypothesis:
-                return 'Give your hypothesis: .harness/bin/submit "<one sentence>".', 1
+                return 'Give your hypothesis: .harness/bin/test <kinds> "<one sentence>".', 1
             workspace.git(self.workspace, "add", "-A")
             workspace.git(self.workspace, "-c", "user.name=agent", "commit", "-q", "-m", hypothesis)
         commit = workspace.head(self.workspace)
         if commit == self.state["best"]:
-            return "Nothing to submit. The files are the same as the current best.", 1
+            return "Nothing to test. The files are the same as the current best.", 1
+        self.tests += 1
         with scratch() as work:
             candidate = workspace.export(self.workspace, commit, Path(work) / "candidate")
             stop = {"limits": asdict(self.limits), "rule": asdict(self.rule)}
-            out, result, run = self.evaluate("attempts", candidate, Path(work), caches=self.caches(write=False),
-                                             stop=stop)
+            out, result, run = self.evaluate("attempts", candidate, Path(work), quick=kinds, stop=stop,
+                                             practice_repeats=QUICK_REPEATS, caches=self.caches())
+        quick, code = self.quick_answer(out, result)
+        stopped = result.get("arms", {}).get("candidate", {}).get("stopped") or {}
+        if code or stopped.get("stage") == "quick":  # no verdict: the iteration goes on
+            why = f"\nThe test ended after the quick stage: {stopped['why']}." if stopped else ""
+            return f"{quick}{why}\nNo attempt is recorded. Change the files and test again, or stop.", 1
         decision = decide(result, self.limits, self.rule)
         record = {"id": out.rsplit("/", 1)[1], "target": self.state["target"], "gpu": self.runner.gpu,
                   "campaign": self.state["id"], "created": time.strftime("%Y-%m-%d %H:%M:%S"),
@@ -205,8 +215,9 @@ class Campaign:
                         f"{speed['improvement']:.1%} on average over the {len(speed['kinds'])} kinds. The slowest "
                         f"kind is {speed['slowest_kind']}: {speed['slowest_change']:+.1%}.")
             text.append("The hidden prompt of each kind:\n" + kind_table(speed["kinds"]))
-        if result.get("arms", {}).get("candidate", {}).get("status", "ok") != "ok":
+        if result["arms"]["candidate"]["status"] != "ok":
             text.append(self.failure(out, result["arms"]["candidate"]))
+        text.append("The practice prompts of the quick stage:\n" + quick)
         if decision["verdict"] == "kept":
             self.state |= {"best": commit, "streak": 0, "kept": self.state["kept"] + 1}
             self.profile_best()
@@ -230,7 +241,7 @@ class Campaign:
         with scratch() as work:
             best = workspace.export(self.workspace, self.state["best"], Path(work) / "best")
             self.paid(profile_job(self.state["target"], self.runner.gpu, out, best,
-                                  caches={"best": self.caches(write=True)["best"]}))
+                                  caches={"best": self.caches()["best"]}))
         if read_profile(self.runner.store, out):
             self.state["profile"] = out
         self.save()
@@ -241,10 +252,8 @@ class Campaign:
 
     def answer(self, request: dict) -> tuple[str, int]:
         match request["command"]:
-            case "check":
-                return self.check(request["arguments"])
-            case "submit":
-                return self.submit(request["arguments"])
+            case "test":
+                return self.test(request["arguments"])
             case "note":
                 return self.note(request["arguments"])
             case "profile":
@@ -271,7 +280,7 @@ class Campaign:
     def iteration(self, model: str | None = None, arguments: list[str] | None = None) -> dict:
         """One session of the agent. Returns what the session reported."""
         workspace.reset(self.workspace, self.state["best"])
-        self.submitted, self.checks = None, 0
+        self.submitted, self.tests = None, 0
         agent.install_commands(self.workspace)  # a campaign that continues gets the commands as they are now
         if not self.state["profile"]:
             self.profile_best()

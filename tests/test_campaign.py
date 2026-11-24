@@ -22,16 +22,16 @@ import json, pathlib, subprocess
 run = lambda *line: subprocess.run(line, capture_output=True, text=True).stdout
 source = pathlib.Path("fakemodel.py")
 source.write_text(source.read_text().replace({old!r}, {new!r}))
-checked = run(".harness/bin/check")
-chosen = run(".harness/bin/check", "2", "3")
-unknown = run(".harness/bin/check", "9")
+quick = run(".harness/bin/test", "--quick")
+chosen = run(".harness/bin/test", "--quick", "2", "3")
+unknown = run(".harness/bin/test", "9", "a hypothesis")
 diff = run(".harness/bin/git", "diff", "--stat")
-no_hypothesis = run(".harness/bin/submit")
-submitted = run(".harness/bin/submit", {subject!r})
+no_hypothesis = run(".harness/bin/test")
+tested = run(".harness/bin/test", {kind!r}, {subject!r})
 run(".harness/bin/note", "the row loop ran four times")
-again = run(".harness/bin/submit")
-print(json.dumps({{"total_cost_usd": 0.25, "checked": checked, "chosen": chosen, "unknown": unknown,
-                  "submitted": submitted, "again": again, "diff": diff, "no_hypothesis": no_hypothesis}}))
+again = run(".harness/bin/test", "another hypothesis")
+print(json.dumps({{"total_cost_usd": 0.25, "quick": quick, "chosen": chosen, "unknown": unknown,
+                  "tested": tested, "again": again, "diff": diff, "no_hypothesis": no_hypothesis}}))
 '''
 
 
@@ -44,20 +44,22 @@ def campaign(tmp_path) -> Campaign:
     return Campaign.create(tmp_path / "fake-1", "fake", runner, dict(CAPS))
 
 
-def session(campaign: Campaign, tmp_path, edit, subject: str) -> dict:
+def session(campaign: Campaign, tmp_path, edit, subject: str, kind: str = "1") -> dict:
     script = tmp_path / "agent.py"
-    script.write_text(AGENT.format(old=edit[0], new=edit[1], subject=subject))
+    script.write_text(AGENT.format(old=edit[0], new=edit[1], subject=subject, kind=kind))
     return campaign.iteration(arguments=[sys.executable, str(script)])
 
 
 def test_a_good_change_is_kept_and_profiled(campaign, tmp_path):
     report = session(campaign, tmp_path, FAST, "compute each row once")
     state, (record,) = campaign.state, attempts(campaign.store, "fake")
-    assert report["submitted"].startswith("Verdict: kept.") and "on average over the 3 kinds" in report["submitted"]
-    assert report["submitted"].strip().endswith("Verdict: kept. This iteration is over. Stop now.")
-    assert "96x96" in report["checked"] and "128x64" not in report["checked"]  # no argument means the first kind
+    assert report["tested"].startswith("Verdict: kept.") and "on average over the 3 kinds" in report["tested"]
+    assert report["tested"].strip().endswith("Verdict: kept. This iteration is over. Stop now.")
+    assert "The practice prompts of the quick stage:" in report["tested"]
+    assert "Each image ran 3 times" in report["tested"]
+    assert "96x96" in report["quick"] and "128x64" not in report["quick"]  # no argument means the first kind
     assert "128x64" in report["chosen"] and "64x128" in report["chosen"] and "96x96" not in report["chosen"]
-    assert "No kind 9" in report["unknown"] and campaign.checks == 2
+    assert "No kind 9" in report["unknown"] and campaign.tests == 3
     assert "This iteration is over" in report["again"]
     assert "fakemodel.py" in report["diff"] and "Give your hypothesis" in report["no_hypothesis"]
     assert state["best"] == workspace.head(campaign.workspace) != state["base"]
@@ -98,7 +100,7 @@ def test_another_machine_continues_a_campaign_from_the_store(campaign, tmp_path,
     main(["campaign", "--resume", "fake-1", "--local", "--store", store, "--max-iterations", "0"])
     other = Campaign(tmp_path / "elsewhere" / "fake-1", campaign.runner)
     assert other.state["best"] == campaign.state["best"] == workspace.head(other.workspace)
-    assert workspace.is_clean(other.workspace) and (other.workspace / ".harness" / "bin" / "check").exists()
+    assert workspace.is_clean(other.workspace) and (other.workspace / ".harness" / "bin" / "test").exists()
     other.iteration(arguments=[sys.executable, "-c", "print('{}')"])
     stored = json.loads(campaign.store.get("campaigns/fake-1/state.json"))
     assert stored["iterations"] == 2 and stored["streak"] == 1 and stored["kept"] == 1
@@ -115,8 +117,21 @@ def test_another_machine_continues_a_campaign_from_the_store(campaign, tmp_path,
 
 def test_a_lossy_change_is_reverted(campaign, tmp_path):
     report = session(campaign, tmp_path, FEWER_STEPS, "seven steps are enough")
-    assert "Verdict: rejected." in report["submitted"] and "hid1" not in json.dumps(report)
-    assert "the test stopped after 1 of 3 kinds: an image differs from its original" in report["submitted"]
+    assert "The test ended after the quick stage: an image differs from its original." in report["tested"]
+    assert "No attempt is recorded" in report["tested"] and "hid1" not in json.dumps(report)
+    assert campaign.state["best"] == campaign.state["base"] == workspace.head(campaign.workspace)
+    assert campaign.state["streak"] == 1 and attempts(campaign.store, "fake") == []  # a session with no verdict
+
+
+def test_a_change_that_passes_the_quick_stage_and_fails_later_is_rejected(campaign, tmp_path):
+    # Faster, and wrong only on images that are 64 pixels wide. The quick stage runs kind 1, which is 96 wide.
+    wrong_on_one_kind = (FAST[0], "        if x.shape[1] == 64:\n            x = x * 0\n" + FAST[1])
+    report = session(campaign, tmp_path, wrong_on_one_kind, "compute each row once")
+    (record,) = attempts(campaign.store, "fake")
+    assert "Verdict: rejected." in report["tested"] and not any(case.id in json.dumps(report) for case in HIDDEN)
+    assert record["verdict"] == "rejected"
+    assert "an image of a hidden case differs from its original" in record["reasons"]
+    assert campaign.state["streak"] == 1 and campaign.state["best"] == workspace.head(campaign.workspace)
     assert campaign.state["best"] == campaign.state["base"] == workspace.head(campaign.workspace)
     assert "STEPS = 8" in (campaign.workspace / "fakemodel.py").read_text()
     assert campaign.state["streak"] == 1 and campaign.finish() is None
@@ -131,10 +146,10 @@ def test_a_session_with_no_submit_counts_as_a_failure_in_a_row(campaign):
 
 def test_the_gpu_budget_stops_a_campaign(campaign):
     campaign.state["gpu_dollars"] = 10.0
-    assert campaign.stop_reason() == "the GPU budget is used" and campaign.check([])[1] == 1
+    assert campaign.stop_reason() == "the GPU budget is used" and campaign.test([])[1] == 1
 
 
-def test_an_iteration_has_a_limit_on_checks(campaign):
-    campaign.checks = 4
-    text, code = campaign.check([])
-    assert code == 1 and "used its 4 checks" in text
+def test_an_iteration_has_a_limit_on_tests(campaign):
+    campaign.tests = 4
+    text, code = campaign.test(["--quick"])
+    assert code == 1 and "used its 4 tests" in text
