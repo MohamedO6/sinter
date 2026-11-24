@@ -19,7 +19,9 @@ The agent tests a change with `test`, which is one GPU run in two stages:
 - The quick stage runs the practice prompt of the kinds that the agent names, three times each. The agent sees the difference from the original image and the time against the current best. The test ends there, with no verdict, if the code fails, an image differs, or the change is more than 1% slower on these kinds. The agent can then change the code and test again, at most four times in one iteration.
 - The full stage runs every kind, the named kinds first and then the smallest image first: a short warm-up of the shape, then the hidden prompt that is timed and compared. It stops after the first kind at which the change can no longer be kept: an image differs, a kind is more than 10% slower, or 1% on average is out of reach even if every kind that is left gains 1.5 times the best gain so far (and at least 2%). Its outcome is the verdict.
 
-`test --quick` runs the quick stage only.
+After the quick stage, each arm makes one more image of the first kind that the agent names, under the profiler. The image is not timed for the verdict and not compared. The agent gets the two profiles side by side: the stages, the time the GPU is busy and idle, and the operations and kernels whose GPU time differs most. The profiles go to the store with the test, under `profiles/`, and `kb profile <test id>` shows them again.
+
+`test --quick` runs the quick stage only, with the profiles.
 
 A change may take several iterations. `continue <attempt id>` puts the files of an earlier attempt that was not kept back into the workspace. An iteration that ends with no verdict leaves its files as an attempt with the verdict `unfinished`. The attempts of one change count together as one evaluation with no kept change, and a change has at most four attempts.
 

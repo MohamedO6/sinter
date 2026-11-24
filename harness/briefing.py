@@ -49,11 +49,15 @@ A change may take more than one iteration. See `continue` below.
     shape, and the time is the mean of the others. It shows, for each kind, the difference from the original image
     and the time against the current best. The test ends here, with no verdict, if your code fails, an image
     differs, or it is more than {gate:.0%} slower on average over these kinds.
+  - After the quick stage, your code and the current best each make one more image of the first kind that you
+    name, under the profiler. This image is not timed for the verdict and not compared. The answer shows the two
+    profiles side by side: the stages, the time the GPU is busy and idle, and the operations and kernels whose
+    GPU time changed most. Use it to see where your change gained or lost time.
   - The full stage then runs every kind, your kinds first and then the smallest image first. For each kind it
     warms the shape with one short call, then it times a hidden prompt and compares that image with its original.
     It stops after the first kind at which the commit can no longer be kept, and that is a verdict too.
 - `.harness/bin/test --quick <kind> ...`: the quick stage only, on the files as they are now, with no commit. Use
-  it for a change that is not finished. It counts as one of the {tests} tests.
+  it for a change that is not finished. It also gives the profiles. It counts as one of the {tests} tests.
 - `.harness/bin/continue <attempt id>`: puts the files of an earlier attempt that was not kept back into this
   folder, on top of the current best, not committed. Run it first, before you change a file. This iteration is then
   one more step of that change. The steps of one change count together as one evaluation with no kept change, and
@@ -63,7 +67,8 @@ A change may take more than one iteration. See `continue` below.
 - `.harness/bin/git`: use it where you would use `git`, for example `.harness/bin/git diff`. Plain `git` fails in
   this sandbox, because it cannot read the settings in the home folder.
 - `.harness/bin/profile`: the profile of the current best.
-- `.harness/bin/kb index | show <page> | search <words> | attempts [<sql>] | diff <attempt id>`: the knowledge base.
+- `.harness/bin/kb index | show <page> | search <words> | attempts [<sql>] | diff <attempt id> | profile <test id>`:
+  the knowledge base. `kb profile` shows the profiles of an earlier test again. Its id is in the answer of the test.
 - `.harness/bin/note "<text>"`: after a verdict, adds a special note to that attempt. See the rule below.
 
 # Rules
