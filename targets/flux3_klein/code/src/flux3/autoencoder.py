@@ -39,7 +39,12 @@ class GroupNorm(nn.GroupNorm):
             out = super().forward(x)
             return swish(out) if swish_after else out
         n, c = x.shape[:2]
-        var, mean = torch.var_mean(x.reshape(n, self.num_groups, -1), dim=-1, correction=0, keepdim=True)
+        if x.dim() == 4 and not x.is_contiguous() and x.is_contiguous(memory_format=torch.channels_last):
+            grouped = x.permute(0, 2, 3, 1).reshape(n, -1, self.num_groups, c // self.num_groups)
+            var, mean = torch.var_mean(grouped, dim=(1, 3), correction=0, keepdim=True)
+            var, mean = var.reshape(n, self.num_groups, 1), mean.reshape(n, self.num_groups, 1)
+        else:
+            var, mean = torch.var_mean(x.reshape(n, self.num_groups, -1), dim=-1, correction=0, keepdim=True)
         per_channel = lambda t: t.expand(n, self.num_groups, c // self.num_groups).reshape(n, c)
         a = per_channel((var + self.eps).rsqrt()) * self.weight
         b = self.bias - per_channel(mean) * a
@@ -99,7 +104,8 @@ def _attention_3xtf32(q: Tensor, k: Tensor, v: Tensor, chunk: int = 4096) -> Ten
     """Single-head attention over (1, C, H, W) maps, as three TF32 tensor-core products per matmul (about fp32
     accuracy), in blocks of query rows so the score matrix stays small; returns (1, C, H, W)."""
     _, c, height, width = q.shape
-    q, k, v = (t.reshape(c, height * width) for t in (q, k, v))
+    flat = lambda t: t.permute(0, 2, 3, 1).reshape(height * width, c).t() if t.is_contiguous(memory_format=torch.channels_last) and not t.is_contiguous() else t.reshape(c, height * width)
+    q, k, v = (flat(t) for t in (q, k, v))
     kh, kl = _split_tf32(k)
     vh, vl = _split_tf32(v.t())
     out = torch.empty(height * width, c, device=q.device, dtype=torch.float32)
@@ -231,6 +237,11 @@ class AutoEncoder(nn.Module):
         z = tokens.float().reshape(h, w, LATENT_CHANNELS).permute(2, 0, 1).unsqueeze(0)
         z = z * torch.sqrt(self.bn.running_var.view(1, -1, 1, 1) + self.bn_eps) + self.bn.running_mean.view(1, -1, 1, 1)
         z = z.reshape(1, EMBED_DIM, 2, 2, h, w).permute(0, 1, 4, 2, 5, 3).reshape(1, EMBED_DIM, 2 * h, 2 * w)
+        if z.is_cuda:
+            if not getattr(self, "_channels_last", False):
+                self.decoder.to(memory_format=torch.channels_last)
+                self._channels_last = True
+            z = z.contiguous(memory_format=torch.channels_last)
         return self.decoder(z)[0]
 
 
