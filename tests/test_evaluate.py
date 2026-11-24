@@ -21,8 +21,10 @@ def test_originals_are_stored_and_repeat_exactly(store):
 
 def test_a_faster_arm_with_the_same_output_shows_no_difference(store, tmp_path):
     arms = {"best": str(starting_code("fake")), "candidate": str(edited(tmp_path, "fast", *FAST))}
-    arms_result = result(store, tmp_path, arms=arms)["arms"]
-    best, candidate = arms_result["best"]["runs"], arms_result["candidate"]["runs"]
+    made = result(store, tmp_path, arms=arms)
+    assert {"load", "originals", "generate", "compare", "save_images"} <= set(made["harness_seconds"])
+    assert sum(made["harness_seconds"].values()) - made["harness_seconds"]["originals"] <= made["seconds"]
+    best, candidate = made["arms"]["best"]["runs"], made["arms"]["candidate"]["runs"]
     assert [run["case"] for run in best] == [run["case"] for run in candidate]
     assert all(run["diff"]["worst"] == 0 for run in candidate)
     assert sum(run["seconds"] for run in candidate) < sum(run["seconds"] for run in best)

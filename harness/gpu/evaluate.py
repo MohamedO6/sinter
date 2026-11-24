@@ -30,7 +30,9 @@ import sys
 import tempfile
 import time
 import traceback
+from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from dataclasses import asdict
 from pathlib import Path
 
@@ -47,6 +49,19 @@ DEFAULTS = {"groups": ["practice", "hidden"], "kinds": None, "practice_repeats":
             "repeats": 2, "passes": 1,
             "load_timeout_s": 600,
             "generate_timeout_s": 300, "release_memory": False}
+
+
+SPENT = defaultdict(float)  # the wall time of each part of the job that runs now; result.json holds it
+THREADS = 8  # for reads and writes of the store
+
+
+@contextmanager
+def spent(part: str):
+    start = time.time()
+    try:
+        yield
+    finally:
+        SPENT[part] += time.time() - start
 
 
 ORIGINAL_FIELDS = ("id", "prompt", "seed", "width", "height", "group")  # what an original belongs to
@@ -85,11 +100,12 @@ def load_cases(job: dict, store) -> list[Case]:
 def run_case(arm: Arm, case: Case, job: dict) -> dict | None:
     path = arm.out / f"{case.id}.npy"
     request = {"op": "generate", "case": asdict(case), "save": str(path), "release_memory": job["release_memory"]}
-    answer = arm.request(request, job["generate_timeout_s"])
-    if answer is None:
-        return None
-    answer["image"] = np.load(path)
-    path.unlink()
+    with spent("generate"):
+        answer = arm.request(request, job["generate_timeout_s"])
+        if answer is None:
+            return None
+        answer["image"] = np.load(path)
+        path.unlink()
     return answer
 
 
@@ -127,11 +143,15 @@ def make_originals(job: dict, store, workdir: Path) -> dict:
 
 def evaluate(job: dict, store, workdir: Path) -> dict:
     cases = load_cases(job, store)
-    originals = {case.id: np.load(io.BytesIO(store.get(original_key(job["originals"], case)))) for case in cases}
     arms = [Arm(name, job["target"], Path(code), workdir) for name, code in job["arms"].items()]
-    with ThreadPoolExecutor(len(arms)) as pool:
-        loaded = list(pool.map(lambda arm: arm.request({"op": "load"}, job["load_timeout_s"]), arms))
+    original = lambda case: np.load(io.BytesIO(store.get(original_key(job["originals"], case))))
+    with spent("load"), ThreadPoolExecutor(len(arms) + THREADS) as pool:
+        loading = [pool.submit(arm.request, {"op": "load"}, job["load_timeout_s"]) for arm in arms]
+        with spent("originals"):  # read while the arms load
+            originals = dict(zip([case.id for case in cases], pool.map(original, cases)))
+        loaded = [future.result() for future in loading]
     runs = {arm.name: [] for arm in arms}
+    kept = {}  # the images to save. They are saved after the last run, so that the saving disturbs no timing.
     failed_in = {arm.name: None if load else "load" for arm, load in zip(arms, loaded)}
     public_log_bytes = {}
     practice = [case for case in cases if case.group == "practice" for _ in range(job["practice_repeats"])]
@@ -148,9 +168,10 @@ def evaluate(job: dict, store, workdir: Path) -> dict:
                 failed_in[arm.name] = case.group
                 continue
             image = run.pop("image")
-            runs[arm.name].append(run | {"case": case.id, "diff": difference(image, originals[case.id])})
+            with spent("compare"):
+                runs[arm.name].append(run | {"case": case.id, "diff": difference(image, originals[case.id])})
             if arm.name in job["save_images"]:
-                store.put(f"{job['out']}/images/{arm.name}/{case.id}.png", to_png(image))
+                kept[f"{job['out']}/images/{arm.name}/{case.id}.png"] = image
     result = {}
     for arm, load in zip(arms, loaded):
         arm.stop()
@@ -158,6 +179,8 @@ def evaluate(job: dict, store, workdir: Path) -> dict:
         # The agent may see the log only up to the end of the practice cases.
         public = public_log_bytes.get(arm.name, arm.log_size())
         result[arm.name] = summary(arm, load, runs[arm.name], failed_in[arm.name], public)
+    with spent("save_images"), ThreadPoolExecutor(THREADS) as pool:
+        list(pool.map(lambda item: store.put(item[0], to_png(item[1])), kept.items()))
     return result
 
 
@@ -188,6 +211,7 @@ def run_job(job: dict, workdir: Path) -> None:
     job = DEFAULTS | job
     store = open_store(job.get("store"))
     started = time.time()
+    SPENT.clear()
     result = {"job": {key: value for key, value in job.items() if key != "store"}, "started": started}
     try:
         result["arms"] = MODES[job["mode"]](job, store, workdir)
@@ -197,6 +221,7 @@ def run_job(job: dict, workdir: Path) -> None:
     except BaseException:  # a harness failure is recorded too, so that the caller never waits for a missing file
         result["harness_error"] = traceback.format_exc()
     result["seconds"] = time.time() - started
+    result["harness_seconds"] = dict(SPENT)
     store.put(f"{job['out']}/result.json", json.dumps(result, indent=1).encode())
 
 
