@@ -17,6 +17,7 @@ class TextEncoder:
         self.processor = AutoProcessor.from_pretrained(path)
         self.processor.tokenizer.padding_side = "right"
         self.device = device
+        self.graphs = {}
 
     @torch.inference_mode()
     def encode(self, prompt: str) -> tuple[Tensor, Tensor]:
@@ -28,17 +29,49 @@ class TextEncoder:
         real = tokenizer(text, return_tensors="pt", truncation=True, max_length=MAX_LENGTH)["input_ids"].shape[1]
         length = min(math.ceil(real / PAD_MULTIPLE) * PAD_MULTIPLE, MAX_LENGTH)
         inputs = tokenizer(text, return_tensors="pt", padding="max_length", truncation=True, max_length=length)
-        mask = inputs["attention_mask"].to(self.device)
+        mask = inputs["attention_mask"]
+        padded = bool((mask == 0).any())
         positions = (mask.long().cumsum(-1) - 1).masked_fill(mask == 0, 1)
+        ids = inputs["input_ids"]
+        graph = self.graphs.get(length) if padded and self.device != "cpu" else None
+        if graph is None and padded and self.device != "cpu" and length not in self.graphs:
+            tokens = self._forward(ids.to(self.device), mask.to(self.device), positions.to(self.device), length)
+            self._capture(length, ids, mask, positions)  # the eager call above has warmed every kernel up
+            return tokens, self._ids(length)
+        if graph is not None:
+            static, out = graph[1], graph[2]
+            static[0].copy_(ids)
+            static[1].copy_(mask)
+            static[2].copy_(positions)
+            graph[0].replay()
+            return out.clone(), self._ids(length)
+        tokens = self._forward(ids.to(self.device), mask.to(self.device), positions.to(self.device), length)
+        return tokens, self._ids(length)
+
+    def _ids(self, length: int) -> Tensor:
+        positions = torch.arange(length, device=self.device)
+        return torch.stack([torch.zeros_like(positions)] * 3 + [positions], dim=-1)
+
+    def _forward(self, ids: Tensor, mask: Tensor, positions: Tensor, length: int) -> Tensor:
         output = self.model(
-            input_ids=inputs["input_ids"].to(self.device),
+            input_ids=ids,
             attention_mask=mask,
             position_ids=positions[None].expand(4, -1, -1),
             output_hidden_states=True,
             use_cache=False,
         )
         stacked = torch.stack([output.hidden_states[k] for k in OUTPUT_LAYERS], dim=1)  # (1, 8, L, 2560)
-        tokens = stacked.permute(0, 2, 1, 3).reshape(length, -1).to(torch.bfloat16)
-        positions = torch.arange(length, device=self.device)
-        ids = torch.stack([torch.zeros_like(positions)] * 3 + [positions], dim=-1)
-        return tokens, ids
+        return stacked.permute(0, 2, 1, 3).reshape(length, -1).to(torch.bfloat16)
+
+    @torch.inference_mode()
+    def _capture(self, length: int, ids: Tensor, mask: Tensor, positions: Tensor) -> None:
+        """Records the forward of one padded length as a CUDA graph on static inputs."""
+        try:
+            static = [t.to(self.device).clone() for t in (ids, mask, positions)]
+            graph = torch.cuda.CUDAGraph()
+            with torch.cuda.graph(graph):
+                out = self._forward(static[0], static[1], static[2], length)
+            self.graphs[length] = (graph, static, out)
+        except Exception as error:  # this length stays eager
+            self.graphs[length] = None
+            print(f"text encoder CUDA graph capture failed, running eagerly: {error!r}", flush=True)
