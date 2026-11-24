@@ -4,7 +4,7 @@ import time
 from harness.adapter import starting_code
 from harness.gpu.stacks import sampled
 from harness.gpu.torch_profile import busy_between, merged
-from harness.profiler import load_profile_job, load_summary, profile_job, read_profile, summary
+from harness.profiler import comparison, load_profile_job, load_summary, profile_job, read_profile, summary
 from harness.runners import LocalRunner
 
 
@@ -60,3 +60,23 @@ def test_a_summary_lists_the_top_operations_of_a_long_profile():
     operations = [{"name": f"op{index}", "gpu_seconds": 1.0 / (index + 1), "calls": 1} for index in range(40)]
     text = summary({"total_seconds": 5.0, "stages": [], "operations": operations})
     assert "op14" in text and "op15" not in text
+
+
+def test_a_comparison_lists_stages_gpu_time_and_the_rows_that_changed_most():
+    def made(scale: float, extra: dict) -> dict:
+        kernels = [{"name": f"kernel{index}", "gpu_seconds": 0.01 * (index + 1), "calls": 2} for index in range(8)]
+        return {"total_seconds": 0.5 * scale, "gpu_busy_seconds": 0.4 * scale, "kind": "3", "width": 64, "height": 128,
+                "stages": [{"name": "text_encode", "seconds": 0.01}, {"name": "denoise", "seconds": 0.45 * scale}],
+                "operations": [], "kernels": kernels + [extra]}
+    best = made(1.0, {"name": "slow_norm", "gpu_seconds": 0.2, "calls": 112})
+    candidate = made(0.8, {"name": "fused_norm", "gpu_seconds": 0.1, "calls": 56})
+    text = comparison({"best": best, "candidate": candidate})
+    assert "kind 3, 64x128" in text and "Operations" not in text
+    lines = text.splitlines()
+    assert lines[2].split() == ["500.0", "400.0", "-100.0", "image"]
+    assert ["400.0", "320.0", "-80.0", "GPU", "busy"] in [line.split() for line in lines]
+    assert "-90.0" in next(line for line in lines if "stage denoise" in line)
+    kernels = [line.split()[-1] for line in lines[lines.index("Kernels with the largest difference in GPU time:") + 1:]]
+    assert kernels[:2] == ["slow_norm", "fused_norm"] and len(kernels) == 5
+    assert "112 > 0" in text and "0 > 56" in text
+    assert comparison({"best": best}) == ""

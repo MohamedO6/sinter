@@ -1,4 +1,4 @@
-"""The profile of the current best, as a short text for the agent. The raw trace stays in the store.
+"""The profile of the current best, and the profiles of the two arms of a test, as short texts for the agent.
 
 Also the profile of a load, for a person: what the time before the first image goes to."""
 
@@ -8,6 +8,7 @@ from harness.evaluation import base_job
 from harness.store import open_store
 
 TOP = 15  # the operations and the kernels that a summary lists
+CHANGED = 5  # the operations, and the kernels, that a comparison lists
 
 
 def profile_job(target: str, gpu: str, out: str, code, **fields) -> dict:
@@ -58,4 +59,52 @@ def summary(profile: dict) -> str:
     if profile.get("idle_gaps"):
         gaps = ", ".join(f"{gap['seconds'] * 1000:.1f} ms at {gap['at_seconds']:.2f} s" for gap in profile["idle_gaps"])
         lines.append(f"Longest idle gaps: {gaps}")
+    return "\n".join(lines)
+
+
+def read_test_profiles(store, out: str) -> dict[str, dict]:
+    """The profiles of the arms of one test, by the name of the arm."""
+    keys = {arm: f"{out}/profiles/{arm}.json" for arm in ("best", "candidate")}
+    return {arm: json.loads(store.get(key)) for arm, key in keys.items() if store.exists(key)}
+
+
+def changed(best: list[dict], candidate: list[dict]) -> list[tuple[str, dict, dict]]:
+    """The rows with the largest difference in GPU time between the two lists, matched by name."""
+    by_name = lambda rows: {row["name"]: row for row in rows}
+    best, candidate = by_name(best), by_name(candidate)
+    none = {"gpu_seconds": 0.0, "calls": 0}
+    rows = [(name, best.get(name, none), candidate.get(name, none)) for name in best | candidate]
+    rows.sort(key=lambda row: abs(row[2]["gpu_seconds"] - row[1]["gpu_seconds"]), reverse=True)
+    return rows[:CHANGED]
+
+
+def comparison(profiles: dict[str, dict]) -> str:
+    """The profile of the candidate next to the profile of the best, both from the same run."""
+    if set(profiles) != {"best", "candidate"}:
+        return ""
+    best, candidate = profiles["best"], profiles["candidate"]
+    lines = [f"One profiled image of each arm: kind {candidate.get('kind')}, {candidate['width']}x{candidate['height']}, "
+             "practice prompt. The profiler slows an image, so compare the two columns, not the times of the test.",
+             f"{'best ms':>9}{'yours ms':>9}{'diff ms':>9}{'calls':>14}  what"]
+
+    def line(name: str, best_s: float | None, candidate_s: float | None, calls: str = "") -> None:
+        if best_s is None or candidate_s is None:
+            return
+        lines.append(f"{best_s * 1e3:>9.1f}{candidate_s * 1e3:>9.1f}{(candidate_s - best_s) * 1e3:>+9.1f}"
+                     f"{calls:>14}  {name}")
+
+    line("image", best["total_seconds"], candidate["total_seconds"])
+    stages = lambda profile: {stage["name"]: stage["seconds"] for stage in profile["stages"]}
+    for name, seconds in stages(best).items():
+        line(f"  stage {name}", seconds, stages(candidate).get(name))
+    if "gpu_busy_seconds" in best and "gpu_busy_seconds" in candidate:
+        line("GPU busy", best["gpu_busy_seconds"], candidate["gpu_busy_seconds"])
+        line("GPU idle", best["total_seconds"] - best["gpu_busy_seconds"],
+             candidate["total_seconds"] - candidate["gpu_busy_seconds"])
+    for title, key in (("Operations", "operations"), ("Kernels", "kernels")):
+        rows = changed(best.get(key, []), candidate.get(key, []))
+        if rows:
+            lines.append(f"{title} with the largest difference in GPU time:")
+        for name, old, new in rows:
+            line(f"  {name}", old["gpu_seconds"], new["gpu_seconds"], f"{old['calls']} > {new['calls']}")
     return "\n".join(lines)
