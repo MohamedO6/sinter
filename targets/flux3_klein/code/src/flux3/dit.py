@@ -234,7 +234,7 @@ if _triton is not None:
     @_triton.jit
     def _norm_rope_fused_kernel(w_ptr, s_ptr, f_ptr, out_ptr, H, HP: tl.constexpr, P: tl.constexpr):
         pos = tl.program_id(0)
-        hh = tl.arange(0, HP)[:, None]
+        hh = (tl.program_id(1) * HP + tl.arange(0, HP))[:, None]
         pp = tl.arange(0, P)[None, :]
         mask = hh < H
         offsets = pos * H * P + hh * P + pp
@@ -322,8 +322,9 @@ def _norm_rope_fused(rows_i32: Tensor, s: Tensor, f: Tensor, reference) -> Tenso
     _, l, h, p = rows_i32.shape
     out = torch.empty_like(rows_i32)
     try:
-        _norm_rope_fused_kernel[(l,)](rows_i32, s.contiguous().view(torch.float32), f.view(torch.float32), out, h,
-                                      HP=_triton.next_power_of_2(h), P=p, num_warps=4, enable_fp_fusion=False)
+        block = 4 if h % 4 == 0 else _triton.next_power_of_2(h)  # heads per program: no padded head, more programs
+        _norm_rope_fused_kernel[(l, -(-h // block))](rows_i32, s.contiguous().view(torch.float32), f.view(torch.float32), out, h,
+                                                     HP=block, P=p, num_warps=1, enable_fp_fusion=False)
         if known is None:
             ok = bool(torch.equal(out, reference()))
             _norm_rope_fused_ok[0] = ok
@@ -337,6 +338,22 @@ def _norm_rope_fused(rows_i32: Tensor, s: Tensor, f: Tensor, reference) -> Tenso
     return out
 
 
+_scale_bits_cache: dict[tuple, tuple[Tensor, Tensor]] = {}
+
+
+def _scale_bits(scale: Tensor, d: int) -> Tensor:
+    """The fp32 bits of a QK-norm scale as (d // 2, 2) int32, made once per parameter (outside a graph capture, where a
+    cached value would be one the replay never refreshes) instead of by copy kernels in every block of every step."""
+    key = (scale.data_ptr(), tuple(scale.shape))
+    hit = _scale_bits_cache.get(key)
+    if hit is not None:
+        return hit[1]
+    bits = scale.float().contiguous().view(torch.int32).reshape(d // 2, 2)
+    if not torch.cuda.is_current_stream_capturing():
+        _scale_bits_cache[key] = (scale, bits)
+    return bits
+
+
 def rmsnorm_rope(x: Tensor, scale: Tensor, freqs: Tensor, eps: float = 1e-6) -> Tensor:
     with torch.autocast(device_type="cuda", enabled=False):
         b, h, l, d = x.shape
@@ -346,7 +363,7 @@ def rmsnorm_rope(x: Tensor, scale: Tensor, freqs: Tensor, eps: float = 1e-6) -> 
             i32 = torch.int32
             if d == 128 and eps == 1e-6:
                 f = freqs.view(i32)[0, 0, :, None]
-                s = scale.float().contiguous().view(i32).reshape(d // 2, 2)
+                s = _scale_bits(scale, d)
 
                 def reference():
                     lanes = rows.view(torch.int64).view(b, l, h, 8, 4)

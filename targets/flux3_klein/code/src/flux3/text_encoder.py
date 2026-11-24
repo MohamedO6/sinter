@@ -41,6 +41,15 @@ class TextEncoder:
         self.processor.tokenizer.padding_side = "right"
         self.device = device
         self.graphs = {}
+        # only the outputs of layers 4..32 are read: the layers after the 32nd, the final norm and the lm_head
+        # (logits of every position) are dropped, and the output of layer 32 is taken by a hook
+        language = self.model.model.language_model
+        self._last = None
+        language.layers = language.layers[:OUTPUT_LAYERS[-1]]
+        language.layers[-1].register_forward_hook(self._keep_last)
+
+    def _keep_last(self, module, args, output) -> None:
+        self._last = output[0] if isinstance(output, tuple) else output
 
     @torch.inference_mode()
     def encode(self, prompt: str) -> tuple[Tensor, Tensor]:
@@ -76,14 +85,15 @@ class TextEncoder:
         return torch.stack([torch.zeros_like(positions)] * 3 + [positions], dim=-1)
 
     def _forward(self, ids: Tensor, mask: Tensor, positions: Tensor, length: int) -> Tensor:
-        output = self.model(
+        output = self.model.model(
             input_ids=ids,
             attention_mask=mask,
             position_ids=positions[None].expand(4, -1, -1),
             output_hidden_states=True,
             use_cache=False,
         )
-        stacked = torch.stack([output.hidden_states[k] for k in OUTPUT_LAYERS], dim=1)  # (1, 8, L, 2560)
+        hidden = output.hidden_states
+        stacked = torch.stack([hidden[k] if k < OUTPUT_LAYERS[-1] else self._last for k in OUTPUT_LAYERS], dim=1)  # (1, 8, L, 2560)
         return stacked.permute(0, 2, 1, 3).reshape(length, -1).to(torch.bfloat16)
 
     @torch.inference_mode()
