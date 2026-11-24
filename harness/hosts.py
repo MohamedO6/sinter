@@ -86,7 +86,7 @@ def stop(campaign_id: str) -> bool:
     sandbox = find(campaign_id)
     if sandbox is None or sandbox.poll() is not None:
         return False
-    sandbox.terminate()
+    sandbox.terminate(wait=True)  # a new sandbox of this campaign can start only when this one has ended
     return True
 
 
