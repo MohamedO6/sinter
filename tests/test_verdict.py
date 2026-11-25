@@ -6,11 +6,10 @@ from conftest import FAST, FAST_BUT_ONE_KIND_SLOW, FEWER_STEPS, HIDDEN, base_job
 
 from harness.adapter import starting_code
 from harness.compare import Limits
-from harness.evaluation import rule
 from harness.gpu.evaluate import run_job
 from harness.verdict import Rule, decide, early_stop, gate, speed, timed
 
-RULE = rule("fake")
+RULE = Rule()
 LIMITS = Limits(mean=0.01, worst=0.5)
 
 

@@ -6,9 +6,9 @@ from conftest import FAST, FAST_BUT_ONE_KIND_SLOW, FEWER_STEPS, base_job, edited
 
 from harness.adapter import Target, practice_cases, starting_code
 from harness.compare import Limits
-from harness.evaluation import rule
 from harness.gpu.evaluate import run_job
 from harness.gpu.worker import handle
+from harness.verdict import Rule
 
 
 def result(store, tmp_path, **fields) -> dict:
@@ -84,7 +84,7 @@ def test_a_short_warmup_takes_the_place_of_the_practice_image(store, tmp_path):
     assert 0 < made["candidate"]["warmup_seconds"] < sum(run["seconds"] for run in made["best"]["runs"][:3])
 
 
-STOP = {"limits": asdict(Limits(mean=0.01, worst=0.5)), "rule": asdict(rule("fake"))}
+STOP = {"limits": asdict(Limits(mean=0.01, worst=0.5)), "rule": asdict(Rule())}
 
 
 def test_a_job_with_a_stop_rule_runs_kind_by_kind_and_ends_when_the_candidate_cannot_be_kept(store, tmp_path):

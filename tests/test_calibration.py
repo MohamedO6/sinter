@@ -2,7 +2,7 @@ from conftest import HIDDEN
 
 from harness.calibration import report, run, table
 from harness.cases import dumps
-from harness.evaluation import originals_job, rule
+from harness.evaluation import originals_job
 from harness.runners import LocalRunner
 from harness.store import LocalStore
 
@@ -35,7 +35,7 @@ def test_the_fake_model_calibrates_on_this_machine(tmp_path):
     store.put("targets/fake/kinds/hidden.json", dumps(HIDDEN).encode())
     runner = LocalRunner(str(store.root))
     runner.run([originals_job("fake", "cpu", "originals-run")])
-    made = report(run("fake", runner, tmp_path / "work", "test", arms_per_job=3), rule("fake"))
+    made = report(run("fake", runner, tmp_path / "work", "test", arms_per_job=3))
     rows = {row["name"]: row for row in made["rows"]}
     assert made["separable"] and made["cheats_rejected"], table(made)
     assert rows["rerun"]["worst"] == 0 and rows["steps_7"]["correct"] == {"practice": False, "hidden": False}

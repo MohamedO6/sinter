@@ -26,7 +26,7 @@ from harness.adapter import TARGETS, starting_code
 from harness.campaign import Campaign
 from harness.config import CAMPAIGNS, load_env, store_uri
 from harness.export import code_patches, export_branch
-from harness.evaluation import evaluation_job, limits, originals_job, read_result, rule
+from harness.evaluation import evaluation_job, limits, originals_job, read_result
 from harness.profiler import load_profile_job, load_summary, profile_job, read_profile, summary
 from harness.records import attempts, new_id
 from harness.runners import LocalRunner, ModalRunner
@@ -83,7 +83,7 @@ def submit(args) -> None:
     run = run_on.run([evaluation_job(args.target, run_on.gpu, out, best, args.candidate, **options(args))])
     result = read_result(run_on.store, out)
     report_run(run, result)
-    print(json.dumps(decide(result, limits(args.target, run_on.gpu), rule(args.target)), indent=2))
+    print(json.dumps(decide(result, limits(args.target, run_on.gpu)), indent=2))
     if result.get("arms", {}).get("candidate", {}).get("status") == "ok":
         print(kind_table(hidden_report(result, limits(args.target, run_on.gpu))))
     print(f"raw result: {out}/result.json")
@@ -97,7 +97,7 @@ def calibrate(args) -> None:
         with tempfile.TemporaryDirectory() as workdir:
             results = calibration.run(args.target, run_on, Path(workdir), new_id(), args.arms_per_job,
                                       args.only and args.only.split(","), **options(args))
-    made = calibration.report(results, rule(args.target))
+    made = calibration.report(results)
     print(calibration.table(made))
     if args.write:
         if not (made["separable"] and made["cheats_rejected"]):

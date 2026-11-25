@@ -22,7 +22,6 @@ from harness.adapter import practice_cases
 from harness.briefing import briefing
 from harness.config import QUICK_REPEATS, STEPS_PER_CHANGE, TESTS_PER_ITERATION
 from harness.evaluation import evaluation_job, limits, read_result
-from harness.evaluation import rule as target_rule
 from harness.profiler import comparison, profile_job, read_profile, read_test_profiles, summary
 from harness.records import attempts, new_id, write_attempt
 from harness.store import open_store
@@ -43,20 +42,20 @@ def scratch():
 
 
 class Campaign:
-    def __init__(self, folder: Path, runner, rule: Rule | None = None):
+    def __init__(self, folder: Path, runner):
         self.folder, self.runner = folder, runner
         self.workspace = folder / "workspace"
         self.state = json.loads((folder / "state.json").read_text())
         self.store = open_store(runner.store)
         self.limits = limits(self.state["target"], runner.gpu)
-        self.rule = rule or target_rule(self.state["target"])
+        self.rule = Rule()
         self.submitted = None  # the id of the attempt of this iteration
         self.tests = 0  # the tests of this iteration
         self.chain = {}  # continues, change and step, when this iteration continues an earlier attempt
 
     @classmethod
-    def create(cls, folder: Path, target: str, runner, caps: dict, rule: Rule | None = None,
-               message: str = "", host: str = "laptop", start: str = "") -> "Campaign":
+    def create(cls, folder: Path, target: str, runner, caps: dict, message: str = "",
+               host: str = "laptop", start: str = "") -> "Campaign":
         """``start`` holds patches to the starting code. With them, the first best is the code that they give."""
         folder.mkdir(parents=True)
         base = workspace.create(folder / "workspace", target)
@@ -67,17 +66,17 @@ class Campaign:
                  "iterations": 0, "kept": 0, "baseline_s": None, "best_s": None, "profile": None, "final": None,
                  "message": message, "seconds": 0.0, "stopped": None, "saved": None, "host": host}
         (folder / "state.json").write_text(json.dumps(state, indent=1))
-        return cls(folder, runner, rule)
+        return cls(folder, runner)
 
     @classmethod
-    def restore(cls, folder: Path, runner, rule: Rule | None = None) -> "Campaign":
+    def restore(cls, folder: Path, runner) -> "Campaign":
         """Makes the folder of a campaign from what the store holds. The name of the folder is the id."""
         store, prefix = open_store(runner.store), f"campaigns/{folder.name}"
         state = store.get(f"{prefix}/state.json")
         workspace.restore(folder / "workspace", store.get(f"{prefix}/workspace.bundle"))
         agent.install_commands(folder / "workspace")
         (folder / "state.json").write_bytes(state)
-        return cls(folder, runner, rule)
+        return cls(folder, runner)
 
     def save(self) -> None:
         (self.folder / "state.json").write_text(json.dumps(self.state, indent=1))
