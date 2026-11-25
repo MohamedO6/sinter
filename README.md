@@ -27,6 +27,19 @@ A change may take several iterations. `continue <attempt id>` puts the files of 
 
 An agent session that fails before it runs a test, for example at a usage limit, is not counted. The campaign waits ten minutes and starts the next session.
 
+### Single steps
+
+A sampler of many steps makes small rounding differences larger, so a change that does the same math in another order can move the final image out of the allowed difference. Single steps show such a change for what it is. A target can offer them (`harness/adapter.py`): the starting state of a case, one step from a given state, the decode of a final state and the number of steps. `generate` must be the chain of these.
+
+- An originals run also chains the single steps of the original code and stores the state before every step and the final state, each under its own key next to the original images. It checks that the decode of the final state is the original image.
+- An evaluation job with `checks` (`harness/gpu/evaluate.py`) measures an arm after the last timed image of each case, untimed, always against the original's stored states:
+  - the step check: a few steps chosen at random, each run from the original's state and compared with the original's next state. The error of a step is $\mathrm{rms}(c - o) / \mathrm{rms}(o - x)$, where $x$ is the given state, $o$ the original's result and $c$ the arm's. The bias is $|\mathrm{mean}(c - o)| / \mathrm{rms}(c - o)$.
+  - the decode check: the decode of the original's final state, compared with the original image.
+  - the loop check, on a few cases chosen at random: the arm's own image, compared with the decode of the chain of its own single steps. It shows what `generate` does that single steps do not, such as a step cache or fewer steps.
+- `harness calibrate` reports these numbers for every candidate.
+
+The verdict does not use these numbers, a campaign does not turn the checks on, and the agent does not see them.
+
 `targets/flux3_klein/README.md` lists the 24 kinds of FLUX 3 Image Klein.
 
 ## Layout
