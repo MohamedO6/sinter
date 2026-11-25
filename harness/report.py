@@ -114,7 +114,7 @@ def result_lines(state: dict, records: list[dict]) -> list[str]:
     elif state["stopped"] and state["best"] == state["base"]:
         lines.append("         final: none, since no change was kept")
     else:
-        lines.append("         final: not measured yet")
+        lines.append(f"         final: not measured{'' if state['stopped'] else ' yet'}")
     return lines
 
 
