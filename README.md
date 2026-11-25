@@ -46,7 +46,7 @@ Install with `python -m venv .venv && .venv/bin/pip install -e ".[dev]"`. Each c
 | --- | --- |
 | `harness weights` | Puts the weights on the Modal volume. |
 | `harness originals` | Makes the original images, once for each GPU type. |
-| `harness calibrate` | Runs the calibration candidates. `--write` saves the allowed difference to `limits.json`. |
+| `harness calibrate` | Runs the calibration candidates. `--write` saves the allowed difference to `limits.json`. For a target with single steps it also reports the single-step checks of each candidate. `--attempt <group>:<attempt id>` adds a stored attempt of a past campaign as a candidate. |
 | `harness submit --candidate <folder>` | Evaluates one folder of code by hand and prints the verdict. |
 | `harness campaign --gpu-dollars G --agent-dollars A --hours H --max-failures-in-a-row N` | Starts a campaign. The four caps are required. `--message "..."` adds your own instructions to every briefing. `--host` picks where it runs. `--start-from campaign/<id>` starts from the kept commits of an earlier campaign. |
 | `harness campaign --resume <id>` | Continues a campaign from what the store holds, in a new folder or a new sandbox. `--folder` continues one in its folder on this machine. |

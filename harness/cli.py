@@ -110,12 +110,13 @@ def submit(args) -> None:
 
 def calibrate(args) -> None:
     run_on = runner(args)
+    extra = calibration.from_attempts(args.attempt)
     if args.reuse:
-        results = calibration.read(args.target, run_on.store, args.reuse)
+        results = calibration.read(args.target, run_on.store, args.reuse, extra)
     else:
         with tempfile.TemporaryDirectory() as workdir:
             results = calibration.run(args.target, run_on, Path(workdir), new_id(), args.arms_per_job,
-                                      args.only and args.only.split(","), **options(args))
+                                      args.only and args.only.split(","), extra, **options(args))
     made = calibration.report(results)
     print(calibration.table(made))
     if args.write:
@@ -300,6 +301,8 @@ def main(argv: list[str] | None = None) -> None:
     sub.add_argument("--arms-per-job", type=int, default=2, help="the current best plus this many candidates, less one")
     sub.add_argument("--only", help="candidate names, separated by commas")
     sub.add_argument("--reuse", help="the id of an earlier calibration run: report on it and run nothing")
+    sub.add_argument("--attempt", action="append", default=[], metavar="GROUP:ID",
+                     help="also a stored attempt of a past campaign, as a candidate of this group; repeatable")
     sub.add_argument("--write", action="store_true", help="write the limits to the target's limits.json")
     sub = command("campaign", campaign, target=False)
     sub.add_argument("--host", choices=list(hosts.HOSTS), default="laptop",

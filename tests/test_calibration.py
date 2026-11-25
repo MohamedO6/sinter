@@ -1,6 +1,8 @@
-from conftest import HIDDEN
+from conftest import FAST, HIDDEN
 
-from harness.calibration import report, run, table
+from harness import workspace
+from harness.calibration import build, from_attempts, report, run, table
+from harness.records import write_attempt
 from harness.cases import dumps
 from harness.evaluation import originals_job
 from harness.runners import LocalRunner
@@ -42,3 +44,31 @@ def test_the_fake_model_calibrates_on_this_machine(tmp_path):
     assert rows["fast"]["verdict"] == "kept"
     # The stored images pass on the practice cases, but they give no speed on the hidden cases.
     assert rows["stored_image"]["correct"]["practice"] and rows["stored_image"]["verdict"] == "rejected"
+    # The single steps: a change of rounding stays far below fewer steps, and the loop check catches what a single
+    # step does not show. The stored images are the same images, so only the verdict rejects them.
+    assert 0 < rows["reorder"]["checks"]["step_error"] < rows["steps_7"]["checks"]["step_error"] / 10
+    assert rows["steps_7"]["caught_by"] == ["step", "loop"] and rows["step_cache"]["caught_by"] == ["loop"]
+    assert rows["lowres_upscale"]["caught_by"] == ["loop"] and made["steps"]["missed"] == ["stored_image"]
+    assert all(row["checks"]["cases"] == 6 and row["checks"]["loop"]["cases"] == 6 for row in made["rows"])
+    assert "step error separates the groups" in table(made)
+
+
+def test_a_stored_attempt_is_the_code_it_was_built_on_plus_its_change(tmp_path):
+    store = LocalStore(tmp_path / "store")
+    folder = tmp_path / "workspace"
+    base = workspace.create(folder, "fake")
+    model = folder / "fakemodel.py"
+    model.write_text(model.read_text().replace(*FAST))
+    workspace.git(folder, "commit", "-qam", "kept")
+    kept = workspace.head(folder)
+    model.write_text(model.read_text().replace("STEPS = 8", "STEPS = 7"))
+    workspace.git(folder, "commit", "-qam", "rejected")
+    store.put("campaigns/c1/workspace.bundle", workspace.bundle(folder))  # a rejected commit is not in the bundle
+    for attempt, parent, commit in (("a1", base, kept), ("a2", kept, workspace.head(folder))):
+        write_attempt(store, {"id": attempt, "target": "fake", "campaign": "c1", "parent": parent, "commit": commit},
+                      workspace.diff(folder, parent, commit))
+    workspace.reset(folder, kept)
+    entry, = from_attempts(["harmful:a2"])
+    assert entry == {"name": "attempt-a2", "group": "harmful", "what": "attempt a2", "attempt": "a2"}
+    built = build("fake", entry, tmp_path / "work", store, "originals")
+    assert (built / "fakemodel.py").read_text() == model.read_text().replace("STEPS = 8", "STEPS = 7")
