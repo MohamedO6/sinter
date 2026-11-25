@@ -120,7 +120,11 @@ def start(workspace: Path, prompt: str, log: Path, model: str | None = None, max
 
 def outcome(log: Path) -> dict:
     """The result object that Claude Code printed: the last line of the log that is a JSON object."""
-    text = log.read_text()
+    return outcome_of(log.read_text())
+
+
+def outcome_of(text: str) -> dict:
+    """``outcome`` of the text of a log."""
     for line in reversed(text.splitlines()):
         try:
             found = json.loads(line)
