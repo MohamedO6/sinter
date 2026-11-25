@@ -7,10 +7,15 @@ STORE_ENV = "HARNESS_STORE"  # "s3://<bucket>/<prefix>" or a local path
 
 
 class LocalStore:
+    """A folder. A root that the store makes is readable by its owner only, so that code under test that runs as
+    another user cannot read the hidden cases."""
+
     def __init__(self, root: str | Path):
         self.root = Path(root)
 
     def put(self, key: str, data: bytes) -> None:
+        if not self.root.exists():
+            self.root.mkdir(mode=0o700, parents=True)
         path = self.root / key
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(data)
