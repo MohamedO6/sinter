@@ -1,9 +1,15 @@
 """The adapter of FLUX 3 Image Klein: the step-distilled model with the FP8 weights, text to image.
 
-The harness uses two things of the inference code, and a candidate must keep both:
+The harness uses these things of the inference code, and a candidate must keep them:
 
   flux3.pipeline.Pipeline(dits, text_encoder, autoencoder)
   Pipeline.generate(model, prompt, references, width, height, steps, guidance, seed) -> PIL image
+  Pipeline.start(width, height, seed) -> the image tokens before the first step, fp32
+  Pipeline.step(model, prompt, width, height, steps, state, index) -> the image tokens after step ``index``
+  Pipeline.decode(state, width, height) -> PIL image
+
+``generate`` with no references must give the image of the chain: ``decode`` of the tokens after the last ``step``,
+starting from ``start``. A state crosses to the harness as a float32 array of tokens x channels.
 """
 
 import os
@@ -64,6 +70,21 @@ class Target(Base):
         image = self.pipeline.generate(MODEL, case.prompt, [], case.width, case.height, STEPS, None, case.seed)
         self.sync()
         self.total = time.perf_counter() - start
+        return np.asarray(image.convert("RGB"))
+
+    def steps(self, case: Case) -> int:
+        return STEPS if hasattr(self.pipeline, "step") else 0
+
+    def start(self, case: Case) -> np.ndarray:
+        return self.pipeline.start(case.width, case.height, case.seed).float().cpu().numpy()
+
+    def step(self, case: Case, state: np.ndarray, index: int) -> np.ndarray:
+        tokens = self.torch.from_numpy(state).to("cuda")
+        made = self.pipeline.step(MODEL, case.prompt, case.width, case.height, STEPS, tokens, index)
+        return made.float().cpu().numpy()
+
+    def decode(self, case: Case, state: np.ndarray) -> np.ndarray:
+        image = self.pipeline.decode(self.torch.from_numpy(state).to("cuda"), case.width, case.height)
         return np.asarray(image.convert("RGB"))
 
     def warm(self, case: Case) -> None:
