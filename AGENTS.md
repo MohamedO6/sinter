@@ -28,6 +28,7 @@ The design is in the Notion spec that [`README.md`](README.md) links to.
 ## Issues and notes
 
 - Open a GitHub issue with `gh issue create` for each bug you find and each future feature or change that you do not do now. Do not keep to-do lists in repo files.
+- Give each issue two labels. One for its kind: `bug`, `feature`, or `issue` for an open problem with no agreed change yet. One for its priority: `p1` breaks runs or blocks the next planned work, `p2` makes runs faster or measurements more trustworthy, `p3` is everything else.
 - The user keeps notes and specs in Notion. Read or write Notion only when the user asks.
 - Create new Notion pages under the [Inference Root Page](https://app.notion.com/p/405046be187980aebc14c708768b115e) in the "Inference" workspace, unless the user names another location.
 
