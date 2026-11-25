@@ -58,7 +58,7 @@ def denoise_flow_map(dit: DiT, packed: Packed, schedule: Tensor) -> Tensor:
     graph = graphs.get(key) if graphs is not None else None
     if graph is not None:
         graph.load(packed)
-        device_schedule = schedule.to(packed.data["image"].device)  # one copy: a pageable H2D copy per step syncs the stream
+    device_schedule = schedule.to(packed.data["image"].device)  # one copy: a pageable H2D copy per step syncs the stream
     for step in range(len(schedule) - 1):
         t, dt = schedule[step].item(), (schedule[step + 1] - schedule[step]).item()
         if graph is None:
