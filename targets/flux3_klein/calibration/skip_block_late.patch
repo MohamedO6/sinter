@@ -1,0 +1,14 @@
+--- a/src/flux3/dit.py
++++ b/src/flux3/dit.py
+@@ -213,7 +213,10 @@ class DiT(nn.Module):
+         h = torch.cat(chunks)
+         freqs_sm = rope_embed(torch.cat(id_chunks)[None])
+         mods = tuple(torch.cat(c) for c in mods)
+-        for block in self.single_blocks:
++        late = float(timesteps["image"][0]) < 0.75  # the last two of the 16 steps
++        for index, block in enumerate(self.single_blocks):
++            if late and index == len(self.single_blocks) - 1:
++                continue
+             h = block(h, freqs_sm, bounds, mods)
+ 
+         image = torch.empty_like(x["image"])

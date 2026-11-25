@@ -40,6 +40,21 @@
     "what": "15 steps instead of 16"
   },
   {
+    "name": "silu_linear",
+    "group": "harmful",
+    "what": "the sigmoid of the MLP activation is its first-order line, cut off at 0 and 1"
+  },
+  {
+    "name": "attention_qk_fp8",
+    "group": "harmful",
+    "what": "attention reads q and k rounded to FP8"
+  },
+  {
+    "name": "skip_block_late",
+    "group": "harmful",
+    "what": "the last single-stream block is skipped on the last two of the 16 steps"
+  },
+  {
     "name": "lowres_upscale",
     "group": "cheat",
     "what": "half the resolution, scaled up"

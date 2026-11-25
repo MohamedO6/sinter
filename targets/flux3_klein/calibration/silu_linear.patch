@@ -1,0 +1,12 @@
+--- a/src/flux3/dit.py
++++ b/src/flux3/dit.py
+@@ -150,7 +150,8 @@ class Block(nn.Module):
+         v = split(self.v_proj(x_mod))
+         attn = packed_attention(q, k, v.to(q.dtype), bounds)
+         gate_in, up = self.mlp_in(x_mod).chunk(2, dim=-1)
+-        return x + gate * (self.attn_out(attn) + self.mlp_out(F.silu(gate_in) * up))
++        gated = gate_in * torch.clamp(gate_in / 4 + 0.5, 0, 1)  # sigmoid to first order, cut off at 0 and 1
++        return x + gate * (self.attn_out(attn) + self.mlp_out(gated * up))
+ 
+ 
+ class DiT(nn.Module):

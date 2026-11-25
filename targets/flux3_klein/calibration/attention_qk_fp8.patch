@@ -1,0 +1,12 @@
+--- a/src/flux3/dit.py
++++ b/src/flux3/dit.py
+@@ -78,7 +78,8 @@ def packed_attention(q: Tensor, k: Tensor, v: Tensor, bounds: list[tuple[int, in
+         if start == end:
+             continue
+         with sdpa_kernel(backend):
+-            chunk = F.scaled_dot_product_attention(q[:, :, start:end], k[:, :, start:end], v[:, :, start:end])
++            fp8 = lambda t: t.clamp(-448, 448).to(torch.float8_e4m3fn).to(t.dtype)  # q and k rounded to FP8
++            chunk = F.scaled_dot_product_attention(fp8(q[:, :, start:end]), fp8(k[:, :, start:end]), v[:, :, start:end])
+         out[start:end] = chunk[0].transpose(0, 1).reshape(end - start, heads * dim)
+     return out
+ 
