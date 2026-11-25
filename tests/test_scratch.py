@@ -5,7 +5,9 @@ import shutil
 import pytest
 
 from harness.adapter import starting_code
+from harness.config import GPU_DOLLARS_PER_SECOND
 from harness.gpu.scratch import FILE_BYTES, run
+from harness.runners import LocalRunner
 
 
 def script_run(tmp_path, text: str, *arguments: str, seconds: float = 30) -> dict:
@@ -58,3 +60,14 @@ def test_a_script_cannot_read_the_files_of_the_harness(tmp_path, store):
     hidden = store.root / "hidden.json"
     made = script_run(tmp_path, f"import os\nprint(os.getuid())\nopen({str(hidden)!r}).read()\n")
     assert made["stdout"] == "65534\n" and "PermissionError" in made["stderr"]
+
+
+def test_the_local_runner_runs_a_script_and_prices_its_time(tmp_path, monkeypatch):
+    monkeypatch.setitem(GPU_DOLLARS_PER_SECOND, "cpu", 2.0)
+    code = shutil.copytree(starting_code("fake"), tmp_path / "code")
+    (code / "try.py").write_text("print('hello')\n")
+    runner = LocalRunner(str(tmp_path / "store"))
+    result, paid = runner.scratch({"target": "fake", "code": str(code), "script": "try.py", "arguments": [],
+                                   "seconds": 30})
+    assert result["stdout"] == "hello\n" and paid.dollars == pytest.approx(2 * paid.seconds) and paid.seconds > 0
+    assert runner.close_scratch() is None

@@ -14,6 +14,9 @@ WEIGHTS_VOLUME = "hf-cache"
 TESTS_PER_ITERATION = 4  # each test is a paid GPU run
 QUICK_REPEATS = 3  # how many times a practice case runs in the quick stage of a test
 STEPS_PER_CHANGE = 4  # how many attempts one change may take; together they count as one failure
+SCRATCH_RUNS_PER_ITERATION = 8  # the agent's scripts on the GPU; each is a paid run
+SCRATCH_SECONDS = 120  # the time limit of one script
+SCRATCH_IDLE_S = 90  # the sandbox of the scripts ends after this long with no script
 AWS_KEYS = ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_DEFAULT_REGION")
 # Modal's price of one GPU, in dollars per second. Read from https://modal.com/pricing on 2026-11-19.
 GPU_DOLLARS_PER_SECOND = {"B200": 0.001736, "H200": 0.001261, "H100": 0.001097, "L40S": 0.000542, "cpu": 0.0}
