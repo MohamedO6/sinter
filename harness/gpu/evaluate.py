@@ -37,17 +37,23 @@ A job is a JSON object, and the file holds one job or a list of jobs:
   release_memory   true to return cached GPU memory after each image, for a GPU that is too small for two arms
   caches           {arm name: {"read": [store keys], "write": store key}}: the compile caches of the arms
   campaign         the id of the campaign that started the job, if any; it is only kept in the result
-  checks           {"arms": [...], "steps": 4, "loop_cases": 3}: measures the single steps of these arms (evaluate),
-                   against the states that the originals run stored. "all" in place of a number checks every step or
-                   every case. After the last timed image of a case, untimed, an arm runs:
+  checks           {"arms": [...], "steps": 4, "loop_cases": 3, "limits": ...}: measures the single steps of these
+                   arms (evaluate), against the states that the originals run stored. "all" in place of a number checks
+                   every step or every case. With "limits", the limits of ``harness.compare``, only a case with an image
+                   outside the tight pixel limits is checked; without, every case is. A checked case gets:
                    - the step check: ``steps`` steps of the case, chosen at random, each from the original's stored
                      state, each compared with the original's next state (see ``step_error``);
                    - the decode check: the decode of the original's final state, compared with the original image;
-                   - the loop check, on ``loop_cases`` cases chosen at random: the arm's own image compared with the
-                     decode of the chain of its own single steps from the original's first state.
-                   A random seed, new in each job, picks the steps and the cases, so the code under test cannot know
-                   them. The numbers go to ``checks`` of the arm in the result. A step that raises an error leaves the
-                   arm running; a crash or a timeout fails the arm as on an image.
+                   - the loop check, on ``loop_cases`` cases drawn after the last image among the checked cases that
+                     rule B can still pass: the arm's own image compared with the decode of the chain of its own single
+                     steps from the original's first state.
+                   The step and decode checks of a case run after its last timed image when the stop rule needs them,
+                   which is when the image is outside the limits of ``stop``, and after the last image otherwise. A
+                   random seed, new in each job, picks the steps and the cases, so the code under test cannot know them.
+                   The numbers go to ``checks`` of the arm in the result; a check that ran after the first hidden case
+                   is marked "late". A step that raises an error leaves the arm running. A crash or a timeout in a
+                   check ends the worker but fails no image: the check records the error, a job with ``stop`` stops,
+                   and the arm's later checks do not run.
 
 A compile cache holds the kernels that an arm compiled at load. With it, the next load of the same code compiles
 less. A cache never holds anything from a hidden prompt: a job with ``stop`` packs its caches before its first
@@ -80,7 +86,8 @@ from harness.cases import Case, loads
 from harness.compare import Limits, difference, within
 from harness.gpu.arm import UNPRIVILEGED, Arm
 from harness.store import open_store
-from harness.verdict import Rule, early_stop, gate, timed
+from harness.checks import rule_b
+from harness.verdict import Rule, early_stop, gate, outcomes, timed
 
 DEFAULTS = {"groups": ["practice", "hidden"], "kinds": None, "practice_repeats": 1, "save_images": ["candidate"],
             "short_warmup": [], "stop": None, "quick": [], "profile": None, "repeats": 2, "passes": 1,
@@ -264,11 +271,9 @@ def step_error(given: np.ndarray, original: np.ndarray, made: np.ndarray) -> dic
             "bias": float(abs(np.mean(miss)) / rms) if rms else 0.0}
 
 
-def check_case(arm: Arm, case: Case, image: np.ndarray, original: np.ndarray, wanted: int | str, loop: bool,
-               seed: int, job: dict, store) -> dict:
-    """The step check of ``wanted`` steps, the decode check and, when ``loop``, the loop check of one case in one
-    arm. ``image`` is the arm's own image of the case, and ``original`` the original image. The fields are described
-    in the docstring of the module, under ``checks``."""
+def step_checks(arm: Arm, case: Case, original: np.ndarray, wanted: int | str, seed: int, job: dict, store) -> dict:
+    """The step check of ``wanted`` steps and the decode check of one case in one arm. ``original`` is the original
+    image. The fields are described in the docstring of the module, under ``checks``."""
     stored = lambda index: np.load(io.BytesIO(store.get(state_key(job["originals"], case, index))))
     made = {"case": case.id}
     if not store.exists(state_key(job["originals"], case, "chain")):
@@ -277,7 +282,7 @@ def check_case(arm: Arm, case: Case, image: np.ndarray, original: np.ndarray, wa
     offered = step_count(arm, case, job)
     made |= {"steps": steps} | ({"arm_steps": offered} if offered != steps else {})
     if not offered:
-        return made | {"error": "the code offers no single steps"}
+        return made | {"error": "the code offers no single steps" if arm.status == "ok" else arm.error}
     rng = np.random.default_rng([seed, int(case_digest(case), 16)])
     chosen = range(steps) if wanted == "all" else sorted(rng.choice(steps, min(wanted, steps), replace=False))
     checked = []
@@ -293,18 +298,31 @@ def check_case(arm: Arm, case: Case, image: np.ndarray, original: np.ndarray, wa
     decoded, error = ask(arm, {"op": "decode", "case": asdict(case)}, job, stored(steps))
     if error:
         return made | {"error": error}
-    made["decode"] = difference(decoded, original)
-    if loop:
-        state, error = stored(0), None
-        for index in range(steps):
-            state, error = ask(arm, {"op": "step", "case": asdict(case), "index": index}, job, state)
-            if error:
-                return made | {"error": error, "failed_step": index}
-        chained, error = ask(arm, {"op": "decode", "case": asdict(case)}, job, state)
+    return made | {"decode": difference(decoded, original)}
+
+
+def loop_check(arm: Arm, case: Case, image: np.ndarray, steps: int, job: dict, store) -> dict:
+    """The loop check of one case in one arm: ``image``, the arm's own image, against the decode of the chain of its
+    own single steps from the original's first state."""
+    state, error = np.load(io.BytesIO(store.get(state_key(job["originals"], case, 0)))), None
+    for index in range(steps):
+        state, error = ask(arm, {"op": "step", "case": asdict(case), "index": index}, job, state)
         if error:
-            return made | {"error": error}
-        made["loop"] = difference(image, chained) | {"same": bool(np.array_equal(image, chained))}
-    return made
+            return {"error": error, "failed_step": index}
+    chained, error = ask(arm, {"op": "decode", "case": asdict(case)}, job, state)
+    if error:
+        return {"error": error}
+    return {"loop": difference(image, chained) | {"same": bool(np.array_equal(image, chained))}}
+
+
+def survived(arm: Arm, record: dict) -> bool:
+    """A crash or a timeout during a check ends the worker, but it is no failure of an image: the record keeps the
+    error, and the arm keeps its status. False when the worker has ended."""
+    if arm.status == "ok":
+        return True
+    record["error"] = f"{arm.status} during the checks: {arm.error}"
+    arm.status, arm.error, arm.ended = "ok", None, True
+    return False
 
 
 def summary(arm: Arm, load: dict | None, runs: list[dict], failed_in: str | None, public_log_bytes: int,
@@ -366,11 +384,24 @@ def profile_arms(arms: list[Arm], case: Case, job: dict) -> tuple[dict, dict]:
     return profiles, errors
 
 
-def gate_reason(job: dict, runs: dict[str, list[dict]]) -> str | None:
-    """Why the job ends after its quick stage, from the runs of that stage. None when it goes on."""
-    limits, rule = Limits(**job["stop"]["limits"]), Rule(**job["stop"]["rule"])
-    if not all(within(run["diff"], limits) for run in runs["candidate"]):
-        return "an image differs from its original"
+DIFFERS = "an image differs from its original"
+
+
+def differs(job: dict, runs: list[dict], checked: list[dict]) -> str | None:
+    """Why the images of the candidate in ``runs`` are not correct by the verdict's rules, as far as the checks that
+    have run show. None when they are. A loop check that has not run yet passes."""
+    limits = Limits.of(job["stop"]["limits"])
+    if all(outcome["rule"] for outcome in outcomes(runs, checked, limits).values()):
+        return None
+    return DIFFERS + (", and its single steps do not pass the checks" if limits.steps else "")
+
+
+def gate_reason(job: dict, runs: dict[str, list[dict]], checked: list[dict] = ()) -> str | None:
+    """Why the job ends after its quick stage, from the runs of that stage and the checks of the candidate. None
+    when it goes on."""
+    rule = Rule(**job["stop"]["rule"])
+    if why := differs(job, runs["candidate"], list(checked)):
+        return why
     seconds = {name: {} for name in ("best", "candidate")}
     for name, by_case in seconds.items():
         for run in runs[name]:
@@ -379,19 +410,52 @@ def gate_reason(job: dict, runs: dict[str, list[dict]]) -> str | None:
                  for case in seconds["candidate"]], rule)
 
 
-def stop_reason(job: dict, cases: list[Case], runs: dict[str, list[dict]]) -> str | None:
-    """Why the candidate can no longer be kept, from the hidden cases that have run. None while it can."""
-    limits, rule = Limits(**job["stop"]["limits"]), Rule(**job["stop"]["rule"])
+def stop_reason(job: dict, cases: list[Case], runs: dict[str, list[dict]], checked: list[dict] = ()) -> str | None:
+    """Why the candidate can no longer be kept, from the hidden cases that have run and the checks of the
+    candidate. None while it can."""
+    rule = Rule(**job["stop"]["rule"])
     group = {case.id: case.group for case in cases}
     pairs = [(best, candidate) for best, candidate in zip(runs["best"], runs["candidate"])
              if group[candidate["case"]] == "hidden"]
     left = sum(case.group == "hidden" for case in cases) - len(pairs)
     if not left:
         return None
-    if not within(pairs[-1][1]["diff"], limits):
-        return "an image differs from its original"
+    if why := differs(job, [pairs[-1][1]], list(checked)):
+        return why
     return early_stop([{"best_s": best["seconds"], "candidate_s": candidate["seconds"]} for best, candidate in pairs],
                       left, rule)
+
+
+def late_checks(arms: list[Arm], checked: dict, pending: list, held: dict, limits: Limits | None, runs: dict,
+                cases: dict[str, Case], originals: dict, seed: int, job: dict, store, late: bool) -> None:
+    """The checks that run after the last image: the step and decode checks that the stop rule did not need, then
+    the loop checks. They are untimed, and a crash in them fails no image.
+
+    The loop check runs on ``loop_cases`` of the checked cases, drawn now at random, so that the code under test cannot
+    know them while it makes its images. With step limits in ``limits``, only a case that rule B can still pass is
+    drawn.
+    """
+    checks = CHECKS | job["checks"]
+    for arm, case in pending:
+        if arm.status == "ok" and not arm.ended:
+            record = step_checks(arm, case, originals[case.id], checks["steps"], seed, job, store)
+            survived(arm, record)
+        else:
+            record = {"case": case.id, "error": "the arm failed or ended before its checks"}
+        checked[arm.name][case.id] = record | ({"late": True} if late else {})
+    for arm in arms:
+        if arm.name not in checked or arm.status != "ok" or arm.ended:
+            continue
+        diffs = lambda case_id: [run["diff"] for run in runs[arm.name] if run["case"] == case_id]
+        drawn = sorted(case_id for case_id, record in checked[arm.name].items() if "error" not in record
+                       and not (limits and limits.steps and rule_b(record, diffs(case_id), limits)))
+        count = len(drawn) if checks["loop_cases"] == "all" else min(checks["loop_cases"], len(drawn))
+        for case_id in np.random.default_rng(seed).choice(drawn, count, replace=False).tolist():
+            record = checked[arm.name][case_id]
+            record |= loop_check(arm, cases[case_id], held[arm.name, case_id], record["steps"], job, store)
+            record |= {"late": True} if late else {}
+            if not survived(arm, record):
+                break
 
 
 def evaluate(job: dict, store, workdir: Path) -> dict:
@@ -419,14 +483,15 @@ def evaluate(job: dict, store, workdir: Path) -> dict:
     else:
         order = practice + [case for case in cases if case.group == "hidden"] * job["passes"]
     checks = None if job["checks"] is None else CHECKS | job["checks"]
-    checked = {arm.name: [] for arm in arms if checks and arm.name in checks["arms"]}
+    checked = {arm.name: {} for arm in arms if checks and arm.name in checks["arms"]}
+    held, pending, ended = {}, [], False  # images for the loop check; checks that run after the last image
     seed = secrets.randbits(63)
     timed_at = {case.id: position for position, case in enumerate(order)
                 if case.group == "hidden" or position < len(practice)}  # the last timed image of each case
-    if checks:
-        measured = sorted({case.id for case in order if case.id in timed_at})
-        count = len(measured) if checks["loop_cases"] == "all" else min(checks["loop_cases"], len(measured))
-        looped = set(np.random.default_rng(seed).choice(measured, count, replace=False).tolist())
+    outside = lambda arm, case, limits: limits and not all(within(run["diff"], limits) for run in runs[arm.name]
+                                                           if run["case"] == case.id)
+    wanted = Limits.of(checks["limits"]) if checks and checks.get("limits") else None
+    stop_limits = Limits.of(job["stop"]["limits"]) if job["stop"] else None
     for position, case in enumerate(order):
         alive = [arm for arm in arms if not failed_in[arm.name]]
         if failed_in[arms[0].name] or len(alive) < 2:  # nothing is left to compare with the first arm
@@ -456,12 +521,15 @@ def evaluate(job: dict, store, workdir: Path) -> dict:
                 runs[arm.name].append(run | {"case": case.id, "diff": difference(image, originals[case.id])})
             if arm.name in job["save_images"]:
                 kept[f"{job['out']}/images/{arm.name}/{case.id}.png"] = image
-            if arm.name in checked and timed_at[case.id] == position:
-                with spent("checks"):
-                    checked[arm.name].append(check_case(arm, case, image, originals[case.id], checks["steps"],
-                                                        case.id in looped, seed, job, store))
-                if arm.status != "ok":
-                    failed_in[arm.name] = where
+            if arm.name in checked and timed_at[case.id] == position and (not wanted or outside(arm, case, wanted)):
+                held[arm.name, case.id] = image
+                if outside(arm, case, stop_limits):  # the stop rule needs the checks of this case now
+                    with spent("checks"):
+                        record = step_checks(arm, case, originals[case.id], checks["steps"], seed, job, store)
+                    ended |= not survived(arm, record)
+                    checked[arm.name][case.id] = record | ({"late": True} if public_log_bytes else {})
+                else:
+                    pending.append((arm, case))
         profiled = [c for c in practice if c.kind == job["profile"]][:1] if position == len(practice) - 1 else []
         if profiled and not any(failed_in.values()):
             profiles, profile_errors = profile_arms(arms, profiled[0], job)
@@ -470,14 +538,21 @@ def evaluate(job: dict, store, workdir: Path) -> dict:
                     failed_in[arm.name] = where
         if job["stop"] and not any(failed_in.values()):
             quick_done = position == len(practice) - 1
-            if quick_done:
-                why = gate_reason(job, runs)
+            if ended:
+                why = DIFFERS + ", and its single-step checks did not finish"
+            elif quick_done:
+                why = gate_reason(job, runs, list(checked.get("candidate", {}).values()))
             else:
-                why = case.group == "hidden" and stop_reason(job, cases, runs)
+                why = case.group == "hidden" and stop_reason(job, cases, runs,
+                                                             list(checked.get("candidate", {}).values()))
             if why:
-                stopped = {"stage": "quick" if quick_done else "full", "kinds": turns["hidden"],
+                stopped = {"stage": "quick" if position < len(practice) else "full", "kinds": turns["hidden"],
                            "of": sum(case.group == "hidden" for case in cases), "why": why}
                 break
+    if checks:
+        with spent("checks"):
+            late_checks(arms, checked, pending, held, wanted or stop_limits, runs, {case.id: case for case in cases},
+                        originals, seed, job, store, late=bool(public_log_bytes))
     result = {}
     for arm, load in zip(arms, loaded):
         arm.stop()
@@ -491,7 +566,8 @@ def evaluate(job: dict, store, workdir: Path) -> dict:
         if arm.name in profile_errors:
             result[arm.name]["profile_error"] = profile_errors[arm.name]
         if arm.name in checked:
-            result[arm.name]["checks"] = {"seed": seed, "cases": checked[arm.name]}
+            result[arm.name]["checks"] = {"seed": seed, "cases": sorted(checked[arm.name].values(),
+                                                                        key=lambda record: timed_at[record["case"]])}
     if stopped:
         result["candidate"]["stopped"] = stopped
     if packed is not None or "hidden" not in job["groups"]:

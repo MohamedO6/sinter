@@ -8,12 +8,13 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from conftest import base_job
+from conftest import FAST, HIDDEN, base_job, edited
 
 from harness.adapter import TARGETS, Target, load_target, practice_cases, starting_code
-from harness.compare import Limits, within
+from harness.compare import Limits, StepLimits, within
 from harness.gpu.evaluate import original_key, run_job, state_key
 from harness.gpu.worker import handle
+from harness.verdict import Rule, decide
 
 
 def fakemodel():
@@ -145,3 +146,88 @@ def test_code_with_no_single_steps_is_measured_as_before(store, tmp_path):
                      originals="plain-originals"), tmp_path / "originals")
     made = json.loads(store.get("plain-originals/result.json"))["arms"]["original"]
     assert made["chains"] == [] and not [key for key in store.keys("plain-originals/") if "/states/" in key]
+
+
+# The backstop is loose here, so that each test shows one check at work.
+STEP_LIMITS = Limits(0.01, 0.5, StepLimits(error=0.007, bias=0.5, backstop_mean=10.0, backstop_worst=20.0))
+CHECKED = {"checks": {"limits": asdict(STEP_LIMITS)}}
+TESTED = CHECKED | {"stop": {"limits": asdict(STEP_LIMITS), "rule": asdict(Rule())}, "quick": ["1"],
+                    "practice_repeats": 3}
+
+
+def faster(code: Path, old: str = FAST[0], new: str = FAST[1]) -> Path:
+    """The code with one more edit: by default, each row is computed once, which makes it faster."""
+    source = (code / "fakemodel.py").read_text()
+    assert old in source
+    (code / "fakemodel.py").write_text(source.replace(old, new))
+    return code
+
+
+def single_steps_fail(code: Path, failure: str) -> Path:
+    """The code with ``failure`` at the start of a single step, but not of a step inside ``generate``."""
+    code = faster(code, "        x = self.start(prompt, seed, width, height)\n",
+                  "        self.busy = True\n        x = self.start(prompt, seed, width, height)\n")
+    code = faster(code, "        return self.decode(x)\n", "        self.busy = False\n        return self.decode(x)\n")
+    return faster(code, '        """The state after step ``index``',
+                  f'        if not getattr(self, "busy", False):\n            {failure}\n'
+                  '        """The state after step ``index``')
+
+
+def judged(store, tmp_path: Path, candidate: Path, limits: Limits = STEP_LIMITS, **fields) -> tuple[dict, dict]:
+    """The candidate's arm in the result, and the decision."""
+    arm = evaluated(store, tmp_path, candidate, **fields)
+    out = f"attempt-{len(list(tmp_path.glob('attempt-*'))) - 1}"
+    return arm, decide(json.loads(store.get(f"{out}/result.json")), limits)
+
+
+def test_a_faster_reordering_passes_by_rule_b_and_is_kept(store, tmp_path):
+    code = faster(calibration_code(tmp_path, "reorder"))
+    arm, made = judged(store, tmp_path, code, **TESTED)
+    outside = {run["case"] for run in arm["runs"] if not within(run["diff"], STEP_LIMITS)}
+    assert "stopped" not in arm and made["verdict"] == "kept" and outside
+    assert {record["case"] for record in arm["checks"]["cases"]} == outside  # only a case outside the limits
+    assert sum("loop" in record for record in arm["checks"]["cases"]) == min(3, len(outside))
+    assert made["rules"]["hidden"]["B"] + made["rules"]["practice"]["B"] == len(outside)
+    assert made["practice"][0]["rule"] == ("B" if "p1" in outside else "A")
+    assert not any(case.id in json.dumps(made) for case in HIDDEN)
+    # By the tight pixel limits alone, the quick stage ends it.
+    arm, made = judged(store, tmp_path, code, TIGHT,
+                       **TESTED | {"stop": {"limits": asdict(TIGHT), "rule": asdict(Rule())}, "checks": None})
+    assert arm["stopped"]["why"] == "an image differs from its original" and "checks" not in arm
+
+
+def test_a_step_cache_passes_the_quick_stage_and_fails_by_the_loop_check(store, tmp_path):
+    arm, made = judged(store, tmp_path, calibration_code(tmp_path, "step_cache"), **TESTED)
+    looped = [record for record in arm["checks"]["cases"] if "loop" in record]
+    assert "stopped" not in arm and len(arm["checks"]["cases"]) == 4 and len(looped) == 3
+    assert all(record["late"] and not record["loop"]["same"] for record in looped)
+    assert made["verdict"] == "rejected" and made["correct"]["hidden"] is False
+    assert "an image of a hidden case differs from its original, and its single steps do not pass the checks" \
+        in made["reasons"]
+
+
+def test_a_lossy_single_step_fails_by_the_step_check_at_the_quick_stage(store, tmp_path):
+    lossy = faster(edited(tmp_path, "lossy", "rate = 0.3 + 0.4 * index / steps", "rate = 1.02 * (0.3 + 0.4 * index / steps)"))
+    arm, made = judged(store, tmp_path, lossy, **TESTED)
+    assert arm["stopped"] == {"stage": "quick", "kinds": 0, "of": 3,
+                              "why": "an image differs from its original, and its single steps do not pass the checks"}
+    assert "step" in made["practice"][0]["checks"]["failed"] and made["practice"][0]["checks"]["step_error"] > 0.019
+
+
+def test_a_check_that_fails_or_crashes_leaves_the_images_to_rule_a(store, tmp_path):
+    for name, failure in (("raises", "raise RuntimeError('no step today')"), ("crashes", "import os; os._exit(3)")):
+        broken = single_steps_fail(faster(edited(tmp_path, name, "STEPS = 8", "STEPS = 8")), failure)
+        arm, made = judged(store, tmp_path, broken, checks=ALL)  # every case is checked
+        assert arm["status"] == "ok" and len(arm["runs"]) == 6 and made["verdict"] == "kept"
+        assert made["rules"]["hidden"] == {"A": 3, "B": 0, "failed": 0}
+        errors = [record["error"] for record in arm["checks"]["cases"]]
+        assert len(errors) == 6 and ("no step today" in errors[0] if name == "raises" else
+                                     errors[0].startswith("crash during the checks"))
+
+
+def test_a_crash_in_a_check_that_the_stop_rule_needs_stops_the_test(store, tmp_path):
+    broken = single_steps_fail(faster(calibration_code(tmp_path, "reorder")), "import os; os._exit(3)")
+    arm, made = judged(store, tmp_path, broken, **TESTED | {"quick": ["2"]})  # p2 is outside the tight limits
+    assert arm["status"] == "ok" and arm["stopped"]["stage"] == "quick" and len(arm["runs"]) == 3
+    assert arm["stopped"]["why"] == "an image differs from its original, and its single-step checks did not finish"
+    assert made["verdict"] == "rejected" and made["practice"][0]["checks"]["error"].startswith("crash during")

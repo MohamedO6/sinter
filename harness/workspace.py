@@ -43,10 +43,21 @@ def create(folder: Path, target: str) -> str:
 
 
 def apply(folder: Path, patches: str) -> str:
-    """Adds commits to the workspace from patches in the form of ``git format-patch``. Returns the new head."""
-    done = subprocess.run(["git", *IDENTITY, "am", "-q"], cwd=folder, input=patches, text=True, capture_output=True)
-    if done.returncode:
-        raise RuntimeError(f"git am: {done.stderr.strip()}")
+    """Adds commits to the workspace from patches in the form of ``git format-patch``. Returns the new head.
+
+    A patch whose change the code has already, such as a commit that was later merged into the starting code, is
+    skipped."""
+    am = lambda *arguments, given=None: subprocess.run(["git", *IDENTITY, "am", "-q", *arguments], cwd=folder,
+                                                      input=given, text=True, capture_output=True)
+    done = am(given=patches)
+    while done.returncode:
+        current = am("--show-current-patch=diff")
+        merged = subprocess.run(["git", *IDENTITY, "apply", "--reverse", "--check", "-"], cwd=folder,
+                                input=current.stdout, text=True, capture_output=True)
+        if current.returncode or not current.stdout.strip() or merged.returncode:
+            am("--abort")
+            raise RuntimeError(f"git am: {done.stderr.strip()}")
+        done = am("--skip")
     return head(folder)
 
 

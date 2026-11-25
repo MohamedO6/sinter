@@ -1,5 +1,10 @@
 """The verdict on a candidate, computed from the raw result of an evaluation.
 
+The images of a case are correct by one of two rules:
+
+  A  every image of the case is within the tight pixel limits of its original;
+  B  the single-step checks of the case pass (``harness.checks.rule_b``): only for a target with step limits.
+
 A decision holds nothing about a single hidden image, so the agent may see all of it.
 """
 
@@ -7,6 +12,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from harness.checks import rule_b
 from harness.compare import Limits, within
 
 
@@ -81,6 +87,44 @@ def early_stop(kinds: list[dict], left: int, rule: Rule) -> str | None:
     return None
 
 
+def outcomes(runs: list[dict], checked: list[dict], limits: Limits) -> dict[str, dict]:
+    """For each case of ``runs``: "rule", the rule by which its images are correct ("A", "B" or None for neither),
+    and "failed", the parts of rule B that it fails. ``checked`` holds the records of the single-step checks of the
+    arm. Without step limits, only rule A can pass a case."""
+    diffs, records = {}, {record["case"]: record for record in checked}
+    for run in runs:
+        diffs.setdefault(run["case"], []).append(run["diff"])
+    made = {}
+    for case, found in diffs.items():
+        if all(within(diff, limits) for diff in found):
+            made[case] = {"rule": "A", "failed": []}
+        else:
+            failed = rule_b(records.get(case), found, limits)
+            made[case] = {"rule": None if failed else "B", "failed": failed}
+    return made
+
+
+def arm_outcomes(result: dict, limits: Limits, arm: str) -> dict[str, dict]:
+    candidate = result["arms"][arm]
+    return outcomes(candidate.get("runs", []), candidate.get("checks", {}).get("cases", []), limits)
+
+
+def check_detail(record: dict | None, outcome: dict) -> dict:
+    """What the agent sees of the single-step checks of a practice case."""
+    if record is None:
+        return {"failed": outcome["failed"]}
+    detail = {"failed": outcome["failed"]}
+    if "step" in record:
+        detail |= {"step_error": record["step"]["error"], "step": record["step"]["error_step"],
+                   "bias": record["step"]["bias"]}
+    for name in ("decode", "loop"):
+        if name in record:
+            detail[name] = record[name]
+    if "error" in record and not record.get("late"):  # a check after a hidden case could carry it into the error
+        detail["error"] = record["error"]
+    return detail
+
+
 def kind_of(case: dict) -> str:
     return case.get("kind", "1")
 
@@ -90,8 +134,11 @@ def size_of(case: dict) -> str:
 
 
 def practice_report(result: dict, limits: Limits, arm: str = "candidate") -> list[dict]:
-    """One row per practice case, with full detail. The time of a case that ran more than once is ``timed``."""
+    """One row per practice case, with full detail. The time of a case that ran more than once is ``timed``. With step
+    limits, a row also has the rule that passed it and the single-step checks of a case outside the tight limits."""
     cases = {case["id"]: case for case in result["cases"]}
+    judged = arm_outcomes(result, limits, arm)
+    records = {record["case"]: record for record in result["arms"][arm].get("checks", {}).get("cases", [])}
     seconds = {name: {} for name in ("best", arm)}
     for name, by_case in seconds.items():
         for run in result["arms"].get(name, {}).get("runs", []):
@@ -105,14 +152,20 @@ def practice_report(result: dict, limits: Limits, arm: str = "candidate") -> lis
                                             "mean": 0.0, "worst": 0.0, "pass": True})
         best = seconds["best"].get(run["case"])
         row |= {"mean": max(row["mean"], run["diff"]["mean"]), "worst": max(row["worst"], run["diff"]["worst"]),
-                "pass": row["pass"] and within(run["diff"], limits), "best_seconds": best and timed(best),
+                "pass": judged[run["case"]]["rule"] is not None, "best_seconds": best and timed(best),
                 "candidate_seconds": timed(seconds[arm][run["case"]])}
+        if limits.steps:
+            row["rule"] = judged[run["case"]]["rule"]
+            if row["rule"] != "A":
+                row["checks"] = check_detail(records.get(run["case"]), judged[run["case"]])
     return list(rows.values())
 
 
 def hidden_report(result: dict, limits: Limits, arm: str = "candidate") -> list[dict]:
-    """One row per kind for a person: whether the hidden image is the same, and the times. Not for the agent."""
+    """One row per kind for a person: whether the hidden image is correct, by which rule, and the times. Not for the
+    agent."""
     cases = {case["id"]: case for case in result["cases"]}
+    judged = arm_outcomes(result, limits, arm)
     rows: dict[str, dict] = {}
     for best, candidate in zip(result["arms"]["best"]["runs"], result["arms"][arm]["runs"]):
         case = cases[candidate["case"]]
@@ -120,7 +173,9 @@ def hidden_report(result: dict, limits: Limits, arm: str = "candidate") -> list[
             continue
         row = rows.setdefault(kind_of(case), {"kind": kind_of(case), "size": size_of(case), "same": True, "worst": 0.0,
                                               "best": [], "candidate": []})
-        row["same"] &= within(candidate["diff"], limits)
+        row["same"] &= judged[candidate["case"]]["rule"] is not None
+        if limits.steps:
+            row["rule"] = judged[candidate["case"]]["rule"]
         row["worst"] = max(row["worst"], candidate["diff"]["worst"])
         row["best"].append(best["seconds"])
         row["candidate"].append(candidate["seconds"])
@@ -149,11 +204,18 @@ def decide(result: dict, limits: Limits, rule: Rule = Rule(), arm: str = "candid
     if len(best["runs"]) != len(candidate["runs"]) or any(b["case"] != c["case"] for b, c in pairs):
         return {"verdict": "error", "reasons": ["the arms did not run the same cases"]}
     group = lambda run: cases[run["case"]]["group"]
-    ok = {name: all(within(c["diff"], limits) for _, c in pairs if group(c) == name) for name in ("practice", "hidden")}
+    judged = arm_outcomes(result, limits, arm)
+    by_group = {name: [outcome["rule"] for case, outcome in judged.items() if cases[case]["group"] == name]
+                for name in ("practice", "hidden")}
+    ok = {name: None not in rules for name, rules in by_group.items()}
     decision["correct"] = ok
+    if limits.steps:  # how many cases each rule passed, with nothing about a single case
+        decision["rules"] = {name: {"A": rules.count("A"), "B": rules.count("B"), "failed": rules.count(None)}
+                             for name, rules in by_group.items()}
     for name in ("practice", "hidden"):
         if not ok[name]:
-            decision["reasons"].append(f"an image of a {name} case differs from its original")
+            beyond = ", and its single steps do not pass the checks" if limits.steps else ""
+            decision["reasons"].append(f"an image of a {name} case differs from its original{beyond}")
 
     kinds = [{key: row[key] for key in ("kind", "size", "best_s", "candidate_s")}
              for row in hidden_report(result, limits, arm)]
@@ -178,12 +240,15 @@ def decide(result: dict, limits: Limits, rule: Rule = Rule(), arm: str = "candid
 
 
 def kind_table(rows: list[dict]) -> str:
-    """The time of each kind before and after. With the rows of hidden_report, it also shows the image check."""
+    """The time of each kind before and after. With the rows of hidden_report, it also shows the image check, and the
+    rule that passed it with step limits."""
     private = bool(rows) and "same" in rows[0]
-    lines = [f"{'kind':<6}{'size':<11}" + (f"{'same':<6}{'worst spot':>11}" if private else "")
-             + f"{'best s':>9}{'yours s':>9}{'faster':>8}"]
+    rules = private and "rule" in rows[0]
+    lines = [f"{'kind':<6}{'size':<11}" + (f"{'same':<6}" + (f"{'rule':<5}" if rules else "") + f"{'worst spot':>11}"
+                                           if private else "") + f"{'best s':>9}{'yours s':>9}{'faster':>8}"]
     for row in rows:
-        check = f"{str(row['same']):<6}{row['worst']:>11.4f}" if private else ""
+        rule = f"{row['rule'] or '-':<5}" if rules else ""
+        check = f"{str(row['same']):<6}{rule}{row['worst']:>11.4f}" if private else ""
         lines.append(f"{row['kind']:<6}{row['size']:<11}{check}{row['best_s']:>9.3f}{row['candidate_s']:>9.3f}"
                      f"{1 - row['candidate_s'] / row['best_s']:>8.1%}")
     return "\n".join(lines)

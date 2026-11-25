@@ -249,8 +249,11 @@ def kept_lines(records: list[dict]) -> list[str]:
         hypothesis = " ".join(record["hypothesis"].split())
         if len(hypothesis) > HYPOTHESIS_CHARS:
             hypothesis = hypothesis[:HYPOTHESIS_CHARS - 3] + "..."
+        rules = record["decision"].get("rules") or {}
+        by_steps = sum(group["B"] for group in rules.values())
         lines.append(f"         {record['id']}  {percent(record['decision']['speed']['improvement']):>6} faster  "
-                     f"{'project ' if record.get('project') else ''}step {record.get('step', 1)}  {hypothesis}")
+                     f"{'project ' if record.get('project') else ''}step {record.get('step', 1)}  "
+                     + (f"rule B on {by_steps} cases  " if by_steps else "") + hypothesis)
     if len(lines) == 1:
         lines[0] += "     none"
     return lines

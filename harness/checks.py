@@ -1,4 +1,29 @@
-"""The single-step checks of one arm, summed up over its cases. ``harness.gpu.evaluate`` measures them per case."""
+"""The single-step checks of one arm: rule B of one case, and the checks summed up over the cases.
+``harness.gpu.evaluate`` measures them per case."""
+
+from harness.compare import Limits, within
+
+PARTS = ("unchecked", "steps", "step", "bias", "decode", "loop", "backstop")
+
+
+def rule_b(check: dict | None, diffs: list[dict], limits: Limits) -> list[str]:
+    """The parts of rule B that a case fails, from ``PARTS``. None of them when its single steps show that its
+    images are correct.
+
+    ``check`` is the case's record in ``checks`` of the arm, or None when the case was not checked, and ``diffs`` are
+    the differences of the arm's images of the case from the original. A check that did not finish, or that has no
+    step check, is "unchecked". A case with no loop check passes that part: the loop check runs on a few cases only.
+    """
+    steps = limits.steps
+    if steps is None or check is None or "error" in check or "step" not in check:
+        return ["unchecked"]
+    failed = ["steps"] if "arm_steps" in check else []  # the code takes another number of steps
+    failed += ["step"] if check["step"]["error"] > steps.error else []
+    failed += ["bias"] if check["step"]["bias"] > steps.bias else []
+    failed += ["decode"] if "decode" not in check or not within(check["decode"], limits) else []
+    failed += ["loop"] if "loop" in check and not within(check["loop"], limits) else []
+    failed += ["backstop"] if not all(within(diff, steps.backstop) for diff in diffs) else []
+    return failed
 
 
 def summary(arm: dict) -> dict | None:

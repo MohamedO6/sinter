@@ -36,3 +36,15 @@ def test_the_briefing_explains_scratch_runs_with_an_example_that_compiles():
     assert "`.harness/bin/scratch <script.py> [arguments]`" in page and "# Scratch runs" in page
     assert "on a L40S GPU" in page and "120 s per script" in page and "8 runs in one iteration" in page
     compile(page.split("```python\n")[1].split("```")[0], "example", "exec")
+
+
+def test_the_briefing_explains_rule_b_only_with_step_limits():
+    from harness.briefing import correctness
+    from harness.compare import Limits, StepLimits
+
+    plain = correctness(Limits(0.01, 0.5))
+    assert "at most 0.01" in plain and "Rule B" not in plain and "always fails" not in plain
+    page = correctness(Limits(0.01, 0.5, StepLimits(error=0.007, bias=0.55, backstop_mean=0.08, backstop_worst=2.0)))
+    assert "Rule A: the image is the same as its original" in page and "at most 0.007" in page
+    assert "same math in another order passes" in page and "`start`, `step` and `decode`" in page
+    assert "same sampler code as `generate`" in page and "{" not in page

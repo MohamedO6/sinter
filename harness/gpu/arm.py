@@ -16,6 +16,7 @@ UNPRIVILEGED = 65534  # the "nobody" user and group
 class Arm:
     def __init__(self, name: str, target: str, code: Path, workdir: Path):
         self.name, self.status, self.error = name, "ok", None
+        self.ended = False  # the worker ended during the single-step checks, which fails no image
         self.out = workdir / name
         (self.out / "home").mkdir(parents=True)
         self.log_path = workdir / f"{name}.log"

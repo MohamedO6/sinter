@@ -46,8 +46,9 @@ def test_the_report_of_a_campaign_that_is_running(campaign, tmp_path):
     assert section(text, "ITERATION")[1].startswith("GPU runs ")
     assert "the agent's time is what is left after the GPU runs" in section(text, "ITERATION")[1]
     assert section(text, "TESTS") == [
-        "TESTS    1 quick only", "0 stored checkpoints of projects", "1 ended at the quick stage", "0 failed before the full stage",
-        "1 stopped early in the full stage, after 2.0 of 3 kinds on average", "(1: an image differs from its original)",
+        "TESTS    1 quick only", "0 stored checkpoints of projects", "1 ended at the quick stage",
+        "0 failed before the full stage", "1 stopped early in the full stage, after 2.0 of 3 kinds on average",
+        "(1: an image differs from its original, and its single steps do not pass the checks)",
         "1 ran all kinds"]
     assert section(text, "REJECTED")[1] == "1 with a wrong image"
     assert section(text, "CHANGES") == ["CHANGES  1 attempts continued an earlier one, in 1 changes; 0 of the 1 kept "
@@ -155,3 +156,11 @@ def test_the_report_counts_strategy_sessions_and_projects_apart(campaign, tmp_pa
     lines = capsys.readouterr().out.splitlines()
     assert lines[1].startswith("attempts: 0 kept, 0 rejected, 1 unfinished, 2 checkpoint, 1 abandoned, 0 error;")
     assert lines[2].startswith("1 strategy sessions, in iterations 1; 2 projects: 0 kept, 1 abandoned")
+
+
+def test_a_kept_change_shows_how_many_cases_rule_b_passed():
+    kept = lambda rules: {"id": "a1", "verdict": "kept", "created": "1", "hypothesis": "reorder", "step": 1,
+                          "decision": {"speed": {"improvement": 0.1}} | ({"rules": rules} if rules else {})}
+    rules = {"practice": {"A": 0, "B": 1, "failed": 0}, "hidden": {"A": 1, "B": 2, "failed": 0}}
+    assert report.kept_lines([kept(rules)])[1].endswith("step 1  rule B on 3 cases  reorder")
+    assert report.kept_lines([kept(None)])[1].endswith("step 1  reorder")

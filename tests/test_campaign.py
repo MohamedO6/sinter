@@ -12,6 +12,7 @@ from harness.adapter import starting_code
 from harness.campaign import Campaign
 from harness.cases import dumps
 from harness.cli import main
+from harness.compare import Limits
 from harness.evaluation import originals_job
 from harness.export import code_patches, export_branch
 from harness.records import attempts, write_attempt
@@ -168,7 +169,8 @@ def test_another_machine_continues_a_campaign_from_the_store(campaign, tmp_path,
 
 def test_a_lossy_change_is_reverted(campaign, tmp_path):
     report = session(campaign, tmp_path, FEWER_STEPS, "seven steps are enough")
-    assert "The test ended after the quick stage: an image differs from its original." in report["tested"]
+    assert ("The test ended after the quick stage: an image differs from its original, and its single steps do not "
+            "pass the checks.") in report["tested"]
     assert "No attempt is recorded" in report["tested"] and "hid1" not in json.dumps(report)
     assert campaign.state["best"] == campaign.state["base"] == workspace.head(campaign.workspace)
     (record,) = attempts(campaign.store, "fake")  # a session with no verdict keeps its files as an attempt
@@ -184,7 +186,8 @@ def test_a_change_that_passes_the_quick_stage_and_fails_later_is_rejected(campai
     (record,) = attempts(campaign.store, "fake")
     assert "Verdict: rejected." in report["tested"] and not any(case.id in json.dumps(report) for case in HIDDEN)
     assert record["verdict"] == "rejected"
-    assert "an image of a hidden case differs from its original" in record["reasons"]
+    assert ("an image of a hidden case differs from its original, and its single steps do not pass the checks"
+            in record["reasons"])
     assert campaign.state["streak"] == 1 and campaign.state["best"] == workspace.head(campaign.workspace)
     assert campaign.state["best"] == campaign.state["base"] == workspace.head(campaign.workspace)
     assert "STEPS = 8" in (campaign.workspace / "fakemodel.py").read_text()
@@ -448,3 +451,38 @@ def test_a_rejected_full_test_with_correct_images_is_a_good_step(campaign, tmp_p
     (project,) = campaign.state["projects"]
     assert "Verdict: rejected." in first["tested"] and project["misses"] == 0 and project["status"] == "open"
     assert "range(12" in step(campaign, tmp_path, 2)["start"] and campaign.state["streak"] == 0
+
+
+REORDER = ("            out[row] = (x[row] + above + below + left + right) / 5",
+           "            out[row] = (left + right + above + below + x[row]) / 5")
+FAST_REORDER = f"edit({FAST[0]!r}, {FAST[1]!r})\nedit({REORDER[0]!r}, {REORDER[1]!r})\n"
+
+
+def test_a_faster_reordering_is_kept_by_rule_b_and_the_agent_sees_its_single_steps(campaign, tmp_path):
+    report = scripted(campaign, tmp_path, FAST_REORDER + "out['quick'] = run('.harness/bin/test', '--quick', '2')\n"
+                      "out['tested'] = run('.harness/bin/test', '2', 'add the five values in another order')")
+    (record,) = attempts(campaign.store, "fake")
+    assert "Verdict: kept." in report["tested"] and record["decision"]["rules"]["practice"]["B"] == 1
+    hidden = record["decision"]["rules"]["hidden"]
+    assert hidden["B"] >= 1 and f"images pass ({hidden['A']} by rule A, {hidden['B']} by rule B)" in report["tested"]
+    for answer in (report["quick"], report["tested"]):
+        assert "single steps: step error" in answer and "backstop" in answer and "Rule B passes" in answer
+    assert not any(case.id in json.dumps(report) or case.prompt in json.dumps(report) for case in HIDDEN)
+
+
+def test_a_target_with_no_step_limits_runs_no_checks(campaign, tmp_path):
+    campaign.limits = Limits(campaign.limits.mean, campaign.limits.worst)
+    assert campaign.checks() == {}
+    report = scripted(campaign, tmp_path, FAST_REORDER + "out['tested'] = run('.harness/bin/test', '2', 'reorder')")
+    assert "The test ended after the quick stage: an image differs from its original." in report["tested"]
+    assert "single steps" not in report["tested"] and "rule" not in report["tested"]
+
+
+def test_a_checkpoint_passes_a_reordering_by_rule_b(campaign, tmp_path):
+    report = scripted(campaign, tmp_path, "run('.harness/bin/project', 'reorder', 'add in another order')\n"
+                      + FAST_REORDER + "out['end'] = run('.harness/bin/checkpoint', '2', 'another order')")
+    assert "The checkpoint is stored" in report["end"] and "single steps: step error" in report["end"]
+    (record,) = project_records(campaign)
+    assert record["verdict"] == "checkpoint" and record["decision"]["practice"][0]["rule"] == "B"
+    page = scripted(campaign, tmp_path, "out['start'] = source.read_text()")
+    assert REORDER[1] in page["start"]  # the next step starts from the stored files
