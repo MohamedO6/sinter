@@ -581,6 +581,36 @@ if _triton is not None:
         tl.store(q_ptr + row * K + 8192 + b, _encode_e4m3(hb, scale, rcp), mask=mb)
 
 
+    # _silu_quantize_kernel on the raw (unit-scale) product of the GEMM: gate and up are scaled by the row scale and the
+    # column scales of the interleaved weight here, and rounded to bf16 as the scaled GEMM output would be.
+    @_triton.jit
+    def _silu_quantize_raw_kernel(w_ptr, sa_ptr, sg_ptr, su_ptr, q_ptr, scale_ptr, K: tl.constexpr, TAIL: tl.constexpr):
+        row = tl.program_id(0).to(tl.int64)
+        r = tl.load(sa_ptr + row)
+        a = tl.arange(0, 8192)
+        b = tl.arange(0, TAIL)
+        mb = b < K - 8192
+        va = tl.load(w_ptr + row * K + a)
+        vb = tl.load(w_ptr + row * K + 8192 + b, mask=mb, other=0)
+        xa = ((va << 16).to(tl.float32, bitcast=True) * (r * tl.load(sg_ptr + a))).to(tl.bfloat16).to(tl.float32)
+        ya = ((va & -65536).to(tl.float32, bitcast=True) * (r * tl.load(su_ptr + a))).to(tl.bfloat16).to(tl.float32)
+        xb = ((vb << 16).to(tl.float32, bitcast=True) * (r * tl.load(sg_ptr + 8192 + b, mask=mb, other=0.0))).to(tl.bfloat16).to(tl.float32)
+        yb = ((vb & -65536).to(tl.float32, bitcast=True) * (r * tl.load(su_ptr + 8192 + b, mask=mb, other=0.0))).to(tl.bfloat16).to(tl.float32)
+        sa = tl.fdiv(xa, 1.0 + tl.exp(-xa)).to(tl.bfloat16).to(tl.float32)
+        sb = tl.fdiv(xb, 1.0 + tl.exp(-xb)).to(tl.bfloat16).to(tl.float32)
+        ha = (sa * ya).to(tl.bfloat16).to(tl.float32)
+        hb = (sb * yb).to(tl.bfloat16).to(tl.float32)
+        peak = tl.maximum(tl.max(tl.abs(ha), axis=0), tl.max(tl.abs(hb), axis=0))
+        p = peak.to(tl.uint32, bitcast=True)
+        p = ((p + 0x7FFF + ((p >> 16) & 1)) >> 16) << 16
+        scale = tl.maximum(p.to(tl.float32, bitcast=True) * 0.002232142857142857, 1e-12)
+        tl.store(scale_ptr + row, scale)
+        rcp = tl.div_rn(scale * 0.0 + 1.0, scale)
+        tl.store(q_ptr + row * K + a, _encode_e4m3(ha, scale, rcp))
+        tl.store(q_ptr + row * K + 8192 + b, _encode_e4m3(hb, scale, rcp), mask=mb)
+
+
+_silu_raw_off = False
 _silu_triton_ok: bool | None = None
 _silu_quant_ok: bool | None = None
 
@@ -616,6 +646,20 @@ def _silu_quantize(mlp: Tensor, linear: FP8Linear):
         if not ok:
             return None
     return run(mlp)
+
+
+def _silu_quantize_raw(raw: Tensor, row_scale: Tensor, linear: FP8Linear, mlp_in: FP8Linear):
+    """_silu_quantize of the unit-scale product `raw` of mlp_in (scales row_scale and mlp_in.weight_scale), or None."""
+    k = raw.shape[1] // 2
+    if _triton is None or not (8192 < k <= 9216) or k % 256 or k != linear.in_features:
+        return None
+    q = torch.empty(raw.shape[0], k, dtype=torch.uint8, device=raw.device)
+    sc = torch.empty(raw.shape[0], 1, dtype=torch.float32, device=raw.device)
+    if getattr(mlp_in, "_pair_scales", None) is None:
+        mlp_in._pair_scales = (mlp_in.weight_scale[0::2].contiguous(), mlp_in.weight_scale[1::2].contiguous())
+    _silu_quantize_raw_kernel[(raw.shape[0],)](raw.view(torch.int32), row_scale, *mlp_in._pair_scales, q, sc, K=k,
+                                               TAIL=triton_pow2(k - 8192), num_warps=8, enable_fp_fusion=False)
+    return q.view(linear.weight.dtype), sc
 
 
 def triton_pow2(n: int) -> int:
@@ -688,10 +732,15 @@ class Block(nn.Module):
             x_mod = x if shared is not None else layernorm_modulation(x, scale, shift, mod[3:])
             if shared is None:
                 shared = self.q_proj.quantize_input(x_mod)
-            q_raw, k_raw, v_raw, mlp = (p(x_mod, shared) for p in projections)
+            raw_ok = (self.mlp_interleaved and _triton is not None and x.shape[0] % ROW_ALIGNMENT == 0 and shared[0].shape[0] == x.shape[0]
+                      and self.mlp_in.out_features % 256 == 0 and self.mlp_in.in_features % 256 == 0 and x.is_cuda and not _silu_raw_off)
+            q_raw, k_raw, v_raw = (p(x_mod, shared) for p in projections[:3])
+            mlp = self.mlp_in.forward_raw(shared[0]) if raw_ok else self.mlp_in(x_mod, shared)
+            mlp_raw = raw_ok
         else:
             x_mod = layernorm_modulation(x, scale, shift, mod[3:])
             q_raw, k_raw, v_raw, mlp = (p(x_mod) for p in projections)
+            mlp_raw = False
         q, k = self.norm(split(q_raw), split(k_raw), freqs)
         v = split(v_raw)
         fused = x.is_cuda and x.numel() > 0 and isinstance(self.attn_out, FP8Linear) and isinstance(self.mlp_out, FP8Linear)
@@ -708,7 +757,12 @@ class Block(nn.Module):
         else:
             attn = packed_attention(q, k, v.to(q.dtype), bounds, torch.float32 if fused else None)
         fused_q = None
-        if direct and self.mlp_interleaved and mlp.dtype == torch.bfloat16 and mlp.is_contiguous():
+        if mlp_raw:
+            if direct and mlp.dtype == torch.bfloat16 and mlp.is_contiguous():
+                fused_q = _silu_quantize_raw(mlp, shared[1], self.mlp_out, self.mlp_in)
+            if fused_q is None:
+                mlp = (mlp.float() * shared[1] * self.mlp_in.weight_scale[None, :]).to(torch.bfloat16)
+        elif direct and self.mlp_interleaved and mlp.dtype == torch.bfloat16 and mlp.is_contiguous():
             fused_q = _silu_quantize(mlp, self.mlp_out)
         if fused_q is not None:
             hidden = None
