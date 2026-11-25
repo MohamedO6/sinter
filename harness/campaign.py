@@ -281,8 +281,10 @@ class Campaign:
             text.append(self.failure(out, result["arms"]["candidate"]))
         text.append("The practice prompts of the quick stage:\n" + quick)
         if decision["verdict"] == "kept":
+            cache = self.caches()["candidate"]["write"]  # the key of this iteration, taken before the best changes
             self.state |= {"best": commit, "streak": 0, "kept": self.state["kept"] + 1}
-            self.profile_best()
+            if kinds[0] != known[0] or not self.reuse_test(out, cache):
+                self.profile_best()
         else:
             workspace.reset(self.workspace, self.state["best"])
             if decision["verdict"] == "rejected":  # a harness failure does not count
@@ -298,6 +300,21 @@ class Campaign:
         key = f"attempts/{self.state['target']}/{self.submitted}/record.json"
         self.store.put(key, json.dumps(json.loads(self.store.get(key)) | {"special_note": text}, indent=1).encode())
         return "The note is saved.", 0
+
+    def reuse_test(self, out: str, cache: str) -> bool:
+        """Makes the candidate's profile and compile cache of a kept test those of the new best.
+
+        The test must have profiled the kind that ``profile_best`` profiles. False when it stored no profile.
+        """
+        profile = f"{out}/profiles/candidate.json"
+        if not self.store.exists(profile):
+            return False
+        entry = f"profiles/{self.state['target']}/{new_id()}"
+        self.store.put(f"{entry}/profile.json", self.store.get(profile))
+        if self.store.exists(cache):
+            self.store.put(self.caches()["best"]["write"], self.store.get(cache))
+        self.state["profile"] = entry
+        return True
 
     def profile_best(self) -> None:
         out = f"profiles/{self.state['target']}/{new_id()}"

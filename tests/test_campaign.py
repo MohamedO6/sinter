@@ -4,6 +4,7 @@ import sys
 
 import pytest
 from conftest import FAST, FEWER_STEPS, HIDDEN
+from test_caches import CACHING
 
 from harness import workspace
 from harness.adapter import starting_code
@@ -91,6 +92,44 @@ def test_a_good_change_is_kept_and_profiled(campaign, tmp_path):
     assert later.state["base"] != later.state["best"] == workspace.head(later.workspace)
     assert workspace.subject(later.workspace, later.state["best"]) == "compute each row once"
     assert "if True" in (later.workspace / "fakemodel.py").read_text() and later.state["kept"] == 0
+
+
+def kept_edit(campaign: Campaign, tmp_path, kind: str, lose_profile: bool = False) -> list[str]:
+    """Keeps an edit that is faster and writes a compile cache. Returns the modes of the jobs that ran."""
+    modes, run = [], campaign.runner.run
+
+    def watched(jobs):
+        made = run(jobs)
+        modes.extend(job["mode"] for job in jobs)
+        if lose_profile and jobs[0]["mode"] == "evaluate":
+            (campaign.store.root / jobs[0]["out"] / "profiles" / "candidate.json").unlink()
+        return made
+
+    campaign.runner.run = watched
+    report = scripted(campaign, tmp_path, f"edit({FAST[0]!r}, {FAST[1]!r})\nedit({CACHING[0]!r}, {CACHING[1]!r})\n"
+                      f"out['tested'] = run('.harness/bin/test', {kind!r}, 'compute each row once')")
+    assert "Verdict: kept." in report["tested"]
+    return modes
+
+
+def test_a_kept_change_reuses_the_profile_and_the_cache_of_its_test(campaign, tmp_path):
+    assert kept_edit(campaign, tmp_path, "1") == ["profile", "evaluate"]  # the one profile job is of the first best
+    state, store = campaign.state, campaign.store
+    assert store.keys(state["profile"]) == [f"{state['profile']}/profile.json"]
+    assert json.loads(store.get(f"{state['profile']}/profile.json"))["case"] == "p1"
+    text = campaign.answer({"command": "profile", "arguments": []})[0]
+    assert text.startswith("One image, 96x96") and "stage" in text
+    assert store.get(f"caches/fake-1/{state['best']}.tar") == store.get("caches/fake-1/iteration-1.tar")
+
+
+def test_a_kept_change_tested_on_another_kind_first_gets_a_profile_run(campaign, tmp_path):
+    assert kept_edit(campaign, tmp_path, "2") == ["profile", "evaluate", "profile"]
+    assert campaign.store.exists(f"{campaign.state['profile']}/result.json")
+
+
+def test_a_kept_change_whose_test_stored_no_profile_gets_a_profile_run(campaign, tmp_path):
+    assert kept_edit(campaign, tmp_path, "1", lose_profile=True) == ["profile", "evaluate", "profile"]
+    assert campaign.store.exists(f"{campaign.state['profile']}/result.json")
 
 
 def test_another_machine_continues_a_campaign_from_the_store(campaign, tmp_path, capsys, monkeypatch):
