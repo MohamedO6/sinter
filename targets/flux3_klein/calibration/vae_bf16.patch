@@ -1,12 +1,12 @@
---- a/src/flux3/pipeline.py
-+++ b/src/flux3/pipeline.py
-@@ -79,7 +79,8 @@
-             text = [self.text_encoder.encode(""), self.text_encoder.encode(prompt)]
-             packed = pack([[text[0], cond, image], [text[1], cond, image]])
-             tokens = denoise(dit, packed, schedule, guidance)
--        return to_pil(self.autoencoder.decode(tokens, ids))
+--- a/src/flux3/autoencoder.py
++++ b/src/flux3/autoencoder.py
+@@ -171,7 +171,8 @@ class AutoEncoder(nn.Module):
+         z = tokens.float().reshape(h, w, LATENT_CHANNELS).permute(2, 0, 1).unsqueeze(0)
+         z = z * torch.sqrt(self.bn.running_var.view(1, -1, 1, 1) + self.bn_eps) + self.bn.running_mean.view(1, -1, 1, 1)
+         z = z.reshape(1, EMBED_DIM, 2, 2, h, w).permute(0, 1, 4, 2, 5, 3).reshape(1, EMBED_DIM, 2 * h, 2 * w)
+-        return self.decoder(z)[0]
 +        with torch.autocast("cuda", dtype=torch.bfloat16):
-+            return to_pil(self.autoencoder.decode(tokens, ids))
++            return self.decoder(z)[0]
  
-     def encode_references(self, references: list[Image.Image]) -> tuple[Tensor, Tensor] | None:
-         if not references:
+ 
+ def latent_ids(h: int, w: int, device: torch.device | str = "cpu") -> Tensor:
