@@ -23,6 +23,7 @@ import argparse
 import json
 import statistics
 import tempfile
+from dataclasses import asdict
 from pathlib import Path
 
 from harness import calibration, hosts, report, smoke
@@ -100,13 +101,14 @@ def report_chains(chains: list[dict]) -> None:
 def submit(args) -> None:
     run_on = runner(args)
     out = f"attempts/{args.target}/{new_id()}"
-    best = args.best or starting_code(args.target)
-    run = run_on.run([evaluation_job(args.target, run_on.gpu, out, best, args.candidate, **options(args))])
+    best, allowed = args.best or starting_code(args.target), limits(args.target, run_on.gpu)
+    checks = {"checks": {"limits": asdict(allowed)}} if allowed.steps else {}
+    run = run_on.run([evaluation_job(args.target, run_on.gpu, out, best, args.candidate, **checks, **options(args))])
     result = read_result(run_on.store, out)
     report_run(run, result)
-    print(json.dumps(decide(result, limits(args.target, run_on.gpu)), indent=2))
+    print(json.dumps(decide(result, allowed), indent=2))
     if result.get("arms", {}).get("candidate", {}).get("status") == "ok":
-        print(kind_table(hidden_report(result, limits(args.target, run_on.gpu))))
+        print(kind_table(hidden_report(result, allowed)))
     print(f"raw result: {out}/result.json")
 
 

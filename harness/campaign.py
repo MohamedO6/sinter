@@ -41,6 +41,26 @@ def scratch():
         yield work
 
 
+def single_steps(row: dict, limits) -> str:
+    """The single-step checks of one practice row, for the agent."""
+    found, steps, parts = row["checks"], limits.steps, []
+    if "step_error" in found:
+        parts += [f"step error {found['step_error']:.2e} at step {found['step']} ({steps.error:.2e})",
+                  f"bias {found['bias']:.2f} ({steps.bias:.2f})"]
+    pair = lambda diff: f"{diff['mean']:.4f} / {diff['worst']:.3f}"
+    if "decode" in found:
+        parts.append(f"decode of the original's last state {pair(found['decode'])}")
+    if "loop" in found:
+        parts.append(f"loop {pair(found['loop'])}")
+    elif "step_error" in found:
+        parts.append("loop not drawn")
+    parts.append(f"backstop {pair(row)} ({steps.backstop_mean:.4g} / {steps.backstop_worst:.4g})")
+    line = "      single steps: " + ", ".join(parts)
+    if found["failed"]:
+        line += f". Fails: {', '.join(found['failed'])}"
+    return line + (f"\n      the checks failed: {found['error'][-1500:]}" if "error" in found else "")
+
+
 class Campaign:
     def __init__(self, folder: Path, runner):
         self.folder, self.runner = folder, runner
@@ -140,12 +160,26 @@ class Campaign:
         log = self.store.get(f"{out}/logs/candidate.log")[:arm["public_log_bytes"]].decode(errors="replace")
         return f"The candidate failed ({arm['status']}) during {arm['failed_in']}:\n{arm['error']}\nLog:\n{log[-3000:]}"
 
+    def checks(self) -> dict:
+        """The single-step checks of the candidate in a test, for a target with step limits on this GPU type."""
+        if not self.limits.steps:
+            return {}
+        return {"checks": {"arms": ["candidate"], "steps": 4, "loop_cases": 3, "limits": asdict(self.limits)}}
+
     def practice_table(self, result: dict, times: str) -> str:
-        lines = [f"{'kind':<6}{'size':<11}{'mean':>9}{'worst':>9}  {'pass':<6}{'best s':>8}{'yours s':>9}"]
+        steps = self.limits.steps
+        lines = [f"{'kind':<6}{'size':<11}{'mean':>9}{'worst':>9}  {'pass':<6}" + (f"{'rule':<5}" if steps else "")
+                 + f"{'best s':>8}{'yours s':>9}"]
         for row in practice_report(result, self.limits):
+            rule = f"{row['rule'] or '-':<5}" if steps else ""
             lines.append(f"{row['kind']:<6}{row['size']:<11}{row['mean']:>9.4f}{row['worst']:>9.4f}  "
-                         f"{str(row['pass']):<6}{row['best_seconds'] or 0:>8.3f}{row['candidate_seconds']:>9.3f}")
+                         f"{str(row['pass']):<6}{rule}{row['best_seconds'] or 0:>8.3f}{row['candidate_seconds']:>9.3f}")
+            if "checks" in row:
+                lines.append(single_steps(row, self.limits))
         lines.append(f"Allowed: mean {self.limits.mean:.4g}, worst {self.limits.worst:.4g}. {times}")
+        if steps:
+            lines.append("Rule A passes an image within these limits. Rule B passes an image outside them when its "
+                         "single steps pass the checks, with the limits in brackets.")
         group = {case["id"]: case["group"] for case in result["cases"]}
         practice = lambda arm: [run for run in result["arms"].get(arm, {}).get("runs", [])
                                 if group[run["case"]] == "practice"]
@@ -250,7 +284,8 @@ class Campaign:
             with scratch() as work:
                 candidate = workspace.snapshot(self.workspace, Path(work) / "candidate")
                 out, result, _ = self.evaluate("checks", candidate, Path(work), groups=["practice"], kinds=kinds,
-                                               practice_repeats=QUICK_REPEATS, profile=kinds[0], caches=self.caches())
+                                               practice_repeats=QUICK_REPEATS, profile=kinds[0], caches=self.caches(),
+                                               **self.checks())
             return self.quick_answer(out, result)
         if not workspace.is_clean(self.workspace):
             if not hypothesis:
@@ -265,7 +300,8 @@ class Campaign:
             candidate = workspace.export(self.workspace, commit, Path(work) / "candidate")
             stop = {"limits": asdict(self.limits), "rule": asdict(self.rule)}
             out, result, run = self.evaluate("attempts", candidate, Path(work), quick=kinds, stop=stop,
-                                             practice_repeats=QUICK_REPEATS, profile=kinds[0], caches=self.caches())
+                                             practice_repeats=QUICK_REPEATS, profile=kinds[0], caches=self.caches(),
+                                             **self.checks())
         quick, code = self.quick_answer(out, result)
         stopped = result.get("arms", {}).get("candidate", {}).get("stopped") or {}
         if code or stopped.get("stage") == "quick":  # no verdict: the iteration goes on
@@ -280,7 +316,9 @@ class Campaign:
             self.state["best_s"] = speed["candidate_s" if decision["verdict"] == "kept" else "best_s"]
             if self.state["baseline_s"] is None:
                 self.state["baseline_s"] = speed["best_s"]
-            text.append(f"Hidden prompts: images {'pass' if decision['correct']['hidden'] else 'fail'}. Faster by "
+            hidden = decision.get("rules", {}).get("hidden")
+            rules = f" ({hidden['A']} by rule A, {hidden['B']} by rule B)" if hidden else ""
+            text.append(f"Hidden prompts: images {'pass' if decision['correct']['hidden'] else 'fail'}{rules}. Faster by "
                         f"{speed['improvement']:.1%} on average over the {len(speed['kinds'])} kinds. The slowest "
                         f"kind is {speed['slowest_kind']}: {speed['slowest_change']:+.1%}.")
             text.append("The hidden prompt of each kind:\n" + kind_table(speed["kinds"]))
@@ -431,7 +469,8 @@ class Campaign:
         with scratch() as work:
             base = workspace.export(self.workspace, self.state["base"], Path(work) / "best")
             best = workspace.export(self.workspace, self.state["best"], Path(work) / "candidate")
-            self.paid(evaluation_job(self.state["target"], self.runner.gpu, out, base, best, passes=passes))
+            self.paid(evaluation_job(self.state["target"], self.runner.gpu, out, base, best, passes=passes,
+                                     **self.checks()))
         self.state["final"] = {"out": out, "decision": decide(read_result(self.runner.store, out), self.limits, self.rule)}
         self.backup()
         return self.state["final"]

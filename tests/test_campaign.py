@@ -12,6 +12,7 @@ from harness.adapter import starting_code
 from harness.campaign import Campaign
 from harness.cases import dumps
 from harness.cli import main
+from harness.compare import Limits
 from harness.evaluation import originals_job
 from harness.export import code_patches, export_branch
 from harness.records import attempts, write_attempt
@@ -299,3 +300,28 @@ def test_the_time_of_an_iteration_includes_the_first_profile(campaign):
     campaign.profile_best = lambda: time.sleep(1) or profile_best()
     campaign.iteration(arguments=[sys.executable, "-c", "print('{}')"])
     assert campaign.state["profile"] and campaign.state["seconds"] >= 1
+
+
+REORDER = ("            out[row] = (x[row] + above + below + left + right) / 5",
+           "            out[row] = (left + right + above + below + x[row]) / 5")
+FAST_REORDER = f"edit({FAST[0]!r}, {FAST[1]!r})\nedit({REORDER[0]!r}, {REORDER[1]!r})\n"
+
+
+def test_a_faster_reordering_is_kept_by_rule_b_and_the_agent_sees_its_single_steps(campaign, tmp_path):
+    report = scripted(campaign, tmp_path, FAST_REORDER + "out['quick'] = run('.harness/bin/test', '--quick', '2')\n"
+                      "out['tested'] = run('.harness/bin/test', '2', 'add the five values in another order')")
+    (record,) = attempts(campaign.store, "fake")
+    assert "Verdict: kept." in report["tested"] and record["decision"]["rules"]["practice"]["B"] == 1
+    hidden = record["decision"]["rules"]["hidden"]
+    assert hidden["B"] >= 1 and f"images pass ({hidden['A']} by rule A, {hidden['B']} by rule B)" in report["tested"]
+    for answer in (report["quick"], report["tested"]):
+        assert "single steps: step error" in answer and "backstop" in answer and "Rule B passes" in answer
+    assert not any(case.id in json.dumps(report) or case.prompt in json.dumps(report) for case in HIDDEN)
+
+
+def test_a_target_with_no_step_limits_runs_no_checks(campaign, tmp_path):
+    campaign.limits = Limits(campaign.limits.mean, campaign.limits.worst)
+    assert campaign.checks() == {}
+    report = scripted(campaign, tmp_path, FAST_REORDER + "out['tested'] = run('.harness/bin/test', '2', 'reorder')")
+    assert "The test ended after the quick stage: an image differs from its original." in report["tested"]
+    assert "single steps" not in report["tested"] and "rule" not in report["tested"]
