@@ -298,6 +298,16 @@ def quantize_rows(value: Tensor, round_bf16: bool = False, fused: bool = True) -
     return quantized.reshape_as(value), scale
 
 
+_unit: dict = {}
+
+
+def _unit_scale(device) -> Tensor:
+    t = _unit.get(device)
+    if t is None:
+        t = _unit[device] = torch.ones((), dtype=torch.float32, device=device)
+    return t
+
+
 class FP8Linear(nn.Module):
     def __init__(self, in_features: int, out_features: int, device=None):
         super().__init__()
@@ -320,6 +330,12 @@ class FP8Linear(nn.Module):
             return q.reshape(flat.shape), q_scale[:, None].contiguous()
         q, q_scale = quantize_rows(flat, fp32)
         return q, q_scale[:, None].contiguous()
+
+    def forward_raw(self, q: Tensor) -> Tensor:
+        """The bf16 product of the quantized rows q and the weight with tensor-wise unit scales (the row and column
+        scales are applied by the consumer). Needs N and K aligned and q with aligned rows."""
+        one = _unit_scale(q.device)
+        return torch._scaled_mm(q, self.weight.T, one, one, out_dtype=torch.bfloat16, use_fast_accum=True)
 
     def forward(self, x: Tensor, quantized: tuple[Tensor, Tensor] | None = None) -> Tensor:
         """quantized: quantize_input(x) of a linear with the same in_features, to share it between linears."""
