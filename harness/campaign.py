@@ -363,6 +363,7 @@ class Campaign:
         workspace.reset(self.workspace, self.state["best"])
         self.submitted, self.tests, self.chain = None, 0, {}
         agent.install_commands(self.workspace)  # a campaign that continues gets the commands as they are now
+        started = time.time()  # the time of the iteration includes the first profile of the best
         if not self.state["profile"]:
             self.profile_best()
         page = briefing(self.state, attempts(self.store, self.state["target"]), self.profile_text(), self.limits,
@@ -372,7 +373,7 @@ class Campaign:
         log.with_suffix(".briefing.md").write_text(page)
         left = max(0.5, self.state["caps"]["agent_dollars"] - self.state["agent_dollars"])
         process = agent.start(self.workspace, page, log, model, max_dollars=left, arguments=arguments)
-        started, deadline = time.time(), time.time() + ITERATION_S
+        deadline = time.time() + ITERATION_S
         while process.poll() is None and time.time() < deadline:
             self.serve()
             if self.submitted and deadline > time.time() + GRACE_S:

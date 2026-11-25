@@ -1,6 +1,7 @@
 import json
 import shutil
 import sys
+import time
 
 import pytest
 from conftest import FAST, FEWER_STEPS, HIDDEN
@@ -289,3 +290,10 @@ def test_a_session_that_fails_before_a_test_is_not_a_failure(campaign, monkeypat
     failed = [sys.executable, "-c", "print('{\"is_error\": true, \"result\": \"usage limit reached\"}')"]
     campaign.iteration(arguments=failed)
     assert campaign.state["streak"] == 0 and campaign.state["iterations"] == 1
+
+
+def test_the_time_of_an_iteration_includes_the_first_profile(campaign):
+    profile_best = campaign.profile_best
+    campaign.profile_best = lambda: time.sleep(1) or profile_best()
+    campaign.iteration(arguments=[sys.executable, "-c", "print('{}')"])
+    assert campaign.state["profile"] and campaign.state["seconds"] >= 1
