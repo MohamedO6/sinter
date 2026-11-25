@@ -5,6 +5,7 @@ from test_campaign import WRONG, campaign, scripted  # noqa: F401  (campaign is 
 
 from harness import report
 from harness.cli import main
+from harness.records import attempts
 
 
 def iterations(campaign, tmp_path) -> dict:
@@ -57,6 +58,25 @@ def test_the_report_of_a_campaign_that_is_running(campaign, tmp_path):
     # Every run of the campaign is found by the campaign that its job names: the first profile, the quick-only test,
     # the three tests and the profile reused from the kept test, which is a copy and not a run.
     assert sorted(run["where"] for run in loaded["runs"]) == ["attempts"] * 5 + ["checks", "profiles"]
+
+
+def test_the_report_of_a_running_campaign_leaves_out_the_runs_after_the_last_save(campaign, tmp_path, capsys):
+    scripted(campaign, tmp_path, "out['quick'] = run('.harness/bin/test', '--quick', '1')")
+    campaign.backup = lambda: None  # the store keeps the state of the first iteration, and gets the runs of the second
+    scripted(campaign, tmp_path, f"edit({FAST[0]!r}, {FAST[1]!r})\n"
+             "out['tested'] = run('.harness/bin/test', '1', 'compute each row once')")
+    main(["report", "--campaign", "fake-1", "--local", "--store", str(campaign.store.root)])
+    text = capsys.readouterr().out
+    (kept,) = [record for record in attempts(campaign.store, "fake") if record["verdict"] == "kept"]
+    assert text.splitlines()[1].endswith(" 1 iterations, 0.0 hours")
+    assert section(text, "NOT SAVED") == [
+        "NOT SAVED  iteration 2 is still running; the campaign saves at the end of each iteration",
+        "the other sections leave out its runs: 1 attempt", f"attempt {kept['id']}: kept"]
+    assert section(text, "RESULT")[0] == "RESULT   0 kept, 0 rejected, 0 unfinished, 0 error"
+    assert section(text, "TESTS")[:2] == ["TESTS    1 quick only", "0 ended at the quick stage"]
+    assert section(text, "KEPT") == ["KEPT     none"]
+    agent = int(section(text, "ITERATION")[1].split("agent ")[1].split(" s")[0])
+    assert agent >= 0
 
 
 def test_the_report_of_a_finished_campaign_compares_with_another(campaign, tmp_path, capsys):

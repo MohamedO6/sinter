@@ -1,7 +1,9 @@
 """What happened in one campaign: the outcomes, the times, the costs and the tests. It reads the store only.
 
 ``load`` reads a campaign from the store, and ``text`` turns what it read into the report. A campaign that is still
-running has no final measurement, and its report says so.
+running has no final measurement, and its report says so. A running campaign saves its state at the end of each
+iteration, but its runs and attempts reach the store as they happen. The report counts only the runs that started
+before the last save, so that every number comes from that save, and names the newer runs apart.
 
 A run belongs to the campaign that its job names. A run from before jobs named their campaign belongs to it when it
 started between the creation of the campaign and its last save.
@@ -24,14 +26,29 @@ THREADS = 32
 HYPOTHESIS_CHARS = 100
 
 
+def host_seconds(state: dict, text: str) -> float:
+    """A time that the campaign's host wrote in its local time, as seconds since the epoch."""
+    parsed = time.strptime(text, "%Y-%m-%d %H:%M:%S")
+    return calendar.timegm(parsed) if state.get("host") == "modal-cpu" else time.mktime(parsed)  # the sandbox is UTC
+
+
 def saved_at(state: dict) -> float:
-    """The time of the last save, as seconds since the epoch. The text of ``saved`` is in the host's local time."""
+    """The time of the last save, as seconds since the epoch."""
     if state.get("saved_at"):
         return state["saved_at"]
     if not state.get("saved"):
         return time.time()
-    parsed = time.strptime(state["saved"], "%Y-%m-%d %H:%M:%S")
-    return calendar.timegm(parsed) if state.get("host") == "modal-cpu" else time.mktime(parsed)  # the sandbox is UTC
+    return host_seconds(state, state["saved"])
+
+
+def saved(state: dict, result: dict | None, record: dict | None) -> bool:
+    """The run is counted in the saved state: the campaign is stopped, or the run started before the last save."""
+    if state["stopped"]:
+        return True
+    if not state.get("saved"):
+        return False
+    started = result["started"] if result else host_seconds(state, record["created"])
+    return started <= saved_at(state)
 
 
 def belongs(state: dict, result: dict | None, record: dict | None) -> bool:
@@ -64,14 +81,14 @@ def load(store, campaign_id: str) -> dict:
         for out in entry["what"]:
             by_out[out] = {"seconds": entry["seconds"] / len(entry["what"]),
                            "dollars": entry["dollars"] / len(entry["what"])}
-    runs = []
+    runs, unsaved = [], []
     for out in sorted({key.rsplit("/", 1)[0] for key in files}):
         result, record = found.get(f"{out}/result.json"), found.get(f"{out}/record.json")
         if belongs(state, result, record):
             paid = by_out.get(out) or {"seconds": result["seconds"] if result else 0.0, "dollars": 0.0}
-            runs.append({"where": out.split("/")[0], "id": out.rsplit("/", 1)[1], "result": result, "record": record,
-                         **paid})
-    return {"state": state, "sessions": outcomes, "runs": runs}
+            (runs if saved(state, result, record) else unsaved).append(
+                {"where": out.split("/")[0], "id": out.rsplit("/", 1)[1], "result": result, "record": record, **paid})
+    return {"state": state, "sessions": outcomes, "runs": runs, "unsaved": unsaved}
 
 
 def percent(value: float) -> str:
@@ -97,6 +114,16 @@ def head(state: dict) -> list[str]:
     stopped = f"stopped: {state['stopped']}" if state["stopped"] else f"running; last saved {state['saved']}"
     return [f"campaign {state['id']}", f"{stopped}     {hours}",
             f"cost: GPU ${state['gpu_dollars']:.2f}, agent ${state['agent_dollars']:.2f}"]
+
+
+def unsaved_lines(state: dict, unsaved: list[dict]) -> list[str]:
+    """The runs of the iteration that is still running. The other sections leave them out."""
+    kinds = Counter("attempt" if run["record"] else run["where"].rstrip("s") for run in unsaved)
+    lines = [f"NOT SAVED  iteration {state['iterations'] + 1} is still running; the campaign saves at the end of each "
+             "iteration", "           the other sections leave out its runs: "
+             + ", ".join(f"{n} {kind}{'s' if n > 1 else ''}" for kind, n in sorted(kinds.items()))]
+    lines += [f"           attempt {run['id']}: {run['record']['verdict']}" for run in unsaved if run["record"]]
+    return lines
 
 
 def result_lines(state: dict, records: list[dict]) -> list[str]:
@@ -237,7 +264,8 @@ def text(loaded: dict, other: dict | None = None) -> str:
     """The report. ``other`` is the state of a second campaign to compare with."""
     state, runs = loaded["state"], loaded["runs"]
     records = [run["record"] for run in runs if run["record"]]
-    sections = [head(state), result_lines(state, records), iteration_lines(state, runs), test_lines(runs),
+    sections = [head(state), *([unsaved_lines(state, loaded["unsaved"])] if loaded.get("unsaved") else []),
+                result_lines(state, records), iteration_lines(state, runs), test_lines(runs),
                 rejected_lines(records), change_lines(records), kept_lines(records),
                 problem_lines(loaded["sessions"], runs)]
     if other is not None:
