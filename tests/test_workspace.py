@@ -36,3 +36,12 @@ def test_the_empty_files_of_the_shell_sandbox_are_removed(tmp_path):
     workspace.drop_placeholders(folder)
     left = workspace.git(folder, "status", "--porcelain", "--untracked-files=all").split()
     assert left == ["??", "notes.txt", "??", "package/__init__.py"]
+
+
+def test_a_snapshot_keeps_a_link_as_a_link(tmp_path):
+    folder = tmp_path / "workspace"
+    workspace.create(folder, "fake")
+    (tmp_path / "outside").write_text("not for the agent")
+    (folder / "linked.py").symlink_to(tmp_path / "outside")
+    snap = workspace.snapshot(folder, tmp_path / "snap")
+    assert (snap / "linked.py").is_symlink() and (snap / "fakemodel.py").is_file()

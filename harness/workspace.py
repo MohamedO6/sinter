@@ -109,12 +109,17 @@ def export(folder: Path, commit: str, destination: Path) -> Path:
 
 
 def snapshot(folder: Path, destination: Path) -> Path:
-    """The files of the working tree as they are now, committed or not, in a new folder."""
+    """The files of the working tree as they are now, committed or not, in a new folder.
+
+    A symbolic link stays a link, as in ``export``: the harness never copies a file that a link points to, which may
+    be outside the workspace.
+    """
     names = git(folder, "ls-files", "-z", "--cached", "--others", "--exclude-standard").split("\0")
     for name in filter(None, names):
-        if (folder / name).is_file():
+        path = folder / name
+        if path.is_symlink() or path.is_file():
             (destination / name).parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(folder / name, destination / name)
+            shutil.copy2(path, destination / name, follow_symlinks=False)
     return destination
 
 
