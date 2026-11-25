@@ -58,6 +58,7 @@ def denoise_flow_map(dit: DiT, packed: Packed, schedule: Tensor) -> Tensor:
     graph = graphs.get(key) if graphs is not None else None
     if graph is not None:
         graph.load(packed)
+        device_schedule = schedule.to(packed.data["image"].device)  # one copy: a pageable H2D copy per step syncs the stream
     for step in range(len(schedule) - 1):
         t, dt = schedule[step].item(), (schedule[step + 1] - schedule[step]).item()
         if graph is None:
@@ -72,7 +73,7 @@ def denoise_flow_map(dit: DiT, packed: Packed, schedule: Tensor) -> Tensor:
                     print(f"CUDA graph capture failed, running eagerly: {error!r}", flush=True)
             continue
         graph.packed.timesteps["image"].fill_(t)
-        graph.target.copy_(schedule[step + 1].reshape(1))
+        graph.target.copy_(device_schedule[step + 1:step + 2])
         graph.graph.replay()
         graph.packed.data["image"].copy_(graph.packed.data["image"] + dt * graph.out)
     return packed.data["image"] if graph is None else graph.packed.data["image"].clone()
