@@ -120,6 +120,9 @@ def test_a_kept_change_reuses_the_profile_and_the_cache_of_its_test(campaign, tm
     text = campaign.answer({"command": "profile", "arguments": []})[0]
     assert text.startswith("One image, 96x96") and "stage" in text
     assert store.get(f"caches/fake-1/{state['best']}.tar") == store.get("caches/fake-1/iteration-1.tar")
+    results = [json.loads(store.get(key)) for key in store.keys("") if key.endswith("/result.json")]
+    assert {result["job"]["mode"]: result["job"].get("campaign") for result in results} == \
+        {"originals": None, "profile": "fake-1", "evaluate": "fake-1"}
 
 
 def test_a_kept_change_tested_on_another_kind_first_gets_a_profile_run(campaign, tmp_path):

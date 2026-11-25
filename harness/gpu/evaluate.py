@@ -34,6 +34,7 @@ A job is a JSON object, and the file holds one job or a list of jobs:
   load_timeout_s, generate_timeout_s
   release_memory   true to return cached GPU memory after each image, for a GPU that is too small for two arms
   caches           {arm name: {"read": [store keys], "write": store key}}: the compile caches of the arms
+  campaign         the id of the campaign that started the job, if any; it is only kept in the result
 
 A compile cache holds the kernels that an arm compiled at load. With it, the next load of the same code compiles
 less. A cache never holds anything from a hidden prompt: a job with ``stop`` packs its caches before its first

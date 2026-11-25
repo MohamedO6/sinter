@@ -96,8 +96,8 @@ class Campaign:
             print(f"could not save the campaign to the store: {error!r}", flush=True)
 
     def paid(self, job: dict) -> dict:
-        """Runs one job and adds its cost to the campaign."""
-        run = self.runner.run([job])
+        """Runs one job and adds its cost to the campaign. The job names the campaign, so its result does too."""
+        run = self.runner.run([job | {"campaign": self.state["id"]}])
         self.state["gpu_dollars"] += run.dollars
         self.state["run_dollars"] = run.dollars
         self.save()
