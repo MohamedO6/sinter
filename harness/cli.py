@@ -26,7 +26,7 @@ from pathlib import Path
 
 from harness import calibration, hosts, report, smoke
 from harness.adapter import TARGETS, starting_code
-from harness.campaign import Campaign
+from harness.campaign import Campaign, scratch
 from harness.config import CAMPAIGNS, load_env, store_uri
 from harness.export import code_patches, export_branch
 from harness.evaluation import evaluation_job, limits, originals_job, read_result
@@ -114,7 +114,7 @@ def calibrate(args) -> None:
     if args.reuse:
         results = calibration.read(args.target, run_on.store, args.reuse, extra)
     else:
-        with tempfile.TemporaryDirectory() as workdir:
+        with scratch() as workdir:  # an arm that runs as another user must read the candidates
             results = calibration.run(args.target, run_on, Path(workdir), new_id(), args.arms_per_job,
                                       args.only and args.only.split(","), extra, **options(args))
     made = calibration.report(results)
