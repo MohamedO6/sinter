@@ -1,6 +1,7 @@
 """The folder that the agent edits: a git repository that starts as a copy of the starting code.
 
-The folder ``.harness`` inside it holds the agent's commands. Git does not track it.
+The folder ``.harness`` inside it holds the agent's commands, and ``scratch`` the agent's scripts for scratch runs.
+Git does not track them.
 """
 
 import shutil
@@ -11,6 +12,7 @@ from pathlib import Path
 from harness.adapter import starting_code
 
 PRIVATE = ".harness"
+SCRATCH = "scratch"  # the agent's scripts for scratch runs: git ignores them, and a test never sees them
 BRANCH = "campaign"
 # The harness may run as root on a workspace that the agent's user owns, so git is told to trust every folder.
 IDENTITY = ("-c", "user.name=harness", "-c", "user.email=harness@localhost", "-c", "safe.directory=*")
@@ -27,7 +29,7 @@ def configure(folder: Path) -> None:
     git(folder, "config", "user.name", "agent")
     git(folder, "config", "user.email", "agent@localhost")
     git(folder, "config", "core.excludesFile", "/dev/null")  # the agent's sandbox cannot read the user's own
-    (folder / ".git" / "info" / "exclude").write_text(f"{PRIVATE}/\n__pycache__/\n")
+    (folder / ".git" / "info" / "exclude").write_text(f"{PRIVATE}/\n/{SCRATCH}/\n__pycache__/\n")
 
 
 def create(folder: Path, target: str) -> str:
@@ -109,12 +111,17 @@ def export(folder: Path, commit: str, destination: Path) -> Path:
 
 
 def snapshot(folder: Path, destination: Path) -> Path:
-    """The files of the working tree as they are now, committed or not, in a new folder."""
+    """The files of the working tree as they are now, committed or not, in a new folder.
+
+    A symbolic link stays a link, as in ``export``: the harness never copies a file that a link points to, which may
+    be outside the workspace.
+    """
     names = git(folder, "ls-files", "-z", "--cached", "--others", "--exclude-standard").split("\0")
     for name in filter(None, names):
-        if (folder / name).is_file():
+        path = folder / name
+        if path.is_symlink() or path.is_file():
             (destination / name).parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(folder / name, destination / name)
+            shutil.copy2(path, destination / name, follow_symlinks=False)
     return destination
 
 

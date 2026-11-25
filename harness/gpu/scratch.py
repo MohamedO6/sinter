@@ -1,0 +1,106 @@
+"""Runs one Python script of the agent on the GPU box and returns what it printed. It is no evaluation: no model
+load by the harness, no case, no comparison.
+
+The script runs under the same rules as the code under test in an arm (``harness.gpu.arm``): without the harness's
+secrets, and as an unprivileged user when the harness runs as root. Its working folder is a copy of the workspace,
+and the import paths of the target's code (``Target.import_paths``) and the harness are importable. Files that it
+writes to ``$SCRATCH_OUT`` come back, within limits. ``$WEIGHTS_DIR`` names the weights, where the box has them.
+
+The request is a JSON file:
+
+  target     the target, for its import paths
+  code       the folder of the copy of the workspace
+  script     the path of the script in that folder
+  arguments  the script's arguments
+  seconds    the time limit of the script
+  home       optional: a home folder to use, so that compile caches last between runs
+"""
+
+import base64
+import json
+import os
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+from harness.adapter import load_target
+from harness.gpu.arm import HARNESS_ROOT, SECRET_PREFIXES, UNPRIVILEGED
+
+STDOUT_CHARS = 8000  # the tail of stdout that comes back
+STDERR_CHARS = 4000
+FILES = 20  # files from $SCRATCH_OUT that come back
+FILE_BYTES = 1 << 20  # in all
+
+
+def tail(path: Path, chars: int) -> str:
+    text = path.read_bytes()[-4 * chars:].decode(errors="replace")
+    return text[-chars:]
+
+
+def returned_files(out: Path) -> tuple[dict[str, str], list[str]]:
+    """The files of ``out`` that fit in the limits, as base64, and the names of those that do not."""
+    files, left, skipped = {}, FILE_BYTES, []
+    for path in sorted(item for item in out.rglob("*") if item.is_file() and not item.is_symlink()):
+        name, size = str(path.relative_to(out)), path.stat().st_size
+        if len(files) < FILES and size <= left:
+            files[name], left = base64.b64encode(path.read_bytes()).decode(), left - size
+        else:
+            skipped.append(name)
+    return files, skipped
+
+
+def run(request: dict) -> dict:
+    code = Path(request["code"])
+    with tempfile.TemporaryDirectory() as work:
+        work = Path(work)
+        work.chmod(0o755)
+        out, home = work / "out", Path(request.get("home") or work / "home")
+        for folder in (out, home):
+            folder.mkdir(exist_ok=True)
+        paths = [str(path) for path in load_target(request["target"]).import_paths(code)] + [str(HARNESS_ROOT)]
+        env = {key: value for key, value in os.environ.items() if not key.startswith(SECRET_PREFIXES)}
+        env |= {"PYTHONPATH": os.pathsep.join(paths), "HOME": str(home), "TMPDIR": str(home),
+                "SCRATCH_OUT": str(out), "PYTHONUNBUFFERED": "1", "PYTHONDONTWRITEBYTECODE": "1"}
+        identity = {}
+        if os.geteuid() == 0:  # as root, the script runs as a user that cannot read the harness's files
+            for folder in (out, home):
+                os.chown(folder, UNPRIVILEGED, UNPRIVILEGED)
+            identity = {"user": UNPRIVILEGED, "group": UNPRIVILEGED, "extra_groups": []}
+        stdout, stderr = work / "stdout", work / "stderr"
+        start, timed_out = time.monotonic(), False
+        with stdout.open("wb") as printed, stderr.open("wb") as errors:
+            process = subprocess.Popen([sys.executable, str(code / request["script"]), *request["arguments"]],
+                                       cwd=code, env=env, stdin=subprocess.DEVNULL, stdout=printed, stderr=errors,
+                                       start_new_session=True, **identity)
+            try:
+                exit_code = process.wait(timeout=request["seconds"])
+            except subprocess.TimeoutExpired:
+                timed_out = True
+            # The script's own children end with it.
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            exit_code = process.wait()
+        seconds = time.monotonic() - start
+        files, skipped = returned_files(out)
+        result = {"exit_code": exit_code, "timed_out": timed_out, "seconds": seconds,
+                  "stdout": tail(stdout, STDOUT_CHARS), "stderr": tail(stderr, STDERR_CHARS),
+                  "stdout_bytes": stdout.stat().st_size, "stderr_bytes": stderr.stat().st_size,
+                  "files": files, "skipped_files": skipped}
+        if not request.get("home"):
+            shutil.rmtree(home, ignore_errors=True)
+    return result
+
+
+def main() -> None:
+    """Prints the result as the last line, for a runner that reads it from the box."""
+    print(json.dumps(run(json.loads(Path(sys.argv[1]).read_text()))))
+
+
+if __name__ == "__main__":
+    main()

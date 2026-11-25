@@ -8,8 +8,10 @@ After every iteration the campaign is also saved to the store, so that another m
   campaigns/<id>/sessions/          the briefing, the settings and the log of each session
 """
 
+import base64
 import json
 import re
+import shutil
 import tempfile
 import time
 from contextlib import contextmanager
@@ -20,11 +22,12 @@ from pathlib import Path
 from harness import agent, kb, strategy, workspace
 from harness.adapter import practice_cases
 from harness.briefing import briefing, strategy_briefing
-from harness.config import (PROJECT_MISSES, QUICK_REPEATS, STEPS_PER_CHANGE, STEPS_PER_PROJECT, STRATEGY_EVERY,
+from harness.config import (PROJECT_MISSES, QUICK_REPEATS, SCRATCH_IDLE_S, SCRATCH_RUNS_PER_ITERATION,
+                            SCRATCH_SECONDS, STEPS_PER_CHANGE, STEPS_PER_PROJECT, STRATEGY_EVERY,
                             TESTS_PER_ITERATION)
 from harness.evaluation import evaluation_job, limits, read_result
 from harness.profiler import comparison, profile_job, read_profile, read_test_profiles, summary
-from harness.records import attempts, new_id, write_attempt
+from harness.records import attempts, new_id, record_spend, write_attempt
 from harness.store import open_store
 from harness.verdict import Rule, decide, kind_table, memory, practice_report
 
@@ -57,6 +60,7 @@ class Campaign:
         self.direction = None  # the direction of a list that this iteration works on, as "<list>.<direction>"
         self.applied = None  # the change that a step of a project started from
         self.recorded = None  # the id of the last attempt that this iteration stored
+        self.scripts = 0  # the scratch runs of this iteration
 
     @classmethod
     def create(cls, folder: Path, target: str, runner, caps: dict, message: str = "",
@@ -379,8 +383,10 @@ class Campaign:
         """Adds the step of this iteration to the open project, and closes the project when it is done."""
         verdict = record["verdict"] if record else "nothing stored"
         project["step"] = self.chain["step"]
+        dollars = self.state.get("scratch_dollars", 0.0) - getattr(self, "scratch_paid", 0.0)
         project["steps"].append({"step": self.chain["step"], "attempt": record and record["id"], "outcome": verdict,
-                                 "what": record["hypothesis"] if record else ""})
+                                 "what": record["hypothesis"] if record else "", "scratch_runs": self.scripts,
+                                 "scratch_dollars": dollars})
         if record:
             project["last"] = record["id"]
         correct = (record or {}).get("decision", {}).get("correct")
@@ -420,6 +426,7 @@ class Campaign:
         direction = f", direction {project['direction']}" if project.get("direction") else ""
         steps = "\n".join(f"- step {step['step']}, {step['outcome']}"
                           + (f", attempt {step['attempt']}" if step["attempt"] else "")
+                          + (f", {step['scratch_runs']} scratch runs" if step.get("scratch_runs") else "")
                           + (f": {step['what']}" if step["what"] else "") for step in project["steps"])
         return (f"# The open project\n\nProject {project['name']!r}, opened in iteration {project['iteration']}"
                 f"{direction}. Its plan:\n\n{project['plan']}\n\nThis iteration is step {project['step'] + 1} of "
@@ -543,6 +550,78 @@ class Campaign:
         # The verdict is also the last line, for an agent that reads only the end of a long answer.
         return "\n".join(text + [f"Verdict: {decision['verdict']}. {OVER}"]), 0
 
+    def run_script(self, arguments: list[str]) -> tuple[str, int]:
+        """Runs one script of the workspace on the GPU: no evaluation, no attempt. Its GPU time is paid."""
+        if self.submitted or self.stop_reason():
+            return OVER, 1
+        if not arguments:
+            return "Name a script: .harness/bin/scratch <script.py> [arguments].", 1
+        if self.scripts >= SCRATCH_RUNS_PER_ITERATION:
+            return f"This iteration has used its {SCRATCH_RUNS_PER_ITERATION} scratch runs.", 1
+        with scratch() as work:
+            code = workspace.snapshot(self.workspace, Path(work) / "code").resolve()
+            scripts = self.workspace / workspace.SCRATCH
+            if scripts.is_dir() and not scripts.is_symlink():
+                shutil.copytree(scripts, code / workspace.SCRATCH, symlinks=True)
+            script = (code / arguments[0]).resolve()
+            if script.suffix != ".py" or not script.is_relative_to(code) or not script.is_file():
+                return (f"No script {arguments[0]}. Name a .py file in this folder, outside .harness/, by its path "
+                        "from the top of the folder."), 1
+            self.scripts += 1
+            out = f"scratch/{self.state['target']}/{new_id()}"
+            result, run = self.runner.scratch({"target": self.state["target"], "code": str(code),
+                                               "script": str(script.relative_to(code)), "arguments": arguments[1:],
+                                               "seconds": SCRATCH_SECONDS})
+        self.charge_scratch(run, out, ran=True)
+        self.store.put(f"{out}/result.json", json.dumps(
+            {"campaign": self.state["id"], "iteration": self.state["iterations"] + 1, "arguments": arguments,
+             "paid_seconds": run.seconds, "dollars": run.dollars}
+            | {key: value for key, value in result.items() if key != "files"}, indent=1).encode())
+        return self.script_answer(result, run)
+
+    def script_answer(self, result: dict, run) -> tuple[str, int]:
+        left = f"Scratch runs left in this iteration: {SCRATCH_RUNS_PER_ITERATION - self.scripts}."
+        if "harness_error" in result:
+            return f"The harness failed: {result['harness_error']}\nThis is not a fault of your script. {left}", 1
+        stopped = f", stopped at the time limit of {SCRATCH_SECONDS} s" if result["timed_out"] else ""
+        text = [f"Exit code {result['exit_code']}{stopped}. The script ran {result['seconds']:.1f} s. GPU time paid: "
+                f"{run.seconds:.0f} s, ${run.dollars:.3f}. {left}"]
+        for stream in ("stdout", "stderr"):
+            shown, size = result[stream], result[f"{stream}_bytes"]
+            cut = f" (the last {len(shown)} characters of {size} bytes)" if len(shown.encode()) < size else ""
+            text.append(f"--- {stream}{cut} ---\n{shown}" if size else f"--- {stream}: empty ---")
+        if result["files"]:
+            folder = self.workspace / workspace.PRIVATE / "scratch" / str(self.scripts)
+            for name, data in result["files"].items():
+                path = (folder / name).resolve()
+                if path.is_relative_to(folder.resolve()):
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_bytes(base64.b64decode(data))
+            agent.give(self.workspace)
+            text.append(f"Files from $SCRATCH_OUT are in {folder.relative_to(self.workspace)}/: "
+                        + ", ".join(result["files"]))
+        if result["skipped_files"]:
+            text.append("Files over the limit, not returned: " + ", ".join(result["skipped_files"]))
+        return "\n".join(text), 0 if result["exit_code"] == 0 else 1
+
+    def charge_scratch(self, run, out: str, ran: bool = False) -> None:
+        """Adds the GPU time of scratch runs to the campaign and to the spend records of the store."""
+        state = self.state
+        state["gpu_dollars"] += run.dollars
+        state["scratch_runs"] = state.get("scratch_runs", 0) + ran
+        state["scratch_seconds"] = state.get("scratch_seconds", 0.0) + run.seconds
+        state["scratch_dollars"] = state.get("scratch_dollars", 0.0) + run.dollars
+        self.save()
+        try:
+            record_spend(self.store, run.gpu, run.seconds, run.dollars, [out])
+        except Exception as error:
+            print(f"could not record ${run.dollars:.2f} of scratch spend: {error!r}", flush=True)
+
+    def end_scratch(self, idle_s: float = 0.0) -> None:
+        """Ends the GPU sandbox of the scratch runs after ``idle_s`` seconds with none, and pays for what is left."""
+        if run := self.runner.close_scratch(idle_s):
+            self.charge_scratch(run, f"scratch/{self.state['target']}/{new_id()}-idle")
+
     def note(self, arguments: list[str]) -> tuple[str, int]:
         text = " ".join(arguments).strip()
         if not self.submitted or not text or len(text) > 600:
@@ -591,6 +670,8 @@ class Campaign:
                 return self.continue_attempt(request["arguments"])
             case "note":
                 return self.note(request["arguments"])
+            case "scratch":
+                return self.run_script(request["arguments"])
             case "profile":
                 return self.profile_text() or "No profile yet.", 0
             case "kb":
@@ -631,6 +712,9 @@ class Campaign:
         self.applied = self.recorded = None
         self.strategy = bool(self.state.get("strategy_due"))
         agent.install_commands(self.workspace)  # a campaign that continues gets the commands as they are now
+        self.scripts = 0
+        self.scratch_paid = self.state.get("scratch_dollars", 0.0)  # what scratch runs had cost before this iteration
+        shutil.rmtree(self.workspace / workspace.PRIVATE / "scratch", ignore_errors=True)
         started = time.time()  # the time of the iteration includes the first profile of the best
         if not self.state["profile"]:
             self.profile_best()
@@ -649,6 +733,7 @@ class Campaign:
         deadline = time.time() + ITERATION_S
         while process.poll() is None and time.time() < deadline:
             self.serve()
+            self.end_scratch(SCRATCH_IDLE_S)
             if self.submitted and deadline > time.time() + GRACE_S:
                 deadline = time.time() + GRACE_S
             time.sleep(0.3)
@@ -656,6 +741,7 @@ class Campaign:
             process.terminate()
             process.wait()
         self.serve()
+        self.end_scratch()
         report = agent.outcome(log)
         self.state["agent_dollars"] += report.get("total_cost_usd") or 0.0
         if self.strategy:

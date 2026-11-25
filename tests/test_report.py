@@ -131,7 +131,13 @@ def test_the_report_counts_strategy_sessions_and_projects_apart(campaign, tmp_pa
     campaign.state["caps"]["max_failures_in_a_row"] = 10
     campaign.state["strategy_due"] = True
     strategy_session(campaign, tmp_path)
-    step(campaign, tmp_path, 1, "run('.harness/bin/project', 'rows', 'a plan')")
+    probe = ("pathlib.Path('scratch').mkdir()\npathlib.Path('scratch/p.py').write_text('print(1)')\n"
+             "out['scratch'] = run('.harness/bin/scratch', 'scratch/p.py')")
+    campaign.state["strategy_due"] = True  # a second strategy session, which refuses a scratch run
+    assert "strategy session" in scripted(campaign, tmp_path, "out['scratch'] = run('.harness/bin/scratch', 'x.py')"
+                                          )["scratch"]
+    assert "Exit code 0" in step(campaign, tmp_path, 1, "run('.harness/bin/project', 'rows', 'a plan')\n"
+                                 + probe)["scratch"]
     step(campaign, tmp_path, 2, f"edit({FAST[0]!r}, {WRONG!r} + {FAST[1]!r})")  # a failed checkpoint
     scripted(campaign, tmp_path, "run('.harness/bin/abandon', 'black images')")
     step(campaign, tmp_path, 1, "run('.harness/bin/project', 'again', 'another plan')")
@@ -142,8 +148,9 @@ def test_the_report_counts_strategy_sessions_and_projects_apart(campaign, tmp_pa
     assert section(text, "TESTS")[:2] == ["TESTS    1 quick only", "2 stored checkpoints of projects"]
     assert section(text, "LONG") == [
         "LONG     1 strategy sessions, in iterations 1", "2 projects: 0 kept, 1 abandoned, 0 closed, 1 open; "
-        "4 project steps; open: 'again', 1 steps done", "'rows': abandoned after 3 steps, black images",
-        "'again': open after 1 steps"]
+        "4 project steps; open: 'again', 1 steps done", "'rows': abandoned after 3 steps, 1 scratch runs ($0.00), black images",
+        "'again': open after 1 steps, 0 scratch runs ($0.00)"]
+    assert section(text, "SCRATCH")[0].startswith("SCRATCH  1 runs")
     main(["status", "--campaign", "fake-1", "--local", "--store", store])
     lines = capsys.readouterr().out.splitlines()
     assert lines[1].startswith("attempts: 0 kept, 0 rejected, 1 unfinished, 2 checkpoint, 1 abandoned, 0 error;")

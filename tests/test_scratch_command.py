@@ -1,0 +1,113 @@
+import json
+import os
+import sys
+
+import pytest
+from conftest import FAST
+from test_campaign import campaign, scripted  # noqa: F401  (campaign is a fixture)
+
+from harness import report as campaign_report
+from harness import workspace
+from harness.cli import main
+from harness.config import GPU_DOLLARS_PER_SECOND
+from harness.records import attempts, spend
+from harness.runners import Run
+
+SPY = '''import os, sys
+print(os.getuid(), sorted(key for key in os.environ if key.startswith(("AWS_", "HARNESS_"))))
+for path in sys.argv[1:]:
+    try:
+        open(path).read()
+        print("read", path)
+    except OSError as error:
+        print("cannot read", path, type(error).__name__)
+'''
+SCRIPTS = {"probe.py": "import os, sys, pathlib, fakemodel\nprint('steps', fakemodel.STEPS, sys.argv[1:])\n"
+                       "pathlib.Path(os.environ['SCRATCH_OUT'], 'timings.txt').write_text('42 ms')\n",
+           "broken.py": "raise ValueError('the kernel is wrong')\n",
+           "slow.py": "import time\nprint('started', flush=True)\ntime.sleep(60)\n",
+           "spy.py": SPY}
+
+
+@pytest.fixture
+def priced(monkeypatch):
+    monkeypatch.setattr("harness.campaign.SCRATCH_SECONDS", 2)
+    monkeypatch.setattr("harness.campaign.SCRATCH_RUNS_PER_ITERATION", 5)
+    monkeypatch.setitem(GPU_DOLLARS_PER_SECOND, "cpu", 0.01)
+
+
+def write_scripts() -> str:
+    return (f"scripts = {SCRIPTS!r}\npathlib.Path('scratch').mkdir()\n"
+            "for name, text in scripts.items():\n    pathlib.Path('scratch', name).write_text(text)\n")
+
+
+def test_scratch_runs_return_their_output_and_the_iteration_goes_on(campaign, tmp_path, priced, monkeypatch, capsys):
+    hidden = campaign.store.root / "targets" / "fake" / "kinds" / "hidden.json"
+    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "key-4471")
+    report = scripted(campaign, tmp_path, write_scripts() + "\n".join([
+        "out['missing'] = run('.harness/bin/scratch', 'scratch/none.py')",
+        "out['probe'] = run('.harness/bin/scratch', 'scratch/probe.py', 'x')",
+        "out['file'] = pathlib.Path('.harness/scratch/1/timings.txt').read_text()",
+        "out['broken'] = run('.harness/bin/scratch', 'scratch/broken.py')",
+        "out['slow'] = run('.harness/bin/scratch', 'scratch/slow.py')",
+        f"out['spy'] = run('.harness/bin/scratch', 'scratch/spy.py', {str(hidden)!r}, 'fakemodel.py')",
+        "out['probe2'] = run('.harness/bin/scratch', 'scratch/probe.py')",
+        "out['over'] = run('.harness/bin/scratch', 'scratch/probe.py')",
+        f"edit({FAST[0]!r}, {FAST[1]!r})",
+        "out['tested'] = run('.harness/bin/test', '1', 'compute each row once')",
+        "out['after'] = run('.harness/bin/scratch', 'scratch/probe.py')"]))
+    assert "No script scratch/none.py" in report["missing"]
+    assert report["probe"].startswith("Exit code 0.") and "steps 8 ['x']" in report["probe"]
+    assert report["file"] == "42 ms" and "Scratch runs left in this iteration: 4." in report["probe"]
+    assert report["broken"].startswith("Exit code 1.") and "ValueError: the kernel is wrong" in report["broken"]
+    assert "stopped at the time limit of 2 s" in report["slow"] and "started" in report["slow"]
+    assert "4471" not in report["spy"] and "read fakemodel.py" in report["spy"]
+    if os.geteuid() == 0:  # only then does the script run as another user
+        assert "\n65534 []" in report["spy"]
+        assert f"cannot read {hidden} PermissionError" in report["spy"]
+    assert "used its 5 scratch runs" in report["over"]
+    assert "Verdict: kept." in report["tested"] and "This iteration is over" in report["after"]
+
+    (record,) = attempts(campaign.store, "fake")
+    assert "scratch" not in campaign.store.get(f"attempts/fake/{record['id']}/change.diff").decode()
+    state, spent = campaign.state, [entry for entry in spend(campaign.store) if entry["what"][0].startswith("scratch/")]
+    assert state["scratch_runs"] == 5 and len(spent) == 5 and state["scratch_seconds"] >= 2
+    assert state["scratch_dollars"] == pytest.approx(sum(entry["dollars"] for entry in spent))
+    assert state["gpu_dollars"] == pytest.approx(state["scratch_dollars"])  # the evaluations here cost nothing
+    stored = [json.loads(campaign.store.get(key)) for key in campaign.store.keys("scratch/fake/")]
+    assert sorted(entry["exit_code"] for entry in stored) == [-9, 0, 0, 0, 1]
+    assert (campaign.workspace / ".harness" / "scratch" / "1" / "timings.txt").exists()
+    text = campaign_report.text(campaign_report.load(campaign.store, "fake-1"))
+    assert f"SCRATCH  5 runs, {state['scratch_seconds']:.0f} s of GPU, ${state['scratch_dollars']:.2f}" in text
+    assert f"scratch runs {state['scratch_seconds']:.0f} s" in text
+    assert "TESTS    0 quick only" in text and "1 ran all kinds" in text  # scratch runs are no tests
+    main(["status", "--campaign", "fake-1", "--local", "--store", str(campaign.store.root)])
+    assert f"scratch runs: 5, ${state['scratch_dollars']:.2f} of the GPU cost" in capsys.readouterr().out
+    campaign.iteration(arguments=[sys.executable, "-c", "print('{}')"])  # the next iteration starts with none
+    assert not (campaign.workspace / ".harness" / "scratch").exists()
+
+
+def test_scratch_refuses_when_the_gpu_budget_is_used(campaign, tmp_path, priced):
+    campaign.state["gpu_dollars"] = campaign.state["caps"]["gpu_dollars"]
+    (campaign.workspace / "scratch").mkdir()
+    (campaign.workspace / "scratch" / "probe.py").write_text("print('ran')\n")
+    assert campaign.answer({"command": "scratch", "arguments": ["scratch/probe.py"]}) == \
+        ("This iteration is over. Stop now.", 1)
+    assert campaign.store.keys("spend/") == []
+
+
+def test_the_scripts_folder_is_ignored_by_git(campaign):
+    (campaign.workspace / "scratch").mkdir()
+    (campaign.workspace / "scratch" / "probe.py").write_text("print('ran')\n")
+    assert workspace.is_clean(campaign.workspace)
+
+
+def test_the_time_left_when_the_scratch_sandbox_ends_is_paid(campaign):
+    left = [Run("B200", 30.0, 0.05, "")]
+    campaign.runner.close_scratch = lambda idle_s=0.0: left.pop() if left else None
+    campaign.end_scratch()
+    campaign.end_scratch()
+    (entry,) = spend(campaign.store)
+    assert entry["dollars"] == 0.05 and entry["what"][0].endswith("-idle")
+    assert campaign.state["gpu_dollars"] == campaign.state["scratch_dollars"] == 0.05
+    assert campaign.state["scratch_runs"] == 0 and campaign.state["scratch_seconds"] == 30.0

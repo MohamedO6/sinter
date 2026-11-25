@@ -1,0 +1,73 @@
+import base64
+import os
+import shutil
+
+import pytest
+
+from harness.adapter import starting_code
+from harness.config import GPU_DOLLARS_PER_SECOND
+from harness.gpu.scratch import FILE_BYTES, run
+from harness.runners import LocalRunner
+
+
+def script_run(tmp_path, text: str, *arguments: str, seconds: float = 30) -> dict:
+    code = tmp_path / "code"
+    if not code.exists():
+        shutil.copytree(starting_code("fake"), code)
+    (code / "try.py").write_text(text)
+    return run({"target": "fake", "code": str(code), "script": "try.py", "arguments": list(arguments),
+                "seconds": seconds})
+
+
+def test_a_script_imports_the_code_and_its_output_comes_back(tmp_path):
+    made = script_run(tmp_path, "import sys, fakemodel\nprint('steps', fakemodel.STEPS, sys.argv[1:])\n"
+                                "print('warned', file=sys.stderr)\n", "a", "b")
+    assert made["exit_code"] == 0 and not made["timed_out"]
+    assert made["stdout"] == "steps 8 ['a', 'b']\n" and made["stderr"] == "warned\n"
+
+
+def test_a_failing_script_returns_its_error(tmp_path):
+    made = script_run(tmp_path, "print('before')\nraise ValueError('broken kernel')\n")
+    assert made["exit_code"] == 1 and "ValueError: broken kernel" in made["stderr"] and made["stdout"] == "before\n"
+
+
+def test_a_script_that_runs_too_long_is_stopped(tmp_path):
+    made = script_run(tmp_path, "import time\nprint('started', flush=True)\ntime.sleep(60)\n", seconds=1)
+    assert made["timed_out"] and made["exit_code"] != 0 and made["seconds"] < 10 and made["stdout"] == "started\n"
+
+
+def test_only_the_tail_of_a_long_output_comes_back(tmp_path):
+    made = script_run(tmp_path, "print('x' * 100000 + 'end')\n")
+    assert made["stdout"].endswith("end\n") and len(made["stdout"]) < 10000 and made["stdout_bytes"] > 100000
+
+
+def test_files_in_the_output_folder_come_back_within_the_limit(tmp_path):
+    made = script_run(tmp_path, "import os, pathlib\nout = pathlib.Path(os.environ['SCRATCH_OUT'])\n"
+                                "(out / 'small.txt').write_text('timings')\n"
+                                f"(out / 'large.bin').write_bytes(bytes({FILE_BYTES + 1}))\n")
+    assert base64.b64decode(made["files"]["small.txt"]) == b"timings" and made["skipped_files"] == ["large.bin"]
+
+
+def test_a_script_gets_no_secret(tmp_path, monkeypatch):
+    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "key-4471")
+    monkeypatch.setenv("HARNESS_STORE", "store-4471")
+    made = script_run(tmp_path, "import os\nprint(sorted(os.environ.items()))\n")
+    assert made["exit_code"] == 0 and "4471" not in made["stdout"]
+
+
+@pytest.mark.skipif(os.geteuid() != 0, reason="only a harness that runs as root runs the script as another user")
+def test_a_script_cannot_read_the_files_of_the_harness(tmp_path, store):
+    hidden = store.root / "hidden.json"
+    made = script_run(tmp_path, f"import os\nprint(os.getuid())\nopen({str(hidden)!r}).read()\n")
+    assert made["stdout"] == "65534\n" and "PermissionError" in made["stderr"]
+
+
+def test_the_local_runner_runs_a_script_and_prices_its_time(tmp_path, monkeypatch):
+    monkeypatch.setitem(GPU_DOLLARS_PER_SECOND, "cpu", 2.0)
+    code = shutil.copytree(starting_code("fake"), tmp_path / "code")
+    (code / "try.py").write_text("print('hello')\n")
+    runner = LocalRunner(str(tmp_path / "store"))
+    result, paid = runner.scratch({"target": "fake", "code": str(code), "script": "try.py", "arguments": [],
+                                   "seconds": 30})
+    assert result["stdout"] == "hello\n" and paid.dollars == pytest.approx(2 * paid.seconds) and paid.seconds > 0
+    assert runner.close_scratch() is None
