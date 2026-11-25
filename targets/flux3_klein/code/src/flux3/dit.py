@@ -547,8 +547,8 @@ if _triton is not None:
         v = tl.load(w_ptr + offs, mask=mask, other=0)
         x = (v << 16).to(tl.float32, bitcast=True)
         y = (v & -65536).to(tl.float32, bitcast=True)
-        e = _libdevice.exp(-x)
-        s = tl.div_rn(x, 1.0 + e).to(tl.bfloat16).to(tl.float32)
+        e = tl.exp(-x)
+        s = tl.fdiv(x, 1.0 + e).to(tl.bfloat16).to(tl.float32)
         tl.store(out_ptr + offs, (s * y).to(tl.bfloat16), mask=mask)
 
 
