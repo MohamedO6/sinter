@@ -24,3 +24,15 @@ def test_the_message_of_the_campaign_is_in_the_briefing():
 
 def test_the_briefing_explains_the_profile_of_a_test():
     assert "under the profiler" in INSTRUCTIONS and "profile <test id>" in INSTRUCTIONS
+
+
+def test_the_briefing_explains_rule_b_only_with_step_limits():
+    from harness.briefing import correctness
+    from harness.compare import Limits, StepLimits
+
+    plain = correctness(Limits(0.01, 0.5))
+    assert "at most 0.01" in plain and "Rule B" not in plain and "always fails" not in plain
+    page = correctness(Limits(0.01, 0.5, StepLimits(error=0.007, bias=0.55, backstop_mean=0.08, backstop_worst=2.0)))
+    assert "Rule A: the image is the same as its original" in page and "at most 0.007" in page
+    assert "same math in another order passes" in page and "`start`, `step` and `decode`" in page
+    assert "same sampler code as `generate`" in page and "{" not in page

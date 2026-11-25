@@ -74,11 +74,7 @@ A change may take more than one iteration. See `continue` below.
 # Rules
 
 - A commit is kept only if it is correct and faster.
-- Correct: every image is the same as its original, within an allowed difference. On the 0 to 255 scale, the average
-  difference over the image must be at most {mean:.4g}, and the average difference of the worst 16 x 16 pixel spot
-  must be at most {worst:.4g}. The quick stage shows this for a practice prompt. The full stage checks it on every
-  kind, on a hidden prompt that you never see. For a hidden prompt you learn only pass or fail.
-- A change that alters the picture always fails: fewer steps, a step cache, a lower precision, a lower resolution.
+{correct}
 - Faster: the time of the hidden prompt, averaged over the kinds, is lower by at least {min_effect:.0%}. Each kind
   counts the same, whatever its size. Each hidden prompt is used once, so a cache of results for a prompt gains
   nothing.
@@ -99,6 +95,50 @@ A change may take more than one iteration. See `continue` below.
   changed." Not allowed: "Compiling is not worth trying."
 
 {notes}"""
+
+
+PIXELS = """\
+the same as its original, within an allowed difference. On the 0 to 255 scale, the
+  average difference over the image must be at most {mean:.4g}, and the average difference of the worst 16 x 16
+  pixel spot must be at most {worst:.4g}."""
+
+CORRECT = """\
+- Correct: every image is {pixels} The quick stage shows this for a practice prompt. The full stage checks it on
+  every kind, on a hidden prompt that you never see. For a hidden prompt you learn only pass or fail.
+- A change that changes what the model computes fails: fewer steps, a step cache, a lower precision, an
+  approximation, a lower resolution."""
+
+CORRECT_BY_STEPS = """\
+- Correct: every image passes rule A or rule B. The quick stage shows the rule and its numbers for a practice
+  prompt. The full stage checks every kind, on a hidden prompt that you never see. For a hidden prompt you learn
+  only pass or fail.
+- Rule A: the image is {pixels}
+- Rule B, for an image outside these limits: the single steps of your code show that it computes what the original
+  code computes. The model makes an image in a number of steps, and the harness stored the state of the original
+  code before every step. A single step check gives your code the original's state before a step, chosen at
+  random, runs one `step` of your code, and compares the result with the original's next state. The step error is
+  the size of the difference divided by the size of the step, and it must be at most {error:.2g}. The bias is near 1
+  when the difference shifts every value the same way, and it must be at most {bias:.2g}. Rule B also needs:
+  - your `decode` of the original's last state gives the original image, within the limits of rule A;
+  - on a few cases drawn at random after the last image, your own image equals the image from chaining your own
+    `start`, `step` and `decode`, within the limits of rule A;
+  - your image is within a loose limit of the original: average {backstop_mean:.4g}, worst spot {backstop_worst:.4g}.
+- So the same math in another order passes: the rounding of each step differs a little, the steps make the final
+  image differ more, but each single step stays close. A change of what a step computes fails: a lower precision,
+  an approximation, fewer steps, or a step that reuses or caches the result of another.
+- Keep the single-step entry points `start`, `step` and `decode` working, as the notes on this model below
+  describe them. `step` must go through the same sampler code as `generate`, and `generate` must stay the chain
+  of the three. If they fail, only rule A can pass an image."""
+
+
+def correctness(limits: Limits) -> str:
+    """The rules of a correct image: by its pixels alone, or also by its single steps with step limits."""
+    pixels = PIXELS.format(mean=limits.mean, worst=limits.worst)
+    if not limits.steps:
+        return CORRECT.format(pixels=pixels)
+    steps = limits.steps
+    return CORRECT_BY_STEPS.format(pixels=pixels, error=steps.error, bias=steps.bias,
+                                   backstop_mean=steps.backstop_mean, backstop_worst=steps.backstop_worst)
 
 
 def attempt_log(records: list[dict]) -> str:
@@ -160,7 +200,7 @@ def packages(target: str) -> str:
 
 def briefing(state: dict, records: list[dict], profile: str, limits: Limits, rule: Rule = Rule()) -> str:
     notes = TARGETS / state["target"] / "agent_notes.md"
-    parts = [INSTRUCTIONS.format(gpu=state["gpu"], mean=limits.mean, worst=limits.worst, min_effect=rule.min_effect,
+    parts = [INSTRUCTIONS.format(gpu=state["gpu"], correct=correctness(limits), min_effect=rule.min_effect,
                                  worst_kind=rule.worst_kind, more_memory=rule.more_memory, cap=rule.load_warmup_cap_s,
                                  packages=packages(state["target"]), tests=TESTS_PER_ITERATION,
                                  repeats=QUICK_REPEATS, gate=rule.gate_slower, steps=STEPS_PER_CHANGE,
