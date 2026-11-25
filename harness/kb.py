@@ -18,7 +18,7 @@ from harness.profiler import comparison, read_test_profiles
 from harness.config import ROOT
 
 PAGES = ROOT / "knowledge"
-COLUMNS = ("id", "created", "gpu", "verdict", "improvement", "slowest_change", "reasons", "hypothesis",
+COLUMNS = ("id", "created", "gpu", "verdict", "improvement", "slowest_change", "rule_b_cases", "reasons", "hypothesis",
            "special_note", "dollars", "parent", "commit", "campaign", "continues", "change", "step")
 LISTING = "select id, verdict, round(improvement * 100, 1) as faster_percent, hypothesis, reasons from attempts order by created"
 
@@ -69,10 +69,12 @@ def search(words: list[str], root: Path = PAGES, limit: int = 4) -> str:
 
 
 def row(record: dict) -> dict:
-    """One attempt as a flat row."""
-    speed = record.get("decision", {}).get("speed", {})
+    """One attempt as a flat row. rule_b_cases counts the cases whose images rule B passed, when the verdict had step
+    limits."""
+    speed, rules = record.get("decision", {}).get("speed", {}), record.get("decision", {}).get("rules")
     flat = {column: record.get(column) for column in COLUMNS}
     return flat | {"improvement": speed.get("improvement"), "slowest_change": speed.get("slowest_change"),
+                   "rule_b_cases": sum(group["B"] for group in rules.values()) if rules else None,
                    "reasons": "; ".join(record.get("reasons", []))}
 
 

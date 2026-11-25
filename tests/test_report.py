@@ -122,3 +122,11 @@ def test_the_comparison_names_the_kinds_whose_starting_code_differs():
     assert report.compare_lines({}, {"id": "other"})[1].strip() == "needs a final measurement of both campaigns"
     assert json.dumps(lines)  # plain text
 
+
+
+def test_a_kept_change_shows_how_many_cases_rule_b_passed():
+    kept = lambda rules: {"id": "a1", "verdict": "kept", "created": "1", "hypothesis": "reorder", "step": 1,
+                          "decision": {"speed": {"improvement": 0.1}} | ({"rules": rules} if rules else {})}
+    rules = {"practice": {"A": 0, "B": 1, "failed": 0}, "hidden": {"A": 1, "B": 2, "failed": 0}}
+    assert report.kept_lines([kept(rules)])[1].endswith("step 1  rule B on 3 cases  reorder")
+    assert report.kept_lines([kept(None)])[1].endswith("step 1  reorder")

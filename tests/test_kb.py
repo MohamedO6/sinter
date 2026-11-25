@@ -29,7 +29,8 @@ def test_search_returns_the_matching_section_only(tmp_path):
 
 def test_attempts_can_be_listed_and_queried(tmp_path):
     store = LocalStore(tmp_path)
-    decision = {"speed": {"improvement": 0.12, "slowest_change": -0.02}}
+    decision = {"speed": {"improvement": 0.12, "slowest_change": -0.02},
+                "rules": {"practice": {"A": 1, "B": 1, "failed": 0}, "hidden": {"A": 1, "B": 2, "failed": 0}}}
     write_attempt(store, {"id": "a1", "target": "fake", "created": "1", "verdict": "kept", "reasons": [],
                           "hypothesis": "compile the transformer", "decision": decision}, "+compile\n")
     write_attempt(store, {"id": "a2", "target": "fake", "created": "2", "verdict": "rejected",
@@ -38,5 +39,6 @@ def test_attempts_can_be_listed_and_queried(tmp_path):
     listing = kb.attempts(store, "fake")
     assert "compile the transformer" in listing and "12.0" in listing and "not faster" in listing
     assert kb.attempts(store, "fake", "select count(*) as n from attempts where verdict = 'kept'") == "n\n1"
+    assert kb.attempts(store, "fake", "select id, rule_b_cases from attempts") == "id\trule_b_cases\na1\t3\na2\tNone"
     assert "The query failed" in kb.attempts(store, "fake", "select nothing from attempts")
     assert kb.diff(store, "fake", "a1") == "+compile\n" and "No attempt" in kb.diff(store, "fake", "../x")

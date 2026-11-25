@@ -10,15 +10,15 @@ A campaign is a loop. A coding agent (headless Claude Code) changes the inferenc
 
 A target has kinds of input: one image size with one prompt length each. A change is kept when all of these hold:
 
-- Every image matches its original, on every kind.
+- Every image is correct, on every kind: it matches its original, or its single steps show that the code computes what the original code computes (see Single steps).
 - The time per image, averaged over the kinds with each kind counting the same, is lower by at least 1%.
 - No kind is more than 10% slower.
 - Its peak GPU memory is at most 25% above that of the best, so that both still fit on one GPU.
 
 The agent tests a change with `test`, which is one GPU run in two stages:
 
-- The quick stage runs the practice prompt of the kinds that the agent names, three times each. The agent sees the difference from the original image and the time against the current best. The test ends there, with no verdict, if the code fails, an image differs, or the change is more than 1% slower on these kinds. The agent can then change the code and test again, at most four times in one iteration.
-- The full stage runs every kind, the named kinds first and then the smallest image first: a short warm-up of the shape, then the hidden prompt that is timed and compared. It stops after the first kind at which the change can no longer be kept: an image differs, a kind is more than 10% slower, or 1% on average is out of reach even if every kind that is left gains 1.5 times the best gain so far (and at least 2%). Its outcome is the verdict.
+- The quick stage runs the practice prompt of the kinds that the agent names, three times each. The agent sees the difference from the original image, the rule that passed it with its single-step checks, and the time against the current best. The test ends there, with no verdict, if the code fails, an image is not correct, or the change is more than 1% slower on these kinds. The agent can then change the code and test again, at most four times in one iteration.
+- The full stage runs every kind, the named kinds first and then the smallest image first: a short warm-up of the shape, then the hidden prompt that is timed and compared. It stops after the first kind at which the change can no longer be kept: an image is not correct, a kind is more than 10% slower, or 1% on average is out of reach even if every kind that is left gains 1.5 times the best gain so far (and at least 2%). Its outcome is the verdict.
 
 After the quick stage, each arm makes one more image of the first kind that the agent names, under the profiler. The image is not timed for the verdict and not compared. The agent gets the two profiles side by side: the stages, the time the GPU is busy and idle, and the operations and kernels whose GPU time differs most. The profiles go to the store with the test, under `profiles/`, and `kb profile <test id>` shows them again.
 
@@ -33,13 +33,19 @@ An agent session that fails before it runs a test, for example at a usage limit,
 A sampler of many steps makes small rounding differences larger, so a change that does the same math in another order can move the final image out of the allowed difference. Single steps show such a change for what it is. A target can offer them (`harness/adapter.py`): the starting state of a case, one step from a given state, the decode of a final state and the number of steps. `generate` must be the chain of these.
 
 - An originals run also chains the single steps of the original code and stores the state before every step and the final state, each under its own key next to the original images. It checks that the decode of the final state is the original image.
-- An evaluation job with `checks` (`harness/gpu/evaluate.py`) measures an arm after the last timed image of each case, untimed, always against the original's stored states:
+- An evaluation job with `checks` (`harness/gpu/evaluate.py`) measures an arm, untimed, always against the original's stored states:
   - the step check: a few steps chosen at random, each run from the original's state and compared with the original's next state. The error of a step is $\mathrm{rms}(c - o) / \mathrm{rms}(o - x)$, where $x$ is the given state, $o$ the original's result and $c$ the arm's. The bias is $|\mathrm{mean}(c - o)| / \mathrm{rms}(c - o)$.
   - the decode check: the decode of the original's final state, compared with the original image.
-  - the loop check, on a few cases chosen at random: the arm's own image, compared with the decode of the chain of its own single steps. It shows what `generate` does that single steps do not, such as a step cache or fewer steps.
-- `harness calibrate` reports these numbers for every candidate.
+  - the loop check, on a few cases drawn at random after the last image: the arm's own image, compared with the decode of the chain of its own single steps. It shows what `generate` does that single steps do not, such as a step cache or fewer steps.
 
-The verdict does not use these numbers, a campaign does not turn the checks on, and the agent does not see them.
+The images of a case are correct by one of two rules (`harness/verdict.py`). Every comparison is against the original code, never against the current best, so the error of all kept changes together stays under one limit.
+
+- Rule A: every image is within the tight pixel limits of its original.
+- Rule B: the step error and the bias of the checked steps are within the step limits, the decode check is within the tight pixel limits, the loop check is too when the case was drawn for it, and every image is within a loose backstop of its original.
+
+A case with no stored states, code with no single steps, or a check that did not finish can pass only by rule A. A crash or a timeout inside a check fails no image: the check records the error.
+
+`limits.json` holds the step limits of a GPU type next to its pixel limits, and `harness calibrate` derives them (see `harness/calibration.py`). A target or GPU type without step limits uses rule A only, and its campaigns run no checks. With step limits, a test checks only the cases whose image is outside the tight pixel limits, and the loop check runs on three of them. The quick stage, the early stop of the full stage and the verdict use the same rules. The agent sees the rule and the checks of each practice case, and only pass or fail of a hidden case.
 
 `targets/flux3_klein/README.md` lists the 24 kinds of FLUX 3 Image Klein.
 
@@ -49,7 +55,7 @@ The verdict does not use these numbers, a campaign does not turn the checks on, 
   - `harness/gpu/`: the part that runs on the GPU box. It has no Modal code.
 - `targets/<name>/`: one model. `code/` is the starting code, `adapter.py` loads it, `runtime.json` names the GPU and the packages, `cases/practice.json` holds one practice prompt for each kind of input, `calibration/` holds the candidates that set the allowed difference, and `limits.json` holds that difference for each GPU type.
   - `targets/flux3_klein/`: FLUX 3 Image Klein.
-  - `targets/fake/`: a tiny model that runs on a CPU, for tests of the harness. It takes 8 steps from seeded noise, and it offers them as single steps. It times an image by counting the pixels that it computes, so a time is the same on every run.
+  - `targets/fake/`: a tiny model that runs on a CPU, for tests of the harness. It takes 8 steps from seeded noise, and it offers them as single steps. Its step limits come from its calibration, against hand-set pixel limits that a reordering leaves. It times an image by counting the pixels that it computes, so a time is the same on every run.
 - `tests/`: run them with `.venv/bin/python -m pytest`.
 
 ## Commands
