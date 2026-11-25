@@ -175,6 +175,8 @@ def status(args) -> None:
           f"{caps['max_failures_in_a_row']}")
     print(f"caps: GPU ${caps['gpu_dollars']:.2f}, agent ${caps['agent_dollars']:.2f}, {caps['hours']:g} hours "
           f"({state['seconds'] / 3600:.1f} used)")
+    if state.get("scratch_runs"):
+        print(f"scratch runs: {state['scratch_runs']}, ${state['scratch_dollars']:.2f} of the GPU cost")
     print(evidence(state, store))
 
 

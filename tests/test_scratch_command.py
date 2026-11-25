@@ -6,7 +6,9 @@ import pytest
 from conftest import FAST
 from test_campaign import campaign, scripted  # noqa: F401  (campaign is a fixture)
 
+from harness import report as campaign_report
 from harness import workspace
+from harness.cli import main
 from harness.config import GPU_DOLLARS_PER_SECOND
 from harness.records import attempts, spend
 from harness.runners import Run
@@ -39,7 +41,7 @@ def write_scripts() -> str:
             "for name, text in scripts.items():\n    pathlib.Path('scratch', name).write_text(text)\n")
 
 
-def test_scratch_runs_return_their_output_and_the_iteration_goes_on(campaign, tmp_path, priced, monkeypatch):
+def test_scratch_runs_return_their_output_and_the_iteration_goes_on(campaign, tmp_path, priced, monkeypatch, capsys):
     hidden = campaign.store.root / "targets" / "fake" / "kinds" / "hidden.json"
     monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "key-4471")
     report = scripted(campaign, tmp_path, write_scripts() + "\n".join([
@@ -75,6 +77,12 @@ def test_scratch_runs_return_their_output_and_the_iteration_goes_on(campaign, tm
     stored = [json.loads(campaign.store.get(key)) for key in campaign.store.keys("scratch/fake/")]
     assert sorted(entry["exit_code"] for entry in stored) == [-9, 0, 0, 0, 1]
     assert (campaign.workspace / ".harness" / "scratch" / "1" / "timings.txt").exists()
+    text = campaign_report.text(campaign_report.load(campaign.store, "fake-1"))
+    assert f"SCRATCH  5 runs, {state['scratch_seconds']:.0f} s of GPU, ${state['scratch_dollars']:.2f}" in text
+    assert f"scratch runs {state['scratch_seconds']:.0f} s" in text
+    assert "TESTS    0 quick only" in text and "1 ran all kinds" in text  # scratch runs are no tests
+    main(["status", "--campaign", "fake-1", "--local", "--store", str(campaign.store.root)])
+    assert f"scratch runs: 5, ${state['scratch_dollars']:.2f} of the GPU cost" in capsys.readouterr().out
     campaign.iteration(arguments=[sys.executable, "-c", "print('{}')"])  # the next iteration starts with none
     assert not (campaign.workspace / ".harness" / "scratch").exists()
 

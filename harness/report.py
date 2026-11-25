@@ -151,9 +151,10 @@ def iteration_lines(state: dict, runs: list[dict]) -> list[str]:
         return ["ITERATION  none yet"]
     tests = sum(run["seconds"] for run in runs if run["where"] != "profiles") / count
     profiles = sum(run["seconds"] for run in runs if run["where"] == "profiles") / count
-    whole = state["seconds"] / count
+    whole, scratch = state["seconds"] / count, state.get("scratch_seconds", 0.0) / count
     return [f"ITERATION  {whole / 60:.1f} min on average",
-            f"           GPU runs {tests:.0f} s, agent {whole - tests - profiles:.0f} s, profile runs {profiles:.0f} s"
+            f"           GPU runs {tests:.0f} s, agent {whole - tests - profiles - scratch:.0f} s, profile runs "
+            f"{profiles:.0f} s, scratch runs {scratch:.0f} s"
             "    (per iteration; the agent's time is what is left after the GPU runs)",
             f"           GPU cost ${state['gpu_dollars'] / count:.2f} per iteration"]
 
@@ -182,6 +183,12 @@ def test_lines(runs: list[dict]) -> list[str]:
         lines.append(f"         {len(broken)} failed in the full stage")
     lines.append(f"         {len(recorded) - len(early) - len(broken)} ran all kinds")
     return lines
+
+
+def scratch_lines(state: dict) -> list[str]:
+    """The agent's scripts on the GPU. Their time is that of their sandbox, with its start and its idle time."""
+    return [f"SCRATCH  {state.get('scratch_runs', 0)} runs, {state.get('scratch_seconds', 0.0):.0f} s of GPU, "
+            f"${state.get('scratch_dollars', 0.0):.2f}"]
 
 
 def rejected_lines(records: list[dict]) -> list[str]:
@@ -265,7 +272,7 @@ def text(loaded: dict, other: dict | None = None) -> str:
     state, runs = loaded["state"], loaded["runs"]
     records = [run["record"] for run in runs if run["record"]]
     sections = [head(state), *([unsaved_lines(state, loaded["unsaved"])] if loaded.get("unsaved") else []),
-                result_lines(state, records), iteration_lines(state, runs), test_lines(runs),
+                result_lines(state, records), iteration_lines(state, runs), test_lines(runs), scratch_lines(state),
                 rejected_lines(records), change_lines(records), kept_lines(records),
                 problem_lines(loaded["sessions"], runs)]
     if other is not None:
