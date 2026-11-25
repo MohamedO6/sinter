@@ -21,7 +21,7 @@ def test_originals_are_stored_and_repeat_exactly(store):
     runs = made["arms"]["original"]["runs"]
     assert len(runs) == 2 * len(made["cases"]) == 12
     assert all(run["diff"]["worst"] == 0 for run in runs)
-    assert len(store.keys("originals/")) == 6
+    assert len([key for key in store.keys("originals/") if "/states/" not in key]) == 6
     seconds = [run["seconds"] for run in runs]
     assert seconds[::2] == pytest.approx(seconds[1::2]) and min(seconds) > 0  # the fake model's time is counted, so it repeats
 

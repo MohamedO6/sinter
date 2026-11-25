@@ -71,12 +71,28 @@ def originals(args) -> None:
         raise SystemExit(f"no originals: {arm and arm['error']}\n{run.log[-3000:]}")
     seconds = [item["seconds"] for item in arm["runs"]]
     print(f"{len(result['cases'])} originals in {result['job']['originals']} from {arm['device']}")
+    report_chains(arm.get("chains", []))
     if not seconds:
-        return print("Every case had its original already. Nothing was made.")
+        return print("Every case had its original already. No image was made.")
     print(f"median {statistics.median(seconds):.3f} s per image, from {min(seconds):.3f} to {max(seconds):.3f}")
     print(f"largest difference between two runs of one case: mean "
           f"{max(item['diff']['mean'] for item in arm['runs']):.4f}, worst spot "
           f"{max(item['diff']['worst'] for item in arm['runs']):.4f}")
+
+
+def report_chains(chains: list[dict]) -> None:
+    """What the originals run says about the stored states: each chain of single steps must give the original."""
+    if not chains:
+        return
+    failed = [chain for chain in chains if "error" in chain]
+    differ = [chain for chain in chains if "error" not in chain and not chain["same"]]
+    print(f"stored the states of the single steps of {len(chains) - len(failed)} cases")
+    if failed:
+        print(f"WARNING: the single steps failed on {', '.join(chain['case'] for chain in failed)}:\n"
+              f"{failed[0]['error']}")
+    for chain in differ:
+        print(f"WARNING: the chain of single steps of {chain['case']} does not give its original image: "
+              f"mean {chain['diff']['mean']:.4f}, worst spot {chain['diff']['worst']:.4f}")
 
 
 def submit(args) -> None:

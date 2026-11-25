@@ -29,7 +29,9 @@ A job is a JSON object, and the file holds one job or a list of jobs:
   profile          a kind (evaluate). After the last whole practice image and before any hidden case, each arm
                    makes one more image of the practice case of this kind, under the profiler. That image is not
                    timed and not compared. The profiles go to the store as ``profiles/<arm>.json``.
-  repeats          how many times each case runs (originals)
+  repeats          how many times each case runs (originals). For a target with single steps, an originals run
+                   also chains the single steps of each case once, stores the state before each step and the final
+                   state, and compares the decode of the final state with the original image.
   passes           how many times the hidden cases run (evaluate); more than one is for the final measurement
   load_timeout_s, generate_timeout_s
   release_memory   true to return cached GPU memory after each image, for a GPU that is too small for two arms
@@ -93,11 +95,21 @@ def spent(part: str):
 ORIGINAL_FIELDS = ("id", "prompt", "seed", "width", "height", "group")  # what an original belongs to
 
 
+def case_digest(case: Case) -> str:
+    fields = {name: getattr(case, name) for name in ORIGINAL_FIELDS}
+    return hashlib.sha256(json.dumps(fields, sort_keys=True).encode()).hexdigest()[:12]
+
+
 def original_key(prefix: str, case: Case) -> str:
     """The key changes when the case changes, so an original can never belong to a different input."""
-    fields = {name: getattr(case, name) for name in ORIGINAL_FIELDS}
-    digest = hashlib.sha256(json.dumps(fields, sort_keys=True).encode()).hexdigest()[:12]
-    return f"{prefix}/{case.id}-{digest}.npy"
+    return f"{prefix}/{case.id}-{case_digest(case)}.npy"
+
+
+def state_key(prefix: str, case: Case, index: int | str) -> str:
+    """The original's state before step ``index`` of ``case``. The index that equals the number of steps is the
+    final state, and the index "chain" holds the number of steps; it is written after the states. Like the original
+    image, the key changes when the case changes."""
+    return f"{prefix}/states/{case.id}-{case_digest(case)}/{index}." + ("json" if index == "chain" else "npy")
 
 
 def to_npy(array: np.ndarray) -> bytes:
@@ -178,6 +190,51 @@ def run_case(arm: Arm, case: Case, job: dict) -> dict | None:
     return answer
 
 
+def ask(arm: Arm, request: dict, job: dict, state: np.ndarray | None = None) -> tuple[np.ndarray | None, str | None]:
+    """Sends one request about single steps, with ``state`` as its input. Returns the array that the worker saved,
+    or None and why there is none."""
+    given, made = arm.out / "state-in.npy", arm.out / "state-out.npy"
+    request = request | {"save": str(made)}
+    if state is not None:
+        np.save(given, state)
+        request["load"] = str(given)
+    answer = arm.request(request, job["generate_timeout_s"])
+    if answer is None or "failed" in answer:
+        return None, arm.error if answer is None else answer["failed"]
+    array = np.load(made)
+    made.unlink()
+    return array, None
+
+
+def step_count(arm: Arm, case: Case, job: dict) -> int:
+    """The number of single steps that the code in ``arm`` offers for ``case``: 0 when it offers none."""
+    answer = arm.request({"op": "steps", "case": asdict(case)}, job["generate_timeout_s"])
+    return answer.get("steps", 0) if answer else 0
+
+
+def store_states(arm: Arm, case: Case, steps: int, image: np.ndarray, job: dict, store) -> dict:
+    """Chains the single steps of ``case``, stores the state before each step and the final state, and compares
+    the decode of the final state with ``image``, the original image."""
+    state, error = ask(arm, {"op": "start", "case": asdict(case)}, job)
+    states = [state]
+    for index in range(steps):
+        if error:
+            break
+        state, error = ask(arm, {"op": "step", "case": asdict(case), "index": index}, job, state)
+        states.append(state)
+    if not error:
+        decoded, error = ask(arm, {"op": "decode", "case": asdict(case)}, job, state)
+    if error:
+        return {"case": case.id, "steps": steps, "error": error}
+    with spent("save_states"), ThreadPoolExecutor(THREADS) as pool:
+        list(pool.map(lambda item: store.put(state_key(job["originals"], case, item[0]), to_npy(item[1])),
+                      enumerate(states)))
+    chain = {"case": case.id, "steps": steps, "diff": difference(decoded, image),
+             "same": bool(np.array_equal(decoded, image))}
+    store.put(state_key(job["originals"], case, "chain"), json.dumps(chain).encode())
+    return chain
+
+
 def summary(arm: Arm, load: dict | None, runs: list[dict], failed_in: str | None, public_log_bytes: int,
             warmup_seconds: float = 0.0) -> dict:
     """``warmup_seconds`` is the time of the short warm-ups. A practice image that warms a kind is in ``runs``."""
@@ -190,10 +247,14 @@ def make_originals(job: dict, store, workdir: Path) -> dict:
     (name, code), = job["arms"].items()
     arm = Arm(name, job["target"], Path(code), workdir)
     load = arm.request({"op": "load"}, job["load_timeout_s"])
-    runs, failed_in = [], None if load else "load"
+    runs, chains, failed_in = [], [], None if load else "load"
     for case in load_cases(job, store) if load else []:
         key, first = original_key(job["originals"], case), None
+        steps = step_count(arm, case, job)
         if store.exists(key):  # an original is made once and never replaced
+            if steps and not store.exists(state_key(job["originals"], case, "chain")):  # nor are its states
+                image = np.load(io.BytesIO(store.get(key)))
+                chains.append(store_states(arm, case, steps, image, job, store))
             continue
         for repeat in range(job["repeats"]):
             run = run_case(arm, case, job)
@@ -208,9 +269,11 @@ def make_originals(job: dict, store, workdir: Path) -> dict:
             runs.append(run | {"case": case.id, "repeat": repeat, "diff": difference(image, first)})
         if failed_in:
             break
+        if steps:
+            chains.append(store_states(arm, case, steps, first, job, store))
     arm.stop()
     store.put(f"{job['out']}/logs/{name}.log", arm.log_path.read_bytes())
-    return {name: summary(arm, load, runs, failed_in, arm.log_size())}
+    return {name: summary(arm, load, runs, failed_in, arm.log_size()) | {"chains": chains}}
 
 
 def profile_arms(arms: list[Arm], case: Case, job: dict) -> tuple[dict, dict]:
