@@ -14,7 +14,7 @@ LIMITS = (2, 8)  # the fewest and the most directions in one list
 HEADING = re.compile(r"^## (\d+)\.\s+(.+?)\s*$", re.M)
 RECENT = 20  # the attempts that the pattern of a strategy session counts
 
-TEMPLATE = "\n".join(["## 1. <a short title>"] + [f"{field}: <...>" for field in FIELDS])
+TEMPLATE = "\n".join(["## 1. <a short title>", *(f"{field}: <...>" for field in FIELDS)])
 
 
 def key(campaign: str, number: int) -> str:
@@ -57,14 +57,16 @@ def outcome(record: dict) -> str:
     return f"{record['verdict']} ({gain:+.1%})" if gain is not None else record["verdict"]
 
 
-def progress(listed: dict, records: list[dict]) -> str:
-    """One line for each direction of a list: the attempts that named it, and how they ended."""
+def progress(listed: dict, records: list[dict], projects: list[dict] = ()) -> str:
+    """One line for each direction of a list: the attempts and the projects that named it, and how they ended."""
     lines = []
     for direction in listed["directions"]:
         tag = f"{listed['n']}.{direction['n']}"
         tried = sorted((record for record in records if record.get("direction") == tag),
                        key=lambda record: (record["created"], record["id"]))
         done = f"{len(tried)} attempts: " + ", ".join(map(outcome, tried)) if tried else "not tried yet"
+        done += "".join(f"; project {project['name']!r} {project['status']} after {project['step']} steps"
+                        for project in projects if project.get("direction") == tag)
         lines.append(f"- {tag} {direction['title']}: {done}")
     return "\n".join(lines)
 

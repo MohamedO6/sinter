@@ -248,7 +248,7 @@ class Campaign:
                 f"directions (list {listed['n']}). Choose a direction from it, or one of your own. When you work on "
                 "one, run `.harness/bin/direction <number>` before your test, so that the list shows how it ended. "
                 f"`.harness/bin/kb strategy` shows the earlier lists.\n\n{text}\n\nThe attempts since, by "
-                f"direction:\n{strategy.progress(listed, mine)}")
+                f"direction:\n{strategy.progress(listed, mine, self.state.get('projects', []))}")
 
     def earlier_lists(self) -> str:
         """The lists of earlier strategy sessions for a strategy session: what happened to each direction, and the
@@ -261,8 +261,9 @@ class Campaign:
         parts = ["# Earlier lists\n\nThe strategy sessions of this campaign wrote these lists before. Revise them: "
                  "use what the attempts since have shown, drop or change the directions that failed, and add new "
                  "ones. Do not write the same list again. `.harness/bin/kb strategy <list>` shows a whole list."]
-        parts += [f"List {listed['n']}, from iteration {listed['iteration']}:\n{strategy.progress(listed, mine)}"
-                  for listed in lists]
+        projects = self.state.get("projects", [])
+        parts += [f"List {listed['n']}, from iteration {listed['iteration']}:\n"
+                  f"{strategy.progress(listed, mine, projects)}" for listed in lists]
         latest = self.store.get(strategy.key(self.state["id"], lists[-1]["n"])).decode().strip()
         return "\n\n".join(parts + [f"The whole of list {lists[-1]['n']}:\n\n{latest}"])
 
@@ -422,8 +423,9 @@ class Campaign:
                           + (f": {step['what']}" if step["what"] else "") for step in project["steps"])
         return (f"# The open project\n\nProject {project['name']!r}, opened in iteration {project['iteration']}"
                 f"{direction}. Its plan:\n\n{project['plan']}\n\nThis iteration is step {project['step'] + 1} of "
-                f"{STEPS_PER_PROJECT}. {files} Steps in a row with no correct checkpoint: {project['misses']} of "
-                f"{PROJECT_MISSES}.\n\nThe steps so far:\n{steps or 'none'}")
+                f"{STEPS_PER_PROJECT}. {files} Go on with the plan. End the step with a checkpoint or a full test, "
+                f"or end the project with abandon. Steps in a row with no correct checkpoint: {project['misses']} "
+                f"of {PROJECT_MISSES}.\n\nThe steps so far:\n{steps or 'none'}")
 
     def continue_attempt(self, arguments: list[str]) -> tuple[str, int]:
         """Puts the change of an earlier attempt into the workspace, and makes this iteration a step of that change."""

@@ -40,6 +40,8 @@ A change may take more than one iteration. See `continue` below.
    GPUs, and most of its entries have no measurement on this model. Treat it as a list of leads. The best change
    may be one that no page names.
 3. Look at the attempts so far. If they are all of one kind, try a different kind.
+4. Small edits that gain about 1% run out. A change that removes a large share of the time may need several
+   iterations: see the section on projects below.
 
 # Commands
 
@@ -229,7 +231,9 @@ attention implementation. A project gives one such change up to {project_steps} 
 3. Write a ranked list of {fewest} to {most} directions, the most promising first, to the file `{file}` in this
    folder. Use this form for each direction:
 
+```
 {template}
+```
 
    - What: the change, and the files and functions that it touches.
    - Where the time is: the time that it would remove, with numbers from the profile.
@@ -272,7 +276,8 @@ def strategy_briefing(state: dict, records: list[dict], profile: str, rule: Rule
            "keeping changes.")
     page = STRATEGY.format(gpu=state["gpu"], why=why, min_effect=rule.min_effect,
                            pattern=strategy.pattern(mine, rule.min_effect), fewest=strategy.LIMITS[0],
-                           most=strategy.LIMITS[1], file=strategy.FILE, project_steps=STEPS_PER_PROJECT, template=strategy.TEMPLATE,
+                           most=strategy.LIMITS[1], file=strategy.FILE, template=strategy.TEMPLATE,
+                           project_steps=STEPS_PER_PROJECT,
                            packages=packages(state["target"]), hosts=", ".join(SHELL_DOMAINS))
     parts = [page, *([earlier] if earlier else []),
              "# The kinds of input\n\n" + kinds(state["target"]),
