@@ -551,8 +551,75 @@ if _triton is not None:
         s = tl.fdiv(x, 1.0 + e).to(tl.bfloat16).to(tl.float32)
         tl.store(out_ptr + offs, (s * y).to(tl.bfloat16), mask=mask)
 
+    from flux3.fp8 import _encode_e4m3
+
+    # _silu_mul_bf16_kernel followed by _quantize_rows_kernel for one row per program: the bf16 products stay in
+    # registers (K = 8192 + a tail of at most 1024), the same arithmetic as the two kernels, no hidden tensor.
+    @_triton.jit
+    def _silu_quantize_kernel(w_ptr, q_ptr, scale_ptr, K: tl.constexpr, TAIL: tl.constexpr):
+        row = tl.program_id(0).to(tl.int64)
+        a = tl.arange(0, 8192)
+        b = tl.arange(0, TAIL)
+        mb = b < K - 8192
+        va = tl.load(w_ptr + row * K + a)
+        vb = tl.load(w_ptr + row * K + 8192 + b, mask=mb, other=0)
+        xa = (va << 16).to(tl.float32, bitcast=True)
+        ya = (va & -65536).to(tl.float32, bitcast=True)
+        xb = (vb << 16).to(tl.float32, bitcast=True)
+        yb = (vb & -65536).to(tl.float32, bitcast=True)
+        sa = tl.fdiv(xa, 1.0 + tl.exp(-xa)).to(tl.bfloat16).to(tl.float32)
+        sb = tl.fdiv(xb, 1.0 + tl.exp(-xb)).to(tl.bfloat16).to(tl.float32)
+        ha = (sa * ya).to(tl.bfloat16).to(tl.float32)
+        hb = (sb * yb).to(tl.bfloat16).to(tl.float32)
+        peak = tl.maximum(tl.max(tl.abs(ha), axis=0), tl.max(tl.abs(hb), axis=0))
+        p = peak.to(tl.uint32, bitcast=True)
+        p = ((p + 0x7FFF + ((p >> 16) & 1)) >> 16) << 16
+        scale = tl.maximum(p.to(tl.float32, bitcast=True) * 0.002232142857142857, 1e-12)
+        tl.store(scale_ptr + row, scale)
+        rcp = tl.div_rn(scale * 0.0 + 1.0, scale)
+        tl.store(q_ptr + row * K + a, _encode_e4m3(ha, scale, rcp))
+        tl.store(q_ptr + row * K + 8192 + b, _encode_e4m3(hb, scale, rcp), mask=mb)
+
 
 _silu_triton_ok: bool | None = None
+_silu_quant_ok: bool | None = None
+
+
+def _silu_quantize(mlp: Tensor, linear: FP8Linear):
+    """(bytes, (rows, 1) scales) of silu(gate) * up of an interleaved bf16 mlp output as linear.quantize_input makes them
+    from the bf16 product, or None (checked once against that path)."""
+    global _silu_quant_ok
+    k = mlp.shape[1] // 2
+    if _triton is None or _silu_quant_ok is False or not (8192 < k <= 9216) or k % 256 or mlp.shape[0] % ROW_ALIGNMENT or k != linear.in_features:
+        return None
+    def run(t):
+        q = torch.empty(t.shape[0], k, dtype=torch.uint8, device=t.device)
+        sc = torch.empty(t.shape[0], 1, dtype=torch.float32, device=t.device)
+        _silu_quantize_kernel[(t.shape[0],)](t.view(torch.int32), q, sc, K=k, TAIL=triton_pow2(k - 8192), num_warps=8, enable_fp_fusion=False)
+        return q.view(linear.weight.dtype), sc
+    if _silu_quant_ok is None:
+        if torch.cuda.is_current_stream_capturing():
+            return None
+        try:
+            g = torch.Generator(device=mlp.device).manual_seed(11)
+            probe = (torch.randn(256, 2 * k, device=mlp.device, generator=g)
+                     * torch.pow(10.0, 6.0 * torch.rand(256, 2 * k, device=mlp.device, generator=g) - 3.0)).to(torch.bfloat16)
+            ok = True
+            for case in (mlp, probe):
+                want_q, want_s = linear.quantize_input(_silu_mul_pair(case.view(torch.int32)).view(torch.float32).to(torch.bfloat16))
+                got_q, got_s = run(case)
+                ok = ok and bool((want_q.view(torch.uint8) == got_q.view(torch.uint8)).all()) and bool((want_s.view(torch.int32) == got_s.view(torch.int32)).all())
+        except Exception as error:
+            ok = False
+            print(f"Triton silu_quantize disabled: {error!r}", flush=True)
+        _silu_quant_ok = ok
+        if not ok:
+            return None
+    return run(mlp)
+
+
+def triton_pow2(n: int) -> int:
+    return 1 << (n - 1).bit_length()
 
 
 def _silu_mul_bf16(mlp: Tensor) -> Tensor | None:
@@ -640,7 +707,12 @@ class Block(nn.Module):
             attn = (qa, sa)
         else:
             attn = packed_attention(q, k, v.to(q.dtype), bounds, torch.float32 if fused else None)
-        if self.mlp_interleaved and fused and mlp.dtype == torch.bfloat16 and mlp.is_contiguous():
+        fused_q = None
+        if direct and self.mlp_interleaved and mlp.dtype == torch.bfloat16 and mlp.is_contiguous():
+            fused_q = _silu_quantize(mlp, self.mlp_out)
+        if fused_q is not None:
+            hidden = None
+        elif self.mlp_interleaved and fused and mlp.dtype == torch.bfloat16 and mlp.is_contiguous():
             hidden = _silu_mul_bf16(mlp)
             if hidden is None:
                 hidden = _silu_mul_pair(mlp.view(torch.int32)).view(torch.float32)
@@ -649,7 +721,7 @@ class Block(nn.Module):
             hidden = F.silu(gate_in) * up
         if direct:
             attn = self.attn_out(attn[0], attn)
-            hidden = self.mlp_out(hidden)
+            hidden = self.mlp_out(mlp, fused_q) if fused_q is not None else self.mlp_out(hidden)
         else:
             attn, hidden = self.attn_out(attn), self.mlp_out(hidden)
         bf16 = all(t.dtype == torch.bfloat16 and t.shape == x.shape and t.is_contiguous() for t in (x, gate, attn, hidden))
