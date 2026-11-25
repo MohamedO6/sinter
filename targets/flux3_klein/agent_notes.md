@@ -9,6 +9,9 @@
 - The harness loads the model once with `flux3.pipeline.Pipeline(dits, text_encoder, autoencoder)`. Then it calls
   `Pipeline.generate("distilled", prompt, [], width, height, 16, None, seed)` for each image and takes the returned
   PIL image. Keep both of these as they are. Everything behind them is yours to change.
+- Keep `Pipeline.start`, `Pipeline.step` and `Pipeline.decode` too, with the same arguments: the harness uses them
+  to run single steps. `generate` must stay the chain of them: `decode` of the tokens after 16 calls of `step`,
+  starting from `start`. `step` must keep calling `denoise_flow_map` with the two points of the schedule.
 - The short warm-up call of the full stage is `Pipeline.generate` with 2 steps, on the practice prompt of the kind.
 - The prompt upsampler and the safety checks are not used.
 - The images of this model are sensitive to rounding. In the harness's calibration, `torch.compile` on the

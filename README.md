@@ -48,7 +48,7 @@ A sampler of many steps makes small rounding differences larger, so a change tha
 
 - An originals run also chains the single steps of the original code and stores the state before every step and the final state, each under its own key next to the original images. It checks that the decode of the final state is the original image.
 - An evaluation job with `checks` (`harness/gpu/evaluate.py`) measures an arm, untimed, always against the original's stored states:
-  - the step check: a few steps chosen at random, each run from the original's state and compared with the original's next state. The error of a step is $\mathrm{rms}(c - o) / \mathrm{rms}(o - x)$, where $x$ is the given state, $o$ the original's result and $c$ the arm's. The bias is $|\mathrm{mean}(c - o)| / \mathrm{rms}(c - o)$.
+  - the step check: every step, each run from the original's state and compared with the original's next state. The error of a step is $\mathrm{rms}(c - o) / \mathrm{rms}(o - x)$, where $x$ is the given state, $o$ the original's result and $c$ the arm's. The bias is $|\mathrm{mean}(c - o)| / \mathrm{rms}(c - o)$.
   - the decode check: the decode of the original's final state, compared with the original image.
   - the loop check, on a few cases drawn at random after the last image: the arm's own image, compared with the decode of the chain of its own single steps. It shows what `generate` does that single steps do not, such as a step cache or fewer steps.
 

@@ -66,8 +66,7 @@ class Pipeline:
         dit = self.dit(model)
         cond = self.encode_references(references)
         h, w = latent_shape(height, width)
-        noise = torch.randn((h * w, IN_CHANNELS["image"]), generator=torch.Generator().manual_seed(seed))
-        noise = noise.to(torch.bfloat16).float().to(self.device)  # bf16 values, fp32 state across the Euler steps
+        noise = self.start(width, height, seed)
         ids = latent_ids(h, w, self.device)
         image = (noise, scaled_ids(ids))
 
@@ -80,6 +79,26 @@ class Pipeline:
             packed = pack([[text[0], cond, image], [text[1], cond, image]])
             tokens = denoise(dit, packed, schedule, guidance)
         return to_pil(self.autoencoder.decode(tokens, ids))
+
+    def start(self, width: int, height: int, seed: int) -> Tensor:
+        """The seeded noise: the image tokens before the first step."""
+        h, w = latent_shape(height, width)
+        noise = torch.randn((h * w, IN_CHANNELS["image"]), generator=torch.Generator().manual_seed(seed))
+        return noise.to(torch.bfloat16).float().to(self.device)  # bf16 values, fp32 state across the Euler steps
+
+    def step(self, model: str, prompt: str, width: int, height: int, steps: int, state: Tensor, index: int,
+             alpha: float = 16.0) -> Tensor:
+        """The image tokens after step ``index`` of ``steps``, from ``state``, the tokens before it: the sampler of
+        ``generate`` on the two points of its schedule around the step. Text to image with a flow map only."""
+        dit = self.dit(model)
+        h, w = latent_shape(height, width)
+        packed = pack([[self.text_encoder.encode(prompt), None, (state, scaled_ids(latent_ids(h, w, self.device)))]])
+        return denoise_flow_map(dit, packed, timesteps(steps, alpha)[index:index + 2])
+
+    def decode(self, state: Tensor, width: int, height: int) -> Image.Image:
+        """The image of the tokens after the last step."""
+        h, w = latent_shape(height, width)
+        return to_pil(self.autoencoder.decode(state, latent_ids(h, w, self.device)))
 
     def encode_references(self, references: list[Image.Image]) -> tuple[Tensor, Tensor] | None:
         if not references:

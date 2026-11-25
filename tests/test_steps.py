@@ -117,20 +117,22 @@ def test_fewer_steps_show_in_the_step_check(store, tmp_path):
     assert all(case["arm_steps"] == 7 and case["step"]["error"] > 0.03 for case in cases)
 
 
-def test_the_checks_change_no_run_and_pick_a_few_steps_and_cases_at_random(store, tmp_path):
+def test_the_checks_change_no_run_and_check_every_step_and_a_few_cases_at_random(store, tmp_path):
     candidate = calibration_code(tmp_path, "reorder")
     plain = evaluated(store, tmp_path, candidate)
     checked = evaluated(store, tmp_path, candidate, checks={}, practice_repeats=2)
     again = evaluated(store, tmp_path, candidate, checks={}, practice_repeats=2, passes=1)
+    few = evaluated(store, tmp_path, candidate, checks={"steps": 4}, practice_repeats=2)
+    more = evaluated(store, tmp_path, candidate, checks={"steps": 4}, practice_repeats=2, passes=1)
     assert "checks" not in plain
     assert [run["case"] for run in checked["runs"]] == ["p1", "p1", "p2", "p2", "p3", "p3", "hid1", "hid2", "hid3"]
     assert [run["seconds"] for run in checked["runs"][1::2][:3]] == pytest.approx([run["seconds"] for run in plain["runs"][:3]])
     cases = checked["checks"]["cases"]
-    assert len(cases) == 6 and all(len(case["step"]["steps"]) == 4 for case in cases)
+    steps = lambda arm: [[row["step"] for row in case["step"]["steps"]] for case in arm["checks"]["cases"]]
+    assert len(cases) == 6 and all(found == list(range(8)) for found in steps(checked))
     assert sum("loop" in case for case in cases) == 3
     assert checked["checks"]["seed"] != again["checks"]["seed"]
-    steps = lambda arm: [[row["step"] for row in case["step"]["steps"]] for case in arm["checks"]["cases"]]
-    assert steps(checked) != steps(again)
+    assert all(len(found) == 4 for found in steps(few)) and steps(few) != steps(more)
 
 
 def test_code_with_no_single_steps_is_measured_as_before(store, tmp_path):

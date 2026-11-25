@@ -174,7 +174,7 @@ class Campaign:
         """The single-step checks of the candidate in a test, for a target with step limits on this GPU type."""
         if not self.limits.steps:
             return {}
-        return {"checks": {"arms": ["candidate"], "steps": 4, "loop_cases": 3, "limits": asdict(self.limits)}}
+        return {"checks": {"arms": ["candidate"], "limits": asdict(self.limits)}}
 
     def practice_table(self, result: dict, times: str) -> str:
         steps = self.limits.steps

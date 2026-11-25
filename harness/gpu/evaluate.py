@@ -37,12 +37,13 @@ A job is a JSON object, and the file holds one job or a list of jobs:
   release_memory   true to return cached GPU memory after each image, for a GPU that is too small for two arms
   caches           {arm name: {"read": [store keys], "write": store key}}: the compile caches of the arms
   campaign         the id of the campaign that started the job, if any; it is only kept in the result
-  checks           {"arms": [...], "steps": 4, "loop_cases": 3, "limits": ...}: measures the single steps of these
-                   arms (evaluate), against the states that the originals run stored. "all" in place of a number checks
-                   every step or every case. With "limits", the limits of ``harness.compare``, only a case with an image
-                   outside the tight pixel limits is checked; without, every case is. A checked case gets:
-                   - the step check: ``steps`` steps of the case, chosen at random, each from the original's stored
-                     state, each compared with the original's next state (see ``step_error``);
+  checks           {"arms": [...], "steps": "all", "loop_cases": 3, "limits": ...}: measures the single steps of these
+                   arms (evaluate), against the states that the originals run stored. "all" checks every step or
+                   every case, and a number checks that many, chosen at random. With "limits", the limits of
+                   ``harness.compare``, only a case with an image outside the tight pixel limits is checked; without,
+                   every case is. A checked case gets:
+                   - the step check: ``steps`` steps of the case, each from the original's stored state, each
+                     compared with the original's next state (see ``step_error``);
                    - the decode check: the decode of the original's final state, compared with the original image;
                    - the loop check, on ``loop_cases`` cases drawn after the last image among the checked cases that
                      rule B can still pass: the arm's own image compared with the decode of the chain of its own single
@@ -93,7 +94,9 @@ DEFAULTS = {"groups": ["practice", "hidden"], "kinds": None, "practice_repeats":
             "short_warmup": [], "stop": None, "quick": [], "profile": None, "repeats": 2, "passes": 1,
             "load_timeout_s": 600,
             "generate_timeout_s": 300, "release_memory": False, "caches": {}, "checks": None}
-CHECKS = {"arms": ["candidate"], "steps": 4, "loop_cases": 3}
+# Every step is checked: the steps differ in how far a change of rounding moves them, and a test must not
+# depend on which steps it draws.
+CHECKS = {"arms": ["candidate"], "steps": "all", "loop_cases": 3}
 # Where Triton and PyTorch keep compiled kernels, under the home folder of an arm. The cache of the CUDA driver in
 # .nv is left out: it is about 200 MB, and a load is not faster with it.
 CACHE_FOLDERS = (".triton", ".cache")
