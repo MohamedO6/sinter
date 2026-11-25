@@ -31,7 +31,7 @@ class Target(Base):
         return image
 
     def steps(self, case: Case) -> int:
-        return self.model.STEPS
+        return self.model.STEPS if hasattr(self.pipeline, "step") else 0
 
     def start(self, case: Case) -> np.ndarray:
         return self.pipeline.start(case.prompt, case.seed, case.width, case.height)

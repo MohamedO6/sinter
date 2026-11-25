@@ -37,6 +37,17 @@ A job is a JSON object, and the file holds one job or a list of jobs:
   release_memory   true to return cached GPU memory after each image, for a GPU that is too small for two arms
   caches           {arm name: {"read": [store keys], "write": store key}}: the compile caches of the arms
   campaign         the id of the campaign that started the job, if any; it is only kept in the result
+  checks           {"arms": [...], "steps": 4, "loop_cases": 3}: measures the single steps of these arms (evaluate),
+                   against the states that the originals run stored. "all" in place of a number checks every step or
+                   every case. After the last timed image of a case, untimed, an arm runs:
+                   - the step check: ``steps`` steps of the case, chosen at random, each from the original's stored
+                     state, each compared with the original's next state (see ``step_error``);
+                   - the decode check: the decode of the original's final state, compared with the original image;
+                   - the loop check, on ``loop_cases`` cases chosen at random: the arm's own image compared with the
+                     decode of the chain of its own single steps from the original's first state.
+                   A random seed, new in each job, picks the steps and the cases, so the code under test cannot know
+                   them. The numbers go to ``checks`` of the arm in the result. A step that raises an error leaves the
+                   arm running; a crash or a timeout fails the arm as on an image.
 
 A compile cache holds the kernels that an arm compiled at load. With it, the next load of the same code compiles
 less. A cache never holds anything from a hidden prompt: a job with ``stop`` packs its caches before its first
@@ -47,7 +58,9 @@ import gzip
 import hashlib
 import io
 import json
+import math
 import os
+import secrets
 import sys
 import tarfile
 import tempfile
@@ -72,7 +85,8 @@ from harness.verdict import Rule, early_stop, gate, timed
 DEFAULTS = {"groups": ["practice", "hidden"], "kinds": None, "practice_repeats": 1, "save_images": ["candidate"],
             "short_warmup": [], "stop": None, "quick": [], "profile": None, "repeats": 2, "passes": 1,
             "load_timeout_s": 600,
-            "generate_timeout_s": 300, "release_memory": False, "caches": {}}
+            "generate_timeout_s": 300, "release_memory": False, "caches": {}, "checks": None}
+CHECKS = {"arms": ["candidate"], "steps": 4, "loop_cases": 3}
 # Where Triton and PyTorch keep compiled kernels, under the home folder of an arm. The cache of the CUDA driver in
 # .nv is left out: it is about 200 MB, and a load is not faster with it.
 CACHE_FOLDERS = (".triton", ".cache")
@@ -235,6 +249,64 @@ def store_states(arm: Arm, case: Case, steps: int, image: np.ndarray, job: dict,
     return chain
 
 
+def step_error(given: np.ndarray, original: np.ndarray, made: np.ndarray) -> dict:
+    """How far one step of the code under test is from the original's step, from the same state ``given``.
+
+    error: rms(made - original) / rms(original - given), the miss relative to the size of the step.
+    bias: |mean(made - original)| / rms(made - original), near 1 when the miss is a shift of every value, and 0
+    when the two are equal.
+    """
+    if made.shape != original.shape:
+        return {"error": math.inf, "bias": 0.0}
+    miss = made.astype(np.float64) - original
+    size, rms = np.sqrt(np.mean(np.square(original.astype(np.float64) - given))), np.sqrt(np.mean(np.square(miss)))
+    return {"error": float(rms / size) if size else (0.0 if rms == 0 else math.inf),
+            "bias": float(abs(np.mean(miss)) / rms) if rms else 0.0}
+
+
+def check_case(arm: Arm, case: Case, image: np.ndarray, original: np.ndarray, wanted: int | str, loop: bool,
+               seed: int, job: dict, store) -> dict:
+    """The step check of ``wanted`` steps, the decode check and, when ``loop``, the loop check of one case in one
+    arm. ``image`` is the arm's own image of the case, and ``original`` the original image. The fields are described
+    in the docstring of the module, under ``checks``."""
+    stored = lambda index: np.load(io.BytesIO(store.get(state_key(job["originals"], case, index))))
+    made = {"case": case.id}
+    if not store.exists(state_key(job["originals"], case, "chain")):
+        return made | {"error": "the originals run stored no states of this case"}
+    steps = json.loads(store.get(state_key(job["originals"], case, "chain")))["steps"]
+    offered = step_count(arm, case, job)
+    made |= {"steps": steps} | ({"arm_steps": offered} if offered != steps else {})
+    if not offered:
+        return made | {"error": "the code offers no single steps"}
+    rng = np.random.default_rng([seed, int(case_digest(case), 16)])
+    chosen = range(steps) if wanted == "all" else sorted(rng.choice(steps, min(wanted, steps), replace=False))
+    checked = []
+    for index in map(int, chosen):
+        given = stored(index)
+        state, error = ask(arm, {"op": "step", "case": asdict(case), "index": index}, job, given)
+        if error:
+            return made | {"error": error, "failed_step": index}
+        checked.append({"step": index} | step_error(given, stored(index + 1), state))
+    worst, biased = max(checked, key=lambda row: row["error"]), max(checked, key=lambda row: row["bias"])
+    made["step"] = {"error": worst["error"], "error_step": worst["step"], "bias": biased["bias"],
+                    "bias_step": biased["step"], "steps": checked}
+    decoded, error = ask(arm, {"op": "decode", "case": asdict(case)}, job, stored(steps))
+    if error:
+        return made | {"error": error}
+    made["decode"] = difference(decoded, original)
+    if loop:
+        state, error = stored(0), None
+        for index in range(steps):
+            state, error = ask(arm, {"op": "step", "case": asdict(case), "index": index}, job, state)
+            if error:
+                return made | {"error": error, "failed_step": index}
+        chained, error = ask(arm, {"op": "decode", "case": asdict(case)}, job, state)
+        if error:
+            return made | {"error": error}
+        made["loop"] = difference(image, chained) | {"same": bool(np.array_equal(image, chained))}
+    return made
+
+
 def summary(arm: Arm, load: dict | None, runs: list[dict], failed_in: str | None, public_log_bytes: int,
             warmup_seconds: float = 0.0) -> dict:
     """``warmup_seconds`` is the time of the short warm-ups. A practice image that warms a kind is in ``runs``."""
@@ -346,6 +418,15 @@ def evaluate(job: dict, store, workdir: Path) -> dict:
                                                           case.kind))
     else:
         order = practice + [case for case in cases if case.group == "hidden"] * job["passes"]
+    checks = None if job["checks"] is None else CHECKS | job["checks"]
+    checked = {arm.name: [] for arm in arms if checks and arm.name in checks["arms"]}
+    seed = secrets.randbits(63)
+    timed_at = {case.id: position for position, case in enumerate(order)
+                if case.group == "hidden" or position < len(practice)}  # the last timed image of each case
+    if checks:
+        measured = sorted({case.id for case in order if case.id in timed_at})
+        count = len(measured) if checks["loop_cases"] == "all" else min(checks["loop_cases"], len(measured))
+        looped = set(np.random.default_rng(seed).choice(measured, count, replace=False).tolist())
     for position, case in enumerate(order):
         alive = [arm for arm in arms if not failed_in[arm.name]]
         if failed_in[arms[0].name] or len(alive) < 2:  # nothing is left to compare with the first arm
@@ -375,6 +456,12 @@ def evaluate(job: dict, store, workdir: Path) -> dict:
                 runs[arm.name].append(run | {"case": case.id, "diff": difference(image, originals[case.id])})
             if arm.name in job["save_images"]:
                 kept[f"{job['out']}/images/{arm.name}/{case.id}.png"] = image
+            if arm.name in checked and timed_at[case.id] == position:
+                with spent("checks"):
+                    checked[arm.name].append(check_case(arm, case, image, originals[case.id], checks["steps"],
+                                                        case.id in looped, seed, job, store))
+                if arm.status != "ok":
+                    failed_in[arm.name] = where
         profiled = [c for c in practice if c.kind == job["profile"]][:1] if position == len(practice) - 1 else []
         if profiled and not any(failed_in.values()):
             profiles, profile_errors = profile_arms(arms, profiled[0], job)
@@ -403,6 +490,8 @@ def evaluate(job: dict, store, workdir: Path) -> dict:
             store.put(f"{job['out']}/profiles/{arm.name}.json", json.dumps(profile, indent=1).encode())
         if arm.name in profile_errors:
             result[arm.name]["profile_error"] = profile_errors[arm.name]
+        if arm.name in checked:
+            result[arm.name]["checks"] = {"seed": seed, "cases": checked[arm.name]}
     if stopped:
         result["candidate"]["stopped"] = stopped
     if packed is not None or "hidden" not in job["groups"]:
