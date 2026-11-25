@@ -7,9 +7,9 @@ from conftest import FAST, FAST_BUT_ONE_KIND_SLOW, FEWER_STEPS, HIDDEN, base_job
 
 from harness.adapter import starting_code
 from harness.campaign import Campaign
-from harness.compare import Limits
+from harness.compare import Limits, StepLimits
 from harness.gpu.evaluate import run_job
-from harness.verdict import Rule, decide, early_stop, gate, memory, speed, timed
+from harness.verdict import Rule, decide, early_stop, gate, hidden_report, memory, speed, timed
 
 RULE = Rule()
 LIMITS = Limits(mean=0.01, worst=0.5)
@@ -149,3 +149,66 @@ def test_a_test_that_stopped_after_the_quick_stage_says_so(store, tmp_path):
     made = decision(store, tmp_path, edited(tmp_path, "steps", *FEWER_STEPS), stop=STOP, quick=["1"])
     assert made["verdict"] == "rejected" and not made["practice"][0]["pass"]
     assert "the test stopped after the quick stage: an image differs from its original" in made["reasons"]
+
+
+STEPS = Limits(0.01, 0.5, StepLimits(error=0.01, bias=0.5, backstop_mean=1.0, backstop_worst=5.0))
+NEAR, FAR = {"mean": 0.0, "worst": 0.0}, {"mean": 0.3, "worst": 2.0}
+
+
+def stepped(*cases: tuple[str, str, dict, dict | None]) -> dict:
+    """A result with the single-step checks of the candidate. Each case is (id, group, diff of its image, its check)."""
+    arm = lambda seconds, diffs: {"status": "ok", "load_seconds": 1.0, "runs": [
+        {"case": case, "seconds": seconds, "diff": diff} for (case, *_), diff in zip(cases, diffs)]}
+    result = {"cases": [{"id": case, "group": group, "kind": str(index), "width": 8, "height": 8}
+                        for index, (case, group, _, _) in enumerate(cases)],
+              "arms": {"best": arm(1.0, [NEAR] * len(cases)), "candidate": arm(0.5, [diff for _, _, diff, _ in cases])}}
+    result["arms"]["candidate"]["checks"] = {"seed": 1, "cases": [check | {"case": case}
+                                                                  for case, _, _, check in cases if check]}
+    return result
+
+
+def check(error: float = 0.001, bias: float = 0.1, decode: dict = NEAR, **more) -> dict:
+    return {"steps": 8, "step": {"error": error, "error_step": 3, "bias": bias, "bias_step": 1, "steps": []},
+            "decode": decode} | more
+
+
+def test_rule_b_passes_an_image_outside_the_tight_limits_when_its_single_steps_pass():
+    result = stepped(("p1", "practice", FAR, check()), ("h1", "hidden", NEAR, None), ("h2", "hidden", FAR, check()))
+    made = decide(result, STEPS, RULE)
+    assert made["verdict"] == "kept" and made["correct"] == {"practice": True, "hidden": True}
+    assert made["rules"] == {"practice": {"A": 0, "B": 1, "failed": 0}, "hidden": {"A": 1, "B": 1, "failed": 0}}
+    row, = made["practice"]
+    assert row["rule"] == "B" and row["checks"] == {"failed": [], "step_error": 0.001, "step": 3, "bias": 0.1,
+                                                    "decode": NEAR}
+    assert shows_no_hidden_case(made) and "h2" not in json.dumps(made)
+    # Without step limits, the same result is judged by rule A alone, as for a target that has none.
+    plain = decide(result, LIMITS, RULE)
+    assert plain["correct"] == {"practice": False, "hidden": False} and "rules" not in plain
+    assert "rule" not in plain["practice"][0] and "an image of a hidden case differs from its original" in plain["reasons"]
+
+
+@pytest.mark.parametrize("bad, part", [
+    (check(error=0.05), "step"), (check(bias=0.9), "bias"), (check(decode=FAR), "decode"),
+    (check(loop=FAR | {"same": False}), "loop"), (check(arm_steps=7), "steps"), (check(error="x") | {"error": "boom"},
+                                                                                 "unchecked"), (None, "unchecked")])
+def test_rule_b_fails_a_case_on_any_part_of_it(bad, part):
+    made = decide(stepped(("p1", "practice", FAR, bad), ("h1", "hidden", NEAR, None)), STEPS, RULE)
+    assert made["correct"] == {"practice": False, "hidden": True} and made["practice"][0]["checks"]["failed"] == [part]
+    assert "an image of a practice case differs from its original, and its single steps do not pass the checks" \
+        in made["reasons"]
+
+
+def test_the_backstop_fails_an_image_far_from_its_original_and_hidden_cases_show_pass_or_fail_only():
+    result = stepped(("p1", "practice", NEAR, None), ("h1", "hidden", {"mean": 3.0, "worst": 30.0}, check()))
+    made = decide(result, STEPS, RULE)
+    assert made["correct"] == {"practice": True, "hidden": False} and made["practice"][0]["rule"] == "A"
+    assert "checks" not in made["practice"][0] and made["rules"]["hidden"] == {"A": 0, "B": 0, "failed": 1}
+    assert "backstop" not in json.dumps(made) and "h1" not in json.dumps(made)
+    assert [row["rule"] for row in hidden_report(result, STEPS)] == [None]
+
+
+def test_the_error_of_a_check_after_a_hidden_case_is_not_shown():
+    made = decide(stepped(("p1", "practice", FAR, check() | {"error": "secret", "late": True})), STEPS, RULE)
+    assert "secret" not in json.dumps(made)
+    made = decide(stepped(("p1", "practice", FAR, check() | {"error": "my bug"})), STEPS, RULE)
+    assert made["practice"][0]["checks"]["error"] == "my bug"
