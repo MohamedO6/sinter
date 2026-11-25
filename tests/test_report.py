@@ -60,7 +60,7 @@ def test_the_report_of_a_campaign_that_is_running(campaign, tmp_path):
     assert sorted(run["where"] for run in loaded["runs"]) == ["attempts"] * 5 + ["checks", "profiles"]
 
 
-def test_the_report_of_a_running_campaign_leaves_out_the_runs_after_the_last_save(campaign, tmp_path, capsys):
+def test_report_and_status_of_a_running_campaign_count_up_to_its_last_save(campaign, tmp_path, capsys):
     scripted(campaign, tmp_path, "out['quick'] = run('.harness/bin/test', '--quick', '1')")
     campaign.backup = lambda: None  # the store keeps the state of the first iteration, and gets the runs of the second
     scripted(campaign, tmp_path, f"edit({FAST[0]!r}, {FAST[1]!r})\n"
@@ -77,6 +77,12 @@ def test_the_report_of_a_running_campaign_leaves_out_the_runs_after_the_last_sav
     assert section(text, "KEPT") == ["KEPT     none"]
     agent = int(section(text, "ITERATION")[1].split("agent ")[1].split(" s")[0])
     assert agent >= 0
+
+    main(["status", "--campaign", "fake-1", "--local", "--store", str(campaign.store.root)])
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[1] == ("attempts: 0 kept, 0 rejected, 0 unfinished, 0 error; after the last save: 1 kept, 0 rejected, "
+                        "0 unfinished, 0 error; evaluations in a row with no kept change: 1 of 2")
+    assert lines[3].startswith("campaign fake-1: 1 iterations, 0 kept") and len(lines) == 4
 
 
 def test_the_report_of_a_finished_campaign_compares_with_another(campaign, tmp_path, capsys):

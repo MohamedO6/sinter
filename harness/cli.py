@@ -140,11 +140,11 @@ def stored_state(args, campaign_id: str) -> dict:
 
 
 def evidence(state: dict, store) -> str:
-    """The kept changes of a campaign, with the measurement of each."""
+    """The kept changes of a campaign up to its last save, with the measurement of each."""
     lines = [f"campaign {state['id']}: {state['iterations']} iterations, {state['kept']} kept, "
              f"GPU ${state['gpu_dollars']:.2f}, agent ${state['agent_dollars']:.2f}"]
     for record in sorted(attempts(store, state["target"]), key=lambda record: record["created"]):
-        if record["campaign"] == state["id"] and record["verdict"] == "kept":
+        if record["campaign"] == state["id"] and record["verdict"] == "kept" and report.saved(state, None, record):
             speed = record["decision"]["speed"]
             lines.append(f"- {record['commit'][:8]} {record['hypothesis']}: {speed['improvement']:.1%} faster, "
                          f"attempt {record['id']}")
@@ -160,8 +160,12 @@ def status(args) -> None:
     state = stored_state(args, args.campaign)
     store, caps = open_store(args.store or store_uri()), state["caps"]
     mine = [record for record in attempts(store, state["target"]) if record["campaign"] == state["id"]]
-    counts = ", ".join(f"{sum(record['verdict'] == verdict for record in mine)} {verdict}"
-                       for verdict in ("kept", "rejected", "unfinished", "error"))
+    newer = [record for record in mine if not report.saved(state, None, record)]
+    count = lambda records: ", ".join(f"{sum(record['verdict'] == verdict for record in records)} {verdict}"
+                                      for verdict in ("kept", "rejected", "unfinished", "error"))
+    counts = count([record for record in mine if record not in newer])
+    if newer:  # the iteration in progress, which the saved state does not count yet
+        counts += f"; after the last save: {count(newer)}"
     print(f"{'stopped: ' + state['stopped'] if state['stopped'] else 'not stopped'}; saved {state['saved']}")
     if state["host"] == "modal-cpu":
         sandbox = hosts.find(state["id"])
