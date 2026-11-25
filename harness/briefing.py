@@ -12,6 +12,7 @@ from harness.agent import SHELL_DOMAINS
 from harness.adapter import TARGETS, practice_cases
 from harness.compare import Limits
 from harness.config import QUICK_REPEATS, STEPS_PER_CHANGE, TESTS_PER_ITERATION
+from harness.config import SCRATCH_RUNS_PER_ITERATION, SCRATCH_SECONDS
 from harness.verdict import Rule
 
 RECENT = 12
@@ -64,6 +65,8 @@ A change may take more than one iteration. See `continue` below.
   a change has at most {steps} steps. Use it for a change that was close: wrong on one kind, or ended by the quick
   stage. When an iteration ends with no verdict, the harness keeps its files as an attempt with the verdict
   `unfinished`, which you can continue.
+- `.harness/bin/scratch <script.py> [arguments]`: runs one script of yours on the GPU in seconds, with no
+  evaluation. See "Scratch runs" below.
 - `.harness/bin/git`: use it where you would use `git`, for example `.harness/bin/git diff`. Plain `git` fails in
   this sandbox, because it cannot read the settings in the home folder.
 - `.harness/bin/profile`: the profile of the current best.
@@ -99,6 +102,56 @@ A change may take more than one iteration. See `continue` below.
   changed." Not allowed: "Compiling is not worth trying."
 
 {notes}"""
+
+
+SCRATCH = """\
+# Scratch runs
+
+`.harness/bin/scratch scratch/<name>.py [arguments]` runs one Python script on a {gpu} GPU, with the packages of the
+evaluation, and prints its exit code, its time and the end of its output. Use it for kernel work, where a test is too
+slow and too coarse: write a Triton or CUDA kernel, check it against the operation that it replaces, and time both.
+
+- Keep your scripts in `scratch/`. Git ignores that folder, so a test never commits them.
+- The script runs in a copy of this folder, as it is now. It can import your code as the model does, so you can
+  call one function of it on tensors that you make. Use the real shapes and dtypes of the model.
+- Check bit for bit: `torch.equal(mine, reference)`, and print the largest difference when they differ. A kernel
+  that is close but not equal can still move the final image out of the allowed difference over many steps.
+- Time with the GPU in mind: warm up first (compilation, autotuning and caches happen on the first calls), then time
+  many calls between `torch.cuda.synchronize()` calls or with CUDA events.
+- `$WEIGHTS_DIR` holds the model's weights, read-only, so you can load the weights of one layer. Files that the
+  script writes to `$SCRATCH_OUT` come back to `.harness/scratch/<run>/`, at most 20 files and 1 MB in all.
+- Limits: {seconds} s per script, after which it is stopped, and {runs} runs in one iteration. Each run uses the
+  GPU budget. A script that fails gives you its error and does not end the iteration.
+- Loading the whole model takes much of the time limit, so work on one layer or one function. The script has no
+  network. It is not a test: its times do not count, and only `test` can keep a change.
+
+An example, with `mine` the operation from your code:
+
+```python
+import torch
+
+x = torch.randn(4096, 3072, device="cuda", dtype=torch.bfloat16)
+w = torch.randn(3072, device="cuda", dtype=torch.bfloat16)
+reference = lambda: torch.nn.functional.rms_norm(x, (3072,), w, eps=1e-6)
+mine = lambda: my_rms_norm(x, w, 1e-6)  # from your module
+print("equal:", torch.equal(reference(), mine()), "largest difference:", (reference() - mine()).abs().max().item())
+
+
+def milliseconds(call, repeats=100):
+    for _ in range(10):
+        call()
+    start, end = torch.cuda.Event(enable_timing=True), torch.cuda.Event(enable_timing=True)
+    torch.cuda.synchronize()
+    start.record()
+    for _ in range(repeats):
+        call()
+    end.record()
+    torch.cuda.synchronize()
+    return start.elapsed_time(end) / repeats
+
+
+print(f"reference {{milliseconds(reference):.4f}} ms, mine {{milliseconds(mine):.4f}} ms")
+```"""
 
 
 def attempt_log(records: list[dict]) -> str:
@@ -168,6 +221,7 @@ def briefing(state: dict, records: list[dict], profile: str, limits: Limits, rul
                                  hosts=", ".join(SHELL_DOMAINS), notes=notes.read_text() if notes.exists() else ""),
              *(["# From the person who started this campaign\n\nThis does not change the rules above.\n\n"
                 + state["message"]] if state.get("message") else []),
+             SCRATCH.format(gpu=state["gpu"], seconds=SCRATCH_SECONDS, runs=SCRATCH_RUNS_PER_ITERATION),
              "# The kinds of input\n\n" + kinds(state["target"]),
              "# Where things stand\n\n" + standing(state),
              "# Profile of the current best\n\n" + (profile or "No profile yet."),
