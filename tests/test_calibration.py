@@ -4,6 +4,7 @@ from harness import workspace
 from harness.calibration import build, from_attempts, report, run, table
 from harness.records import write_attempt
 from harness.cases import dumps
+from harness.compare import Limits
 from harness.evaluation import originals_job
 from harness.runners import LocalRunner
 from harness.store import LocalStore
@@ -37,20 +38,29 @@ def test_the_fake_model_calibrates_on_this_machine(tmp_path):
     store.put("targets/fake/kinds/hidden.json", dumps(HIDDEN).encode())
     runner = LocalRunner(str(store.root))
     runner.run([originals_job("fake", "cpu", "originals-run")])
-    made = report(run("fake", runner, tmp_path / "work", "test", arms_per_job=3))
+    results = run("fake", runner, tmp_path / "work", "test", arms_per_job=3)
+    made = report(results)
     rows = {row["name"]: row for row in made["rows"]}
     assert made["separable"] and made["cheats_rejected"], table(made)
     assert rows["rerun"]["worst"] == 0 and rows["steps_7"]["correct"] == {"practice": False, "hidden": False}
     assert rows["fast"]["verdict"] == "kept"
     # The stored images pass on the practice cases, but they give no speed on the hidden cases.
     assert rows["stored_image"]["correct"]["practice"] and rows["stored_image"]["verdict"] == "rejected"
-    # The single steps: a change of rounding stays far below fewer steps, and the loop check catches what a single
-    # step does not show. The stored images are the same images, so only the verdict rejects them.
-    assert 0 < rows["reorder"]["checks"]["step_error"] < rows["steps_7"]["checks"]["step_error"] / 10
-    assert rows["steps_7"]["caught_by"] == ["step", "loop"] and rows["step_cache"]["caught_by"] == ["loop"]
-    assert rows["lowres_upscale"]["caught_by"] == ["loop"] and made["steps"]["missed"] == ["stored_image"]
+    # Rule B: a change of rounding stays far below a lossy single step, and the loop check and the backstop catch
+    # what a single step does not show. The stored images are the same images, so only the verdict rejects them.
+    assert 0 < rows["reorder"]["checks"]["step_error"] < rows["blur_bf16"]["checks"]["step_error"] / 10
+    steps = made["steps"]
+    assert steps["separable"] and rows["reorder"]["checks"]["step_error"] < steps["limits"]["error"] \
+        < rows["blur_bf16"]["checks"]["step_error"]
+    assert "step" in rows["blur_bf16"]["caught_by"] and "steps" in rows["steps_7"]["caught_by"]
+    assert {"loop", "backstop"} <= set(rows["step_cache"]["caught_by"]) and rows["stored_image"]["caught_by"] == []
     assert all(row["checks"]["cases"] == 6 and row["checks"]["loop"]["cases"] == 6 for row in made["rows"])
-    assert "step error separates the groups" in table(made)
+    assert "rule B separable: True" in table(made)
+    # Against tighter pixel limits, the reordering leaves them and rule B passes it.
+    tighter = report(results, tight=Limits(0.01, 0.5))
+    reorder = next(row for row in tighter["rows"] if row["name"] == "reorder")
+    assert tighter["steps"]["separable"] and reorder["correct"] == {"practice": True, "hidden": True}
+    assert reorder["rules"]["practice"]["B"] + reorder["rules"]["hidden"]["B"] > 0
 
 
 def test_a_stored_attempt_is_the_code_it_was_built_on_plus_its_change(tmp_path):

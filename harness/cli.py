@@ -2,7 +2,8 @@
 
   harness weights   --target T                  put the weights on the Modal volume
   harness originals --target T                  make the original images
-  harness calibrate --target T                  run the calibration candidates and print the allowed difference
+  harness calibrate --target T                  run the calibration candidates and print the allowed difference and
+                                                the step limits
   harness submit    --target T --candidate DIR  evaluate one candidate and print the verdict
   harness profile   --target T                  profile the starting code, or the folder given with --candidate
                     --load                      profile the load, and not an image
@@ -27,6 +28,7 @@ from pathlib import Path
 from harness import calibration, hosts, report, smoke
 from harness.adapter import TARGETS, starting_code
 from harness.campaign import Campaign, scratch
+from harness.compare import Limits
 from harness.config import CAMPAIGNS, load_env, store_uri
 from harness.export import code_patches, export_branch
 from harness.evaluation import evaluation_job, limits, originals_job, read_result
@@ -117,15 +119,25 @@ def calibrate(args) -> None:
         with scratch() as workdir:  # an arm that runs as another user must read the candidates
             results = calibration.run(args.target, run_on, Path(workdir), new_id(), args.arms_per_job,
                                       args.only and args.only.split(","), extra, **options(args))
-    made = calibration.report(results)
+    path = TARGETS / args.target / "limits.json"
+    known = json.loads(path.read_text()) if path.exists() else {}
+    if args.write_steps and run_on.gpu not in known:
+        raise SystemExit(f"--write-steps keeps the pixel limits of {run_on.gpu}, and {path} has none. Use --write.")
+    made = calibration.report(results, tight=Limits.of(known[run_on.gpu]) if args.write_steps else None)
     print(calibration.table(made))
+    steps = made["steps"]["limits"] if made["steps"] and made["steps"]["separable"] else None
     if args.write:
         if not (made["separable"] and made["cheats_rejected"]):
             raise SystemExit("No limits were written: the candidates do not separate.")
-        path = TARGETS / args.target / "limits.json"
-        known = json.loads(path.read_text()) if path.exists() else {}
-        path.write_text(json.dumps(known | {run_on.gpu: made["limits"]}, indent=2) + "\n")
-        print(f"wrote the limits of {run_on.gpu} to {path}")
+        path.write_text(json.dumps(known | {run_on.gpu: made["limits"] | ({"steps": steps} if steps else {})},
+                                   indent=2) + "\n")
+        print(f"wrote the limits of {run_on.gpu} to {path}" + ("" if steps else ", with no step limits: rule B does "
+                                                                                 "not separate the candidates"))
+    elif args.write_steps:
+        if not steps:
+            raise SystemExit("No step limits were written: rule B does not separate the candidates.")
+        path.write_text(json.dumps(known | {run_on.gpu: known[run_on.gpu] | {"steps": steps}}, indent=2) + "\n")
+        print(f"wrote the step limits of {run_on.gpu} to {path}, and kept its pixel limits")
 
 
 def stored_state(args, campaign_id: str) -> dict:
@@ -307,7 +319,10 @@ def main(argv: list[str] | None = None) -> None:
     sub.add_argument("--reuse", help="the id of an earlier calibration run: report on it and run nothing")
     sub.add_argument("--attempt", action="append", default=[], metavar="GROUP:ID",
                      help="also a stored attempt of a past campaign, as a candidate of this group; repeatable")
-    sub.add_argument("--write", action="store_true", help="write the limits to the target's limits.json")
+    sub.add_argument("--write", action="store_true", help="write the limits to the target's limits.json, with the "
+                                                          "step limits when rule B separates the candidates")
+    sub.add_argument("--write-steps", action="store_true", help="write only the step limits, derived against the "
+                                                                "pixel limits that limits.json holds, and keep those")
     sub = command("campaign", campaign, target=False)
     sub.add_argument("--host", choices=list(hosts.HOSTS), default="laptop",
                      help="where the campaign loop and the agent run")

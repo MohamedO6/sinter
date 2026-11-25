@@ -1,4 +1,5 @@
 import json
+import re
 
 from conftest import FAST, HIDDEN, edited
 
@@ -39,3 +40,23 @@ def test_a_campaign_on_another_host_is_put_in_the_store_and_continued_from_it(tm
     assert "stopped: 0 iterations are done" in out and "caps: GPU $1.00, agent $2.00, 3 hours" in out
     state = json.loads(LocalStore(tmp_path / "store").get(f"campaigns/{campaign_id}/state.json"))
     assert state["host"] == "modal-cpu" and state["message"] == "Try it."
+
+
+def test_calibrate_writes_the_step_limits_of_a_stored_run_and_keeps_the_pixel_limits(tmp_path, capsys, monkeypatch):
+    store = LocalStore(tmp_path / "store")
+    store.put("targets/fake/kinds/hidden.json", dumps(HIDDEN).encode())
+    limits = tmp_path / "targets" / "fake" / "limits.json"
+    limits.parent.mkdir(parents=True)
+    limits.write_text(json.dumps({"cpu": {"mean": 0.01, "worst": 0.5}, "B200": {"mean": 1.0, "worst": 2.0}}))
+    monkeypatch.setattr("harness.cli.TARGETS", tmp_path / "targets")
+    common = ["--target", "fake", "--local", "--store", str(store.root)]
+    main(["originals", *common])
+    main(["calibrate", *common, "--arms-per-job", "9"])
+    run_id = re.search(r"run id (\S+)", capsys.readouterr().out).group(1)
+    main(["calibrate", *common, "--reuse", run_id, "--write-steps"])
+    assert "rule B separable: True" in capsys.readouterr().out
+    written = json.loads(limits.read_text())
+    assert written["B200"] == {"mean": 1.0, "worst": 2.0} and written["cpu"]["mean"] == 0.01
+    assert set(written["cpu"]["steps"]) == {"error", "bias", "backstop_mean", "backstop_worst"}
+    main(["calibrate", *common, "--reuse", run_id, "--write"])
+    assert json.loads(limits.read_text())["cpu"]["mean"] > 0.01  # the pixel limits of this run
