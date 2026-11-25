@@ -14,6 +14,7 @@
   harness report    --campaign ID               what happened in a campaign: outcomes, times, costs and tests
                     --compare ID                and the time per image of its final best against another's
   harness stop      --campaign ID               end the sandbox of a campaign
+  harness smoke     --host H                    one iteration on the fake target with the real agent: PASS or FAIL
   harness export    --campaign ID               put the kept commits of a campaign on a branch of this repository
 """
 
@@ -23,7 +24,7 @@ import statistics
 import tempfile
 from pathlib import Path
 
-from harness import calibration, hosts, report
+from harness import calibration, hosts, report, smoke
 from harness.adapter import TARGETS, starting_code
 from harness.campaign import Campaign
 from harness.config import CAMPAIGNS, load_env, store_uri
@@ -163,6 +164,12 @@ def report_command(args) -> None:
     print(report.text(report.load(store, state["id"]), other))
 
 
+def smoke_command(args) -> None:
+    ok, text = smoke.run(args.host, args.store, args.model)
+    print(text)
+    raise SystemExit(0 if ok else 1)
+
+
 def stop(args) -> None:
     print("The sandbox is stopped." if hosts.stop(args.campaign) else "No sandbox of this campaign is running.")
     print(f"Continue the campaign with: harness campaign --host modal-cpu --resume {args.campaign}")
@@ -298,6 +305,9 @@ def main(argv: list[str] | None = None) -> None:
     sub = command("report", report_command, target=False)
     sub.add_argument("--campaign", metavar="ID", required=True)
     sub.add_argument("--compare", metavar="ID", help="a second campaign, to compare the final bests")
+    sub = command("smoke", smoke_command, target=False)
+    sub.add_argument("--host", choices=list(hosts.HOSTS), default="laptop", help="where the loop and the agent run")
+    sub.add_argument("--model", help="the model of the agent; the default is Claude Code's own default")
     command("stop", stop, target=False).add_argument("--campaign", metavar="ID", required=True)
     sub = command("export", export, target=False)
     sub.add_argument("--campaign", metavar="ID", help="the campaign, read from the store")
