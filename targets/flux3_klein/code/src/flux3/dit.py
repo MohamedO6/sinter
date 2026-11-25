@@ -297,6 +297,36 @@ if _triton is not None:
         tl.store(out_ptr + offsets, (lo | (hi << 16)).to(tl.int32, bitcast=True), mask=mask)
 
 
+    # _norm_rope_fused_kernel on the raw tensor-wise product of the FP8 GEMM: the row scale sa[pos] and the column
+    # scale sw[head, 2 pair] are applied in fp32 before the norm, and the plain fp32 sum of squares gives the rms.
+    @_triton.jit
+    def _norm_rope_raw_kernel(w_ptr, sa_ptr, sw_ptr, s_ptr, f_ptr, out_ptr, H, HP: tl.constexpr, P: tl.constexpr):
+        pos = tl.program_id(0)
+        hh = (tl.program_id(1) * HP + tl.arange(0, HP))[:, None]
+        pp = tl.arange(0, P)[None, :]
+        mask = hh < H
+        offsets = pos * H * P + hh * P + pp
+        w = tl.load(w_ptr + offsets, mask=mask, other=0).to(tl.uint32, bitcast=True)
+        row = tl.load(sa_ptr + pos)
+        c0 = tl.load(sw_ptr + hh * (2 * P) + pp * 2, mask=mask, other=0.0) * row
+        c1 = tl.load(sw_ptr + hh * (2 * P) + pp * 2 + 1, mask=mask, other=0.0) * row
+        s0 = tl.load(s_ptr + pp * 2)
+        s1 = tl.load(s_ptr + pp * 2 + 1)
+        fb = f_ptr + pos * P * 4 + pp * 4
+        f00, f01, f10, f11 = tl.load(fb), tl.load(fb + 1), tl.load(fb + 2), tl.load(fb + 3)
+        x0 = (w << 16).to(tl.float32, bitcast=True) * c0
+        x1 = (w & 0xFFFF0000).to(tl.float32, bitcast=True) * c1
+        t = tl.sum(x0 * x0 + x1 * x1, axis=1)[:, None]
+        r = tl.math.rsqrt(t * 0.0078125 + 1e-6)
+        a = (x0 * r) * s0
+        b = (x1 * r) * s1
+        o0 = f00 * a + f01 * b
+        o1 = f10 * a + f11 * b
+        lo = o0.to(tl.bfloat16).to(tl.uint16, bitcast=True).to(tl.uint32)
+        hi = o1.to(tl.bfloat16).to(tl.uint16, bitcast=True).to(tl.uint32)
+        tl.store(out_ptr + offsets, (lo | (hi << 16)).to(tl.int32, bitcast=True), mask=mask)
+
+
 _norm_rotate_checked: dict[int, bool] = {}  # head dim -> the Triton kernel gave the bits of the jiterator kernel
 
 
@@ -369,6 +399,19 @@ def _scale_bits(scale: Tensor, d: int) -> Tensor:
     if not torch.cuda.is_current_stream_capturing():
         _scale_bits_cache[key] = (scale, bits)
     return bits
+
+
+def rmsnorm_rope_raw(raw: Tensor, row_scale: Tensor, col_scale: Tensor, scale: Tensor, freqs: Tensor, heads: int) -> Tensor:
+    """rmsnorm_rope of the scaled product, from the raw (L, heads * 128) bf16 GEMM output; returns (1, heads, L, 128)."""
+    l = raw.shape[0]
+    freqs = freqs.float()
+    i32 = torch.int32
+    s = _scale_bits(scale, 128).view(torch.float32)
+    out = torch.empty(1, l, heads, 64, dtype=i32, device=raw.device)
+    block = 4 if heads % 4 == 0 else _triton.next_power_of_2(heads)
+    _norm_rope_raw_kernel[(l, -(-heads // block))](raw.view(i32), row_scale, col_scale, s, freqs.view(torch.float32)[0, 0], out, heads,
+                                                  HP=block, P=64, num_warps=1, enable_fp_fusion=False)
+    return out.view(torch.bfloat16).transpose(1, 2)
 
 
 def rmsnorm_rope(x: Tensor, scale: Tensor, freqs: Tensor, eps: float = 1e-6) -> Tensor:
@@ -751,14 +794,23 @@ class Block(nn.Module):
                 shared = self.q_proj.quantize_input(x_mod)
             raw_ok = (self.mlp_interleaved and _triton is not None and x.shape[0] % ROW_ALIGNMENT == 0 and shared[0].shape[0] == x.shape[0]
                       and self.mlp_in.out_features % 256 == 0 and self.mlp_in.in_features % 256 == 0 and x.is_cuda and not _silu_raw_off)
-            q_raw, k_raw, v_raw = (p(x_mod, shared) for p in projections[:3])
+            v_raw = self.v_proj(x_mod, shared)
+            if raw_ok and self.q_proj.out_features == self.k_proj.out_features == self.heads * 128 and freqs.shape[-3:] == (64, 2, 2) and freqs.dtype == torch.float32 and freqs.is_contiguous():
+                q_raw = k_raw = None
+                q = rmsnorm_rope_raw(self.q_proj.forward_raw(shared[0]), shared[1], self.q_proj.weight_scale,
+                                     self.norm.query_norm.scale, freqs, self.heads)
+                k = rmsnorm_rope_raw(self.k_proj.forward_raw(shared[0]), shared[1], self.k_proj.weight_scale,
+                                     self.norm.key_norm.scale, freqs, self.heads)
+            else:
+                q_raw, k_raw = self.q_proj(x_mod, shared), self.k_proj(x_mod, shared)
             mlp = self.mlp_in.forward_raw(shared[0]) if raw_ok else self.mlp_in(x_mod, shared)
             mlp_raw = raw_ok
         else:
             x_mod = layernorm_modulation(x, scale, shift, mod[3:])
             q_raw, k_raw, v_raw, mlp = (p(x_mod) for p in projections)
             mlp_raw = False
-        q, k = self.norm(split(q_raw), split(k_raw), freqs)
+        if q_raw is not None:
+            q, k = self.norm(split(q_raw), split(k_raw), freqs)
         v = split(v_raw)
         fused = x.is_cuda and x.numel() > 0 and isinstance(self.attn_out, FP8Linear) and isinstance(self.mlp_out, FP8Linear)
         # the bf16 values in fp32, which the FP8 linear quantizes without a cast pass
