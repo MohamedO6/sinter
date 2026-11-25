@@ -1,0 +1,10 @@
+--- a/fakemodel.py
++++ b/fakemodel.py
+@@ -46,6 +46,6 @@ def blur(x: np.ndarray) -> np.ndarray:
+         above, below = x[max(row - 1, 0)], x[min(row + 1, last)]
+         left, right = np.roll(x[row], 1, axis=0), np.roll(x[row], -1, axis=0)
+         for _ in range(4):  # the same row, computed four times
+-            out[row] = (x[row] + above + below + left + right) / 5
++            out[row] = (left + right + above + below + x[row]) / 5
+             WORK[0] += x.shape[1]
+     return out

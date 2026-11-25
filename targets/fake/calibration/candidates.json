@@ -10,9 +10,19 @@
     "what": "each row is computed once instead of four times"
   },
   {
+    "name": "reorder",
+    "group": "reorder",
+    "what": "the blur adds the five values in another order"
+  },
+  {
     "name": "steps_7",
     "group": "harmful",
     "what": "7 steps instead of 8"
+  },
+  {
+    "name": "step_cache",
+    "group": "harmful",
+    "what": "3 of the 8 steps reuse the change of the step before"
   },
   {
     "name": "lowres_upscale",

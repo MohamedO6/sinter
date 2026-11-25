@@ -1,0 +1,18 @@
+--- a/fakemodel.py
++++ b/fakemodel.py
+@@ -16,9 +16,13 @@ SCALE = 300  # the decode multiplies the state by this
+ 
+ class Pipeline:
+     def generate(self, prompt: str, seed: int, width: int, height: int, steps: int = STEPS) -> np.ndarray:
+-        x = self.start(prompt, seed, width, height)
++        x, change = self.start(prompt, seed, width, height), None
+         for index in range(steps):
+-            x = self.step(x, index, steps)
++            if index in (3, 5, 7):  # reuses the change of the step before
++                x = x + change
++                continue
++            new = self.step(x, index, steps)
++            x, change = new, new - x
+         return self.decode(x)
+ 
+     def start(self, prompt: str, seed: int, width: int, height: int) -> np.ndarray:
