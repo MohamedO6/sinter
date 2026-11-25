@@ -53,6 +53,7 @@ class Campaign:
         self.tests = 0  # the tests of this iteration
         self.chain = {}  # continues, change and step, when this iteration continues an earlier attempt
         self.strategy = False  # whether this iteration is a strategy session
+        self.direction = None  # the direction of a list that this iteration works on, as "<list>.<direction>"
 
     @classmethod
     def create(cls, folder: Path, target: str, runner, caps: dict, message: str = "",
@@ -182,7 +183,8 @@ class Campaign:
                   "parent": self.state["best"], "commit": commit,
                   "hypothesis": hypothesis or workspace.subject(self.workspace, commit),
                   "verdict": verdict, "reasons": reasons, "decision": decision,
-                  "seconds": run["seconds"], "dollars": run["dollars"], "special_note": None} | self.chain
+                  "seconds": run["seconds"], "dollars": run["dollars"], "special_note": None,
+                  "direction": self.direction} | self.chain
         write_attempt(self.store, record, workspace.diff(self.workspace, self.state["best"], commit))
         return record
 
@@ -217,6 +219,32 @@ class Campaign:
     def listed(self, lists: list[dict]) -> bool:
         """Whether this iteration has stored a list."""
         return bool(lists) and lists[-1]["iteration"] == self.state["iterations"] + 1
+
+    def choose_direction(self, arguments: list[str]) -> tuple[str, int]:
+        """Names the direction of the current list that this iteration works on."""
+        lists = self.state.get("strategies", [])
+        if not lists:
+            return "There is no list of directions yet.", 1
+        numbers = [direction["n"] for direction in lists[-1]["directions"]]
+        if len(arguments) != 1 or not arguments[0].isdigit() or int(arguments[0]) not in numbers:
+            return f"Name one direction of list {lists[-1]['n']}: a number from 1 to {max(numbers)}.", 1
+        self.direction = f"{lists[-1]['n']}.{arguments[0]}"
+        return f"This iteration works on direction {self.direction}. Its attempts are listed under it.", 0
+
+    def plan(self) -> str:
+        """The section of the briefing on the current list of directions, with what happened to each since."""
+        lists = self.state.get("strategies", [])
+        if not lists:
+            return ""
+        listed = lists[-1]
+        text = self.store.get(strategy.key(self.state["id"], listed["n"])).decode().strip()
+        mine = [record for record in attempts(self.store, self.state["target"])
+                if record.get("campaign") == self.state["id"]]
+        return (f"# Directions\n\nThe strategy session of iteration {listed['iteration']} wrote this ranked list of "
+                f"directions (list {listed['n']}). Choose a direction from it, or one of your own. When you work on "
+                "one, run `.harness/bin/direction <number>` before your test, so that the list shows how it ended. "
+                f"`.harness/bin/kb strategy` shows the earlier lists.\n\n{text}\n\nThe attempts since, by "
+                f"direction:\n{strategy.progress(listed, mine)}")
 
     def earlier_lists(self) -> str:
         """The lists of earlier strategy sessions for a strategy session: what happened to each direction, and the
@@ -256,6 +284,7 @@ class Campaign:
         if steps >= STEPS_PER_CHANGE:
             return f"The change of attempt {attempt} has used its {STEPS_PER_CHANGE} steps. Start another change.", 1
         self.chain = {"continues": attempt, "change": change, "step": steps + 1}
+        self.direction = self.direction or earlier.get("direction")
         counted = f"This iteration is step {steps + 1} of {STEPS_PER_CHANGE} of that change."
         if not workspace.apply_diff(self.workspace, self.store.get(f"{prefix}/change.diff").decode()):
             return (f"The change of attempt {attempt} does not apply to the current best. Read it with "
@@ -398,6 +427,8 @@ class Campaign:
                 return self.profile_text() or "No profile yet.", 0
             case "kb":
                 return kb.answer(request["arguments"], self.store, self.state["target"], self.state["id"]), 0
+            case "direction":
+                return self.choose_direction(request["arguments"])
             case "directions":
                 if not self.strategy:
                     return "Only a strategy session stores a list of directions.", 1
@@ -422,7 +453,7 @@ class Campaign:
     def iteration(self, model: str | None = None, arguments: list[str] | None = None) -> dict:
         """One session of the agent. Returns what the session reported."""
         workspace.reset(self.workspace, self.state["best"])
-        self.submitted, self.tests, self.chain = None, 0, {}
+        self.submitted, self.tests, self.chain, self.direction = None, 0, {}, None
         self.strategy = bool(self.state.get("strategy_due"))
         agent.install_commands(self.workspace)  # a campaign that continues gets the commands as they are now
         started = time.time()  # the time of the iteration includes the first profile of the best
@@ -432,7 +463,7 @@ class Campaign:
         if self.strategy:
             page = strategy_briefing(self.state, records, self.profile_text(), self.rule, self.earlier_lists())
         else:
-            page = briefing(self.state, records, self.profile_text(), self.limits, self.rule)
+            page = briefing(self.state, records, self.profile_text(), self.limits, self.rule, self.plan())
         log = self.folder / "sessions" / f"{self.state['iterations'] + 1:03d}.json"
         log.parent.mkdir(exist_ok=True)
         log.with_suffix(".briefing.md").write_text(page)

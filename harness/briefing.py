@@ -158,7 +158,8 @@ def packages(target: str) -> str:
     return ", ".join(json.loads(runtime.read_text())["pip"]) if runtime.exists() else "not listed"
 
 
-def briefing(state: dict, records: list[dict], profile: str, limits: Limits, rule: Rule = Rule()) -> str:
+def briefing(state: dict, records: list[dict], profile: str, limits: Limits, rule: Rule = Rule(), plan: str = "") -> str:
+    """``plan`` holds the section on the current list of directions."""
     notes = TARGETS / state["target"] / "agent_notes.md"
     parts = [INSTRUCTIONS.format(gpu=state["gpu"], mean=limits.mean, worst=limits.worst, min_effect=rule.min_effect,
                                  worst_kind=rule.worst_kind, more_memory=rule.more_memory, cap=rule.load_warmup_cap_s,
@@ -170,6 +171,7 @@ def briefing(state: dict, records: list[dict], profile: str, limits: Limits, rul
                 + state["message"]] if state.get("message") else []),
              "# The kinds of input\n\n" + kinds(state["target"]),
              "# Where things stand\n\n" + standing(state),
+             *([plan] if plan else []),
              "# Profile of the current best\n\n" + (profile or "No profile yet."),
              "# Attempts so far\n\n" + attempt_log(records),
              f"# The {state['gpu']} GPU\n\n" + fact_card(state["gpu"]),

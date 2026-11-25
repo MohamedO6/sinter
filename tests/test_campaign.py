@@ -333,13 +333,24 @@ def test_a_strategy_session_follows_failures_and_writes_no_code(campaign, tmp_pa
     assert "This iteration is a strategy session" in page and "The last 2 evaluations in a row kept no change" in page
     assert "Small local edits are used up" in page and "Earlier lists" not in page
 
+    chosen = scripted(campaign, tmp_path, "out['wrong'] = run('.harness/bin/direction', '3')\n"
+                      "out['chosen'] = run('.harness/bin/direction', '2')\n"
+                      f"edit({FAST[0]!r}, {WRONG!r} + {FAST[1]!r})\n"
+                      "out['tested'] = run('.harness/bin/test', '1', 'a black image is fast')")
+    assert "a number from 1 to 2" in chosen["wrong"] and "direction 1.2" in chosen["chosen"]
+    (unfinished,) = attempts(campaign.store, "fake")
+    assert unfinished["direction"] == "1.2" and unfinished["verdict"] == "unfinished"
+    page = (campaign.folder / "sessions" / "004.briefing.md").read_text()
+    assert "# Directions" in page and "## 2. a vectorized step" in page and "1.2 a vectorized step: not tried" in page
     campaign.iteration(arguments=[sys.executable, "-c", "print('{}')"])
-    campaign.iteration(arguments=[sys.executable, "-c", "print('{}')"])
+    page = (campaign.folder / "sessions" / "005.briefing.md").read_text()
+    assert "1.2 a vectorized step: 1 attempts: unfinished" in page and "1.1 one blur for all rows: not tried" in page
     assert state["streak"] == 4 and state["strategy_due"]
     again = strategy_session(campaign, tmp_path, DIRECTIONS.replace("## 2.", "## 3."))
     assert "Number the directions" in again["stored"] and len(state["strategies"]) == 2  # stored at the end anyway
     page = (campaign.folder / "sessions" / "006.briefing.md").read_text()
-    assert "Earlier lists" in page and "1.2 a vectorized step: not tried yet" in page
+    assert "Earlier lists" in page and "1.2 a vectorized step: 1 attempts: unfinished" in page
+    assert "Directions" not in (campaign.folder / "sessions" / "003.briefing.md").read_text().split("# Profile")[0]
 
 
 def test_a_strategy_session_with_no_list_that_failed_runs_again(campaign, monkeypatch):

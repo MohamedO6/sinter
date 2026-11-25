@@ -20,7 +20,8 @@ from harness.config import ROOT
 
 PAGES = ROOT / "knowledge"
 COLUMNS = ("id", "created", "gpu", "verdict", "improvement", "slowest_change", "reasons", "hypothesis",
-           "special_note", "dollars", "parent", "commit", "campaign", "continues", "change", "step")
+           "special_note", "dollars", "parent", "commit", "campaign", "continues", "change", "step",
+           "direction")
 LISTING = "select id, verdict, round(improvement * 100, 1) as faster_percent, hypothesis, reasons from attempts order by created"
 
 
