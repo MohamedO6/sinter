@@ -38,9 +38,10 @@ def read_result(store_uri: str, out: str) -> dict:
 
 
 def limits(target: str, gpu: str) -> Limits:
-    """The allowed difference of a target on a GPU type. Calibration writes the file, and it is in git."""
+    """The allowed difference of a target on a GPU type, with its step limits if it has them. Calibration writes the
+    file, and it is in git."""
     path = TARGETS / target / "limits.json"
     known = json.loads(path.read_text()) if path.exists() else {}
     if gpu not in known:
         raise SystemExit(f"No allowed difference is set for {target} on {gpu}. Run `harness calibrate --write` first.")
-    return Limits(**known[gpu])
+    return Limits.of(known[gpu])

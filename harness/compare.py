@@ -9,11 +9,37 @@ MAX_DIFFERENCE = 255.0
 
 
 @dataclass(frozen=True)
+class StepLimits:
+    """The limits of the single-step checks (rule B of ``harness.verdict``). Calibration sets them.
+
+    error, bias                  the largest step error and bias of a checked step (``harness.gpu.evaluate``)
+    backstop_mean, backstop_worst a loose limit on the difference of the final image from its original
+    """
+
+    error: float
+    bias: float
+    backstop_mean: float
+    backstop_worst: float
+
+    @property
+    def backstop(self) -> "Limits":
+        return Limits(self.backstop_mean, self.backstop_worst)
+
+
+@dataclass(frozen=True)
 class Limits:
-    """The allowed difference. Calibration sets it once per target and GPU type."""
+    """The allowed difference. Calibration sets it once per target and GPU type. ``steps`` is None for a target or
+    GPU type with no limits on single steps: then an image is correct only within ``mean`` and ``worst``."""
 
     mean: float
     worst: float
+    steps: StepLimits | None = None
+
+    @classmethod
+    def of(cls, made: dict) -> "Limits":
+        """The limits from their form in JSON, as ``asdict`` or ``limits.json`` has them."""
+        steps = made.get("steps")
+        return cls(made["mean"], made["worst"], StepLimits(**steps) if steps else None)
 
 
 def difference(image: np.ndarray, original: np.ndarray, spot: int = SPOT) -> dict[str, float]:

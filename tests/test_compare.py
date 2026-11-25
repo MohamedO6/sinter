@@ -1,6 +1,9 @@
+import json
+from dataclasses import asdict
+
 import numpy as np
 
-from harness.compare import Limits, difference, within
+from harness.compare import Limits, StepLimits, difference, within
 
 
 def image(value=100, size=64):
@@ -32,3 +35,11 @@ def test_an_image_must_pass_both_limits():
     assert within({"mean": 0.5, "worst": 4.0}, limits)
     assert not within({"mean": 0.5, "worst": 6.0}, limits)
     assert not within({"mean": 1.5, "worst": 4.0}, limits)
+
+
+def test_limits_keep_their_step_limits_through_json():
+    plain = Limits(mean=1.0, worst=5.0)
+    steps = Limits(1.0, 5.0, StepLimits(error=0.01, bias=0.5, backstop_mean=2.0, backstop_worst=20.0))
+    for limits in (plain, steps):
+        assert Limits.of(json.loads(json.dumps(asdict(limits)))) == limits
+    assert Limits.of({"mean": 1.0, "worst": 5.0}) == plain and steps.steps.backstop == Limits(2.0, 20.0)

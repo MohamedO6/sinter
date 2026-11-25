@@ -368,7 +368,7 @@ def profile_arms(arms: list[Arm], case: Case, job: dict) -> tuple[dict, dict]:
 
 def gate_reason(job: dict, runs: dict[str, list[dict]]) -> str | None:
     """Why the job ends after its quick stage, from the runs of that stage. None when it goes on."""
-    limits, rule = Limits(**job["stop"]["limits"]), Rule(**job["stop"]["rule"])
+    limits, rule = Limits.of(job["stop"]["limits"]), Rule(**job["stop"]["rule"])
     if not all(within(run["diff"], limits) for run in runs["candidate"]):
         return "an image differs from its original"
     seconds = {name: {} for name in ("best", "candidate")}
@@ -381,7 +381,7 @@ def gate_reason(job: dict, runs: dict[str, list[dict]]) -> str | None:
 
 def stop_reason(job: dict, cases: list[Case], runs: dict[str, list[dict]]) -> str | None:
     """Why the candidate can no longer be kept, from the hidden cases that have run. None while it can."""
-    limits, rule = Limits(**job["stop"]["limits"]), Rule(**job["stop"]["rule"])
+    limits, rule = Limits.of(job["stop"]["limits"]), Rule(**job["stop"]["rule"])
     group = {case.id: case.group for case in cases}
     pairs = [(best, candidate) for best, candidate in zip(runs["best"], runs["candidate"])
              if group[candidate["case"]] == "hidden"]
