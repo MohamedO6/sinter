@@ -13,6 +13,7 @@ A target has kinds of input: one image size with one prompt length each. A chang
 - Every image matches its original, on every kind.
 - The time per image, averaged over the kinds with each kind counting the same, is lower by at least 1%.
 - No kind is more than 10% slower.
+- Its peak GPU memory is at most 25% above that of the best, so that both still fit on one GPU.
 
 The agent tests a change with `test`, which is one GPU run in two stages:
 

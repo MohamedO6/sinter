@@ -83,6 +83,8 @@ A change may take more than one iteration. See `continue` below.
   counts the same, whatever its size. Each hidden prompt is used once, so a cache of results for a prompt gains
   nothing.
 - No kind may be more than {worst_kind:.0%} slower. Load plus warmup must stay under {cap:.0f} seconds.
+- The peak GPU memory of an image may be at most {more_memory:.0%} above that of the current best. The best and
+  your commit run on one GPU at the same time, so memory that you hold for each shape adds up over the kinds.
 - In the full stage a shape gets one short warm-up call before its timed image. One-time work that this call does
   not do lands in the timed image.
 - You have no GPU in this folder. You cannot run the model here. The Python packages on the GPU are fixed:
@@ -159,7 +161,7 @@ def packages(target: str) -> str:
 def briefing(state: dict, records: list[dict], profile: str, limits: Limits, rule: Rule = Rule()) -> str:
     notes = TARGETS / state["target"] / "agent_notes.md"
     parts = [INSTRUCTIONS.format(gpu=state["gpu"], mean=limits.mean, worst=limits.worst, min_effect=rule.min_effect,
-                                 worst_kind=rule.worst_kind, cap=rule.load_warmup_cap_s,
+                                 worst_kind=rule.worst_kind, more_memory=rule.more_memory, cap=rule.load_warmup_cap_s,
                                  packages=packages(state["target"]), tests=TESTS_PER_ITERATION,
                                  repeats=QUICK_REPEATS, gate=rule.gate_slower, steps=STEPS_PER_CHANGE,
                                  first_kind=practice_cases(state["target"])[0].kind,

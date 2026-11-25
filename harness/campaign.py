@@ -25,7 +25,7 @@ from harness.evaluation import evaluation_job, limits, read_result
 from harness.profiler import comparison, profile_job, read_profile, read_test_profiles, summary
 from harness.records import attempts, new_id, write_attempt
 from harness.store import open_store
-from harness.verdict import Rule, decide, kind_table, practice_report
+from harness.verdict import Rule, decide, kind_table, memory, practice_report
 
 GRACE_S = 180  # after a verdict, the agent has this long to add a note and stop
 ITERATION_S = 3 * 3600
@@ -146,6 +146,14 @@ class Campaign:
             lines.append(f"{row['kind']:<6}{row['size']:<11}{row['mean']:>9.4f}{row['worst']:>9.4f}  "
                          f"{str(row['pass']):<6}{row['best_seconds'] or 0:>8.3f}{row['candidate_seconds']:>9.3f}")
         lines.append(f"Allowed: mean {self.limits.mean:.4g}, worst {self.limits.worst:.4g}. {times}")
+        group = {case["id"]: case["group"] for case in result["cases"]}
+        practice = lambda arm: [run for run in result["arms"].get(arm, {}).get("runs", [])
+                                if group[run["case"]] == "practice"]
+        used = memory(practice("best"), practice("candidate"), self.rule)
+        if used["best_bytes"]:
+            lines.append(f"Peak GPU memory on these images: best {used['best_bytes'] / 2**30:.1f} GiB, yours "
+                         f"{used['candidate_bytes'] / 2**30:.1f} GiB. Allowed over all kinds: "
+                         f"{1 + self.rule.more_memory:.2f} times the best.")
         return "\n".join(lines)
 
     def profile_answer(self, out: str) -> str:

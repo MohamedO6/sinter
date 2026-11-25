@@ -1,13 +1,15 @@
 import json
 from dataclasses import asdict
+from types import SimpleNamespace
 
 import pytest
 from conftest import FAST, FAST_BUT_ONE_KIND_SLOW, FEWER_STEPS, HIDDEN, base_job, edited
 
 from harness.adapter import starting_code
+from harness.campaign import Campaign
 from harness.compare import Limits
 from harness.gpu.evaluate import run_job
-from harness.verdict import Rule, decide, early_stop, gate, speed, timed
+from harness.verdict import Rule, decide, early_stop, gate, memory, speed, timed
 
 RULE = Rule()
 LIMITS = Limits(mean=0.01, worst=0.5)
@@ -73,6 +75,37 @@ def test_a_correct_and_faster_candidate_is_kept(store, tmp_path):
     assert made["verdict"] == "kept" and made["reasons"] == []
     assert made["speed"]["improvement"] > 0.3 and [row["kind"] for row in made["speed"]["kinds"]] == ["1", "2", "3"]
     assert all(row["pass"] for row in made["practice"]) and shows_no_hidden_case(made)
+
+
+def test_a_candidate_that_needs_much_more_gpu_memory_is_rejected(store, tmp_path):
+    arms = {"best": str(starting_code("fake")), "candidate": str(edited(tmp_path, "fast", *FAST))}
+    run_job(base_job(store, mode="evaluate", arms=arms, out="attempt"), tmp_path)
+    result = json.loads(store.get("attempt/result.json"))
+    for arm, peaks in (("best", (20, 24)), ("candidate", (20, 71))):  # the last image is the largest
+        for run in result["arms"][arm]["runs"]:
+            run["peak_memory_bytes"] = peaks[run is result["arms"][arm]["runs"][-1]] * 2**30
+    made = decide(result, LIMITS, RULE)
+    assert made["verdict"] == "rejected" and made["speed"]["faster"]
+    assert made["reasons"] == ["the peak GPU memory is 71.0 GiB, more than 1.25 times the 24.0 GiB of the best"]
+    assert shows_no_hidden_case(made)
+    result["arms"]["candidate"]["runs"][-1]["peak_memory_bytes"] = 30 * 2**30
+    assert decide(result, LIMITS, RULE)["verdict"] == "kept"
+
+
+def test_the_answer_of_the_quick_stage_shows_the_memory_of_both_arms(store, tmp_path):
+    arms = {"best": str(starting_code("fake")), "candidate": str(edited(tmp_path, "fast", *FAST))}
+    run_job(base_job(store, mode="evaluate", arms=arms, out="attempt", groups=["practice"]), tmp_path)
+    result = json.loads(store.get("attempt/result.json"))
+    table = lambda: Campaign.practice_table(SimpleNamespace(limits=LIMITS, rule=RULE), result, "")
+    assert "memory" not in table()
+    for arm, gib in (("best", 24), ("candidate", 71)):
+        result["arms"][arm]["runs"][0]["peak_memory_bytes"] = gib * 2**30
+    assert "best 24.0 GiB, yours 71.0 GiB. Allowed over all kinds: 1.25 times the best." in table()
+
+
+def test_a_target_that_reports_no_memory_passes_the_memory_rule():
+    assert memory([{"peak_memory_bytes": 0}], [{"peak_memory_bytes": 0}], RULE)["ok"]
+    assert memory([{}], [{}], RULE) == {"best_bytes": 0, "candidate_bytes": 0, "ok": True}
 
 
 def test_a_candidate_that_is_slower_on_one_kind_is_rejected(store, tmp_path):

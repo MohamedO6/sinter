@@ -20,6 +20,8 @@ class Rule:
     reach_floor: float = 0.02
     reach_factor: float = 1.5
     gate_slower: float = 0.01  # a test ends after its quick stage when the candidate is slower there by more than this
+    # The peak GPU memory may go up by at most this, so that the best and a candidate still fit on one GPU.
+    more_memory: float = 0.25
 
 
 def speed(kinds: list[dict], rule: Rule) -> dict:
@@ -40,6 +42,15 @@ def speed(kinds: list[dict], rule: Rule) -> dict:
     return {"kinds": kinds, "improvement": improvement, "slowest_kind": slowest["kind"],
             "slowest_change": slowest["faster"], "best_s": best, "candidate_s": candidate,
             "faster": not reasons, "reasons": reasons}
+
+
+def memory(best: list[dict], candidate: list[dict], rule: Rule) -> dict:
+    """The largest peak GPU memory of an image in each arm, from the runs of the arms, and whether the candidate's
+    is within the rule. A target that reports no memory always passes."""
+    peak = lambda runs: max((run.get("peak_memory_bytes", 0) for run in runs), default=0)
+    made = {"best_bytes": peak(best), "candidate_bytes": peak(candidate)}
+    made["ok"] = not made["best_bytes"] or made["candidate_bytes"] <= (1 + rule.more_memory) * made["best_bytes"]
+    return made
 
 
 def timed(seconds: list[float]) -> float:
@@ -153,6 +164,11 @@ def decide(result: dict, limits: Limits, rule: Rule = Rule(), arm: str = "candid
     decision["load_warmup"] = {"seconds": warmup, "ok": warmup <= rule.load_warmup_cap_s}
     if not decision["load_warmup"]["ok"]:
         decision["reasons"].append("load plus warmup is over the cap")
+    decision["memory"] = memory(best["runs"], candidate["runs"], rule)
+    if not decision["memory"]["ok"]:
+        gib = lambda name: decision["memory"][name] / 2**30
+        decision["reasons"].append(f"the peak GPU memory is {gib('candidate_bytes'):.1f} GiB, more than "
+                                   f"{1 + rule.more_memory:.2f} times the {gib('best_bytes'):.1f} GiB of the best")
     if stopped := candidate.get("stopped"):  # a test that stopped early is never kept
         where = "the quick stage" if stopped["stage"] == "quick" else f"{stopped['kinds']} of {stopped['of']} kinds"
         decision["reasons"].append(f"the test stopped after {where}: {stopped['why']}")
