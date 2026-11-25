@@ -6,6 +6,7 @@
   kb attempts [<sql>]      past attempts; the table is named "attempts"
   kb diff <attempt id>     the change of one past attempt
   kb profile <test id>     the profiles of the two arms of one past test, side by side
+  kb strategy [<list>]     the lists of directions that the strategy sessions of this campaign wrote
 """
 
 import json
@@ -13,7 +14,7 @@ import re
 import tempfile
 from pathlib import Path
 
-from harness import records
+from harness import records, strategy as strategies
 from harness.profiler import comparison, read_test_profiles
 from harness.config import ROOT
 
@@ -109,7 +110,18 @@ def profile(store, target: str, test: str) -> str:
     return f"No profile of a test {test}."
 
 
-def answer(arguments: list[str], store, target: str) -> str:
+def strategy(store, campaign: str, number: str | None = None) -> str:
+    """One list of directions, or all of them, oldest first."""
+    keys = sorted(store.keys(f"campaigns/{campaign}/strategy/") if campaign else [],
+                  key=lambda key: int(re.sub(r"\D", "", key.rsplit("/", 1)[1]) or 0))
+    if number is not None:
+        key = strategies.key(campaign, int(number)) if number.isdigit() else ""
+        return store.get(key).decode() if key in keys else f"No list {number}. Run `kb strategy`."
+    lists = [f"# List {key.rsplit('/', 1)[1].removesuffix('.md')}\n\n{store.get(key).decode().strip()}" for key in keys]
+    return "\n\n".join(lists) or "No strategy session has stored a list yet."
+
+
+def answer(arguments: list[str], store, target: str, campaign: str = "") -> str:
     match arguments:
         case ["index"]:
             return index()
@@ -123,4 +135,6 @@ def answer(arguments: list[str], store, target: str) -> str:
             return diff(store, target, attempt)
         case ["profile", test]:
             return profile(store, target, test)
+        case ["strategy", *number] if len(number) <= 1:
+            return strategy(store, campaign, *number)
     return __doc__

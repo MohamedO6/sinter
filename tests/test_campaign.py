@@ -93,6 +93,7 @@ def test_a_good_change_is_kept_and_profiled(campaign, tmp_path):
     assert later.state["base"] != later.state["best"] == workspace.head(later.workspace)
     assert workspace.subject(later.workspace, later.state["best"]) == "compute each row once"
     assert "if True" in (later.workspace / "fakemodel.py").read_text() and later.state["kept"] == 0
+    assert later.state["strategy_due"] and not campaign.state["strategy_due"]  # a start from a best begins with one
 
 
 def kept_edit(campaign: Campaign, tmp_path, kind: str, lose_profile: bool = False) -> list[str]:
@@ -297,3 +298,55 @@ def test_the_time_of_an_iteration_includes_the_first_profile(campaign):
     campaign.profile_best = lambda: time.sleep(1) or profile_best()
     campaign.iteration(arguments=[sys.executable, "-c", "print('{}')"])
     assert campaign.state["profile"] and campaign.state["seconds"] >= 1
+
+
+DIRECTIONS = "\n\n".join(f"## {n}. {title}\n" + "\n".join(f"{field}: something" for field in
+                                                          ("What", "Where the time is", "Expected gain",
+                                                           "Why not done yet", "Risk", "Iterations"))
+                         for n, title in ((1, "one blur for all rows"), (2, "a vectorized step")))
+
+
+def strategy_session(campaign: Campaign, tmp_path, text: str = DIRECTIONS) -> dict:
+    return scripted(campaign, tmp_path, f"pathlib.Path('directions.md').write_text({text!r})\n"
+                    f"edit({FAST[0]!r}, {FAST[1]!r})\n"
+                    "out['tested'] = run('.harness/bin/test', '1', 'compute each row once')\n"
+                    "out['stored'] = run('.harness/bin/directions')\n"
+                    "out['lists'] = run('.harness/bin/kb', 'strategy')")
+
+
+def test_a_strategy_session_follows_failures_and_writes_no_code(campaign, tmp_path, monkeypatch):
+    monkeypatch.setattr("harness.campaign.STRATEGY_EVERY", 2)
+    campaign.state["caps"]["max_failures_in_a_row"] = 10
+    for _ in range(2):
+        campaign.iteration(arguments=[sys.executable, "-c", "print('{}')"])
+    assert campaign.state["streak"] == 2 and campaign.state["strategy_due"]
+    session = strategy_session(campaign, tmp_path)
+    state = campaign.state
+    assert "strategy session" in session["tested"] and "List 1 is stored, with 2 directions" in session["stored"]
+    assert "## 2. a vectorized step" in session["lists"] and "if True" in session["source"]  # the agent's edit
+    assert state["streak"] == 2 and not state["strategy_due"] and state["iterations"] == 3
+    assert state["best"] == state["base"] == workspace.head(campaign.workspace) and workspace.is_clean(campaign.workspace)
+    assert attempts(campaign.store, "fake") == []  # no commit and no attempt
+    assert [entry["title"] for entry in state["strategies"][0]["directions"]] == ["one blur for all rows",
+                                                                               "a vectorized step"]
+    page = (campaign.folder / "sessions" / "003.briefing.md").read_text()
+    assert "This iteration is a strategy session" in page and "The last 2 evaluations in a row kept no change" in page
+    assert "Small local edits are used up" in page and "Earlier lists" not in page
+
+    campaign.iteration(arguments=[sys.executable, "-c", "print('{}')"])
+    campaign.iteration(arguments=[sys.executable, "-c", "print('{}')"])
+    assert state["streak"] == 4 and state["strategy_due"]
+    again = strategy_session(campaign, tmp_path, DIRECTIONS.replace("## 2.", "## 3."))
+    assert "Number the directions" in again["stored"] and len(state["strategies"]) == 2  # stored at the end anyway
+    page = (campaign.folder / "sessions" / "006.briefing.md").read_text()
+    assert "Earlier lists" in page and "1.2 a vectorized step: not tried yet" in page
+
+
+def test_a_strategy_session_with_no_list_that_failed_runs_again(campaign, monkeypatch):
+    monkeypatch.setattr("harness.campaign.RETRY_S", 0)
+    campaign.state["strategy_due"] = True
+    failed = [sys.executable, "-c", "print('{\"is_error\": true, \"result\": \"usage limit reached\"}')"]
+    campaign.iteration(arguments=failed)
+    assert campaign.state["strategy_due"] and campaign.state["streak"] == 0
+    campaign.iteration(arguments=[sys.executable, "-c", "print('{}')"])  # no list, but no error either
+    assert not campaign.state["strategy_due"] and campaign.state["streak"] == 0 and not campaign.state["strategies"]

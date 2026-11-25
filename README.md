@@ -28,6 +28,10 @@ A change may take several iterations. `continue <attempt id>` puts the files of 
 
 An agent session that fails before it runs a test, for example at a usage limit, is not counted. The campaign waits ten minutes and starts the next session.
 
+### Strategy sessions
+
+After every five evaluations in a row with no kept change (`STRATEGY_EVERY` in `harness/config.py`), and once at the start of a campaign that starts from an earlier best, an iteration is a strategy session. Its briefing says that small local edits are used up and counts how the recent attempts ended. The agent writes no code and runs no test. It reads the profile, the attempts, the code and the web, and writes a ranked list of directions to `directions.md`: for each, what to change, where the time is, the expected gain, why earlier attempts did not do it, the risk and the number of iterations. `directions` checks the form of the list and stores it in the store, under `campaigns/<id>/strategy/<n>.md`, and `kb strategy` shows the lists. A strategy session is no evaluation: the count of evaluations in a row with no kept change stays as it was. A later strategy session sees the earlier lists and what happened to each direction, and revises them.
+
 ### Single steps
 
 A sampler of many steps makes small rounding differences larger, so a change that does the same math in another order can move the final image out of the allowed difference. Single steps show such a change for what it is. A target can offer them (`harness/adapter.py`): the starting state of a case, one step from a given state, the decode of a final state and the number of steps. `generate` must be the chain of these.

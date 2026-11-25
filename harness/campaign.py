@@ -17,10 +17,10 @@ from dataclasses import asdict
 from itertools import takewhile
 from pathlib import Path
 
-from harness import agent, kb, workspace
+from harness import agent, kb, strategy, workspace
 from harness.adapter import practice_cases
-from harness.briefing import briefing
-from harness.config import QUICK_REPEATS, STEPS_PER_CHANGE, TESTS_PER_ITERATION
+from harness.briefing import briefing, strategy_briefing
+from harness.config import QUICK_REPEATS, STEPS_PER_CHANGE, STRATEGY_EVERY, TESTS_PER_ITERATION
 from harness.evaluation import evaluation_job, limits, read_result
 from harness.profiler import comparison, profile_job, read_profile, read_test_profiles, summary
 from harness.records import attempts, new_id, write_attempt
@@ -52,6 +52,7 @@ class Campaign:
         self.submitted = None  # the id of the attempt of this iteration
         self.tests = 0  # the tests of this iteration
         self.chain = {}  # continues, change and step, when this iteration continues an earlier attempt
+        self.strategy = False  # whether this iteration is a strategy session
 
     @classmethod
     def create(cls, folder: Path, target: str, runner, caps: dict, message: str = "",
@@ -64,7 +65,8 @@ class Campaign:
         state = {"id": folder.name, "target": target, "gpu": runner.gpu, "base": base, "best": best, "caps": caps,
                  "created": time.time(), "gpu_dollars": 0.0, "agent_dollars": 0.0, "run_dollars": None, "streak": 0,
                  "iterations": 0, "kept": 0, "baseline_s": None, "best_s": None, "profile": None, "final": None,
-                 "message": message, "seconds": 0.0, "stopped": None, "saved": None, "host": host}
+                 "message": message, "seconds": 0.0, "stopped": None, "saved": None, "host": host,
+                 "strategy_due": bool(start), "strategies": []}
         (folder / "state.json").write_text(json.dumps(state, indent=1))
         return cls(folder, runner)
 
@@ -186,7 +188,51 @@ class Campaign:
 
     def failed(self) -> None:
         """Counts an iteration that kept nothing. The steps of one change count once, with its first step."""
-        self.state["streak"] += not self.chain
+        if not self.chain:
+            self.add_failure()
+
+    def add_failure(self) -> None:
+        """One more evaluation in a row with no kept change. Every ``STRATEGY_EVERY`` of them, the next iteration is a
+        strategy session."""
+        self.state["streak"] += 1
+        if self.state["streak"] % STRATEGY_EVERY == 0:
+            self.state["strategy_due"] = True
+
+    def directions(self, final: bool = False) -> tuple[str, int]:
+        """Checks the list of directions that the agent wrote, and stores it. ``final``, at the end of the session,
+        stores a list with problems too, as long as it has a direction."""
+        path = self.workspace / strategy.FILE
+        text = path.read_text(errors="replace") if path.is_file() else ""
+        found = strategy.problems(text) if text else [f"There is no file {strategy.FILE} in this folder."]
+        if found and not (final and strategy.parse(text)):
+            return "The list is not stored.\n" + "\n".join(f"- {problem}" for problem in found), 1
+        lists, iteration = self.state.setdefault("strategies", []), self.state["iterations"] + 1
+        if self.listed(lists):  # a second run in the same session replaces the list of the first
+            lists.pop()
+        lists.append(strategy.entry(len(lists) + 1, iteration, text))
+        self.store.put(strategy.key(self.state["id"], len(lists)), text.encode())
+        self.save()
+        return f"List {len(lists)} is stored, with {len(lists[-1]['directions'])} directions. Stop now.", 0
+
+    def listed(self, lists: list[dict]) -> bool:
+        """Whether this iteration has stored a list."""
+        return bool(lists) and lists[-1]["iteration"] == self.state["iterations"] + 1
+
+    def earlier_lists(self) -> str:
+        """The lists of earlier strategy sessions for a strategy session: what happened to each direction, and the
+        whole of the latest list."""
+        lists = self.state.get("strategies", [])
+        if not lists:
+            return ""
+        mine = [record for record in attempts(self.store, self.state["target"])
+                if record.get("campaign") == self.state["id"]]
+        parts = ["# Earlier lists\n\nThe strategy sessions of this campaign wrote these lists before. Revise them: "
+                 "use what the attempts since have shown, drop or change the directions that failed, and add new "
+                 "ones. Do not write the same list again. `.harness/bin/kb strategy <list>` shows a whole list."]
+        parts += [f"List {listed['n']}, from iteration {listed['iteration']}:\n{strategy.progress(listed, mine)}"
+                  for listed in lists]
+        latest = self.store.get(strategy.key(self.state["id"], lists[-1]["n"])).decode().strip()
+        return "\n\n".join(parts + [f"The whole of list {lists[-1]['n']}:\n\n{latest}"])
 
     def continue_attempt(self, arguments: list[str]) -> tuple[str, int]:
         """Puts the change of an earlier attempt into the workspace, and makes this iteration a step of that change."""
@@ -338,6 +384,9 @@ class Campaign:
         return summary(profile) if profile else ""
 
     def answer(self, request: dict) -> tuple[str, int]:
+        if self.strategy and request["command"] not in ("directions", "profile", "kb"):
+            return ("This iteration is a strategy session. It writes no code and runs no test: write the list of "
+                    f"directions to {strategy.FILE} and run .harness/bin/directions."), 1
         match request["command"]:
             case "test":
                 return self.test(request["arguments"])
@@ -348,7 +397,11 @@ class Campaign:
             case "profile":
                 return self.profile_text() or "No profile yet.", 0
             case "kb":
-                return kb.answer(request["arguments"], self.store, self.state["target"]), 0
+                return kb.answer(request["arguments"], self.store, self.state["target"], self.state["id"]), 0
+            case "directions":
+                if not self.strategy:
+                    return "Only a strategy session stores a list of directions.", 1
+                return self.directions()
         return "Unknown command.", 1
 
     def serve(self) -> None:
@@ -370,12 +423,16 @@ class Campaign:
         """One session of the agent. Returns what the session reported."""
         workspace.reset(self.workspace, self.state["best"])
         self.submitted, self.tests, self.chain = None, 0, {}
+        self.strategy = bool(self.state.get("strategy_due"))
         agent.install_commands(self.workspace)  # a campaign that continues gets the commands as they are now
         started = time.time()  # the time of the iteration includes the first profile of the best
         if not self.state["profile"]:
             self.profile_best()
-        page = briefing(self.state, attempts(self.store, self.state["target"]), self.profile_text(), self.limits,
-                        self.rule)
+        records = attempts(self.store, self.state["target"])
+        if self.strategy:
+            page = strategy_briefing(self.state, records, self.profile_text(), self.rule, self.earlier_lists())
+        else:
+            page = briefing(self.state, records, self.profile_text(), self.limits, self.rule)
         log = self.folder / "sessions" / f"{self.state['iterations'] + 1:03d}.json"
         log.parent.mkdir(exist_ok=True)
         log.with_suffix(".briefing.md").write_text(page)
@@ -393,8 +450,20 @@ class Campaign:
         self.serve()
         report = agent.outcome(log)
         self.state["agent_dollars"] += report.get("total_cost_usd") or 0.0
+        if self.strategy:
+            self.directions(final=True)
+            stored = self.listed(self.state.get("strategies", []))
         self.state["iterations"] += 1
-        if not self.submitted:
+        if self.strategy:
+            # A strategy session is no evaluation. One that failed with no list, for example at a usage limit, runs
+            # again after the wait.
+            if report.get("is_error") and not stored:
+                print(f"the strategy session failed: {str(report.get('result'))[:200]}; waiting {RETRY_S} s",
+                      flush=True)
+                time.sleep(RETRY_S)
+            else:
+                self.state["strategy_due"] = False
+        elif not self.submitted:
             self.keep_unfinished()
             if report.get("is_error") and not self.tests:
                 # The session failed before it ran a test, for example at a usage limit. It is no failure of a
