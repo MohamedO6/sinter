@@ -51,6 +51,7 @@ Install with `python -m venv .venv && .venv/bin/pip install -e ".[dev]"`. Each c
 | `harness campaign --gpu-dollars G --agent-dollars A --hours H --max-failures-in-a-row N` | Starts a campaign. The four caps are required. `--message "..."` adds your own instructions to every briefing. `--host` picks where it runs. `--start-from campaign/<id>` starts from the kept commits of an earlier campaign. |
 | `harness campaign --resume <id>` | Continues a campaign from what the store holds, in a new folder or a new sandbox. `--folder` continues one in its folder on this machine. |
 | `harness status --campaign <id>` | Prints the state, the attempts and the cost of a campaign, from the store. |
+| `harness report --campaign <id>` | Prints what happened in a campaign, from the store: the outcomes, the time and the cost of an iteration, how the tests ended, the rejected changes by their gain, the kept changes and the errors. It works on a campaign that is still running. `--compare <other id>` adds the time per image of the two final bests, kind by kind. |
 | `harness stop --campaign <id>` | Ends the sandbox of a campaign. The iteration in progress is lost. |
 | `harness export --campaign <id>` | Puts the kept commits on a branch `campaign/<id>` for review. |
 

@@ -84,7 +84,7 @@ class Campaign:
     def backup(self) -> None:
         """Saves the campaign to the store. A failure is printed and does not stop the campaign."""
         prefix = f"campaigns/{self.state['id']}"
-        self.state["saved"] = time.strftime("%Y-%m-%d %H:%M:%S")
+        self.state["saved"], self.state["saved_at"] = time.strftime("%Y-%m-%d %H:%M:%S"), time.time()
         self.save()
         try:
             self.store.put(f"{prefix}/workspace.bundle", workspace.bundle(self.workspace))

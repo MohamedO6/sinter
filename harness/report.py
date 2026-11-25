@@ -1,0 +1,245 @@
+"""What happened in one campaign: the outcomes, the times, the costs and the tests. It reads the store only.
+
+``load`` reads a campaign from the store, and ``text`` turns what it read into the report. A campaign that is still
+running has no final measurement, and its report says so.
+
+A run belongs to the campaign that its job names. A run from before jobs named their campaign belongs to it when it
+started between the creation of the campaign and its last save.
+"""
+
+import calendar
+import json
+import re
+import time
+from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
+
+import numpy as np
+
+from harness.agent import outcome_of
+from harness.verdict import kind_table
+
+RUNS = ("attempts", "checks", "profiles")  # the prefixes of the runs that iterations start
+THREADS = 32
+HYPOTHESIS_CHARS = 100
+
+
+def saved_at(state: dict) -> float:
+    """The time of the last save, as seconds since the epoch. The text of ``saved`` is in the host's local time."""
+    if state.get("saved_at"):
+        return state["saved_at"]
+    if not state.get("saved"):
+        return time.time()
+    parsed = time.strptime(state["saved"], "%Y-%m-%d %H:%M:%S")
+    return calendar.timegm(parsed) if state.get("host") == "modal-cpu" else time.mktime(parsed)  # the sandbox is UTC
+
+
+def belongs(state: dict, result: dict | None, record: dict | None) -> bool:
+    if record is not None:
+        return record.get("campaign") == state["id"]
+    if result is None:
+        return False
+    if "campaign" in result["job"]:
+        return result["job"]["campaign"] == state["id"]
+    return state["created"] <= result["started"] <= saved_at(state)
+
+
+def load(store, campaign_id: str) -> dict:
+    """The state, the session outcomes and the runs of one campaign. The reads run in parallel threads."""
+    state = json.loads(store.get(f"campaigns/{campaign_id}/state.json"))
+    target, read = state["target"], lambda key: json.loads(store.get(key))
+    with ThreadPoolExecutor(THREADS) as pool:
+        listed = list(pool.map(store.keys, [f"campaigns/{campaign_id}/sessions/", "spend/",
+                                            *(f"{prefix}/{target}/" for prefix in RUNS)]))
+        sessions = [key for key in listed[0] if re.fullmatch(r".*/\d+\.json", key)]
+        since = time.strftime("%Y%m%d-%H%M%S", time.gmtime(state["created"]))  # spend keys are in UTC
+        spent = [key for key in listed[1] if key.split("/")[-1] >= since]
+        files = [key for keys in listed[2:] for key in keys
+                 if key.count("/") == 3 and key.endswith(("/result.json", "/record.json"))]
+        outcomes = list(pool.map(lambda key: outcome_of(store.get(key).decode(errors="replace")), sessions))
+        entries = list(pool.map(read, spent))
+        found = dict(zip(files, pool.map(read, files)))
+    by_out = {}
+    for entry in entries:
+        for out in entry["what"]:
+            by_out[out] = {"seconds": entry["seconds"] / len(entry["what"]),
+                           "dollars": entry["dollars"] / len(entry["what"])}
+    runs = []
+    for out in sorted({key.rsplit("/", 1)[0] for key in files}):
+        result, record = found.get(f"{out}/result.json"), found.get(f"{out}/record.json")
+        if belongs(state, result, record):
+            paid = by_out.get(out) or {"seconds": result["seconds"] if result else 0.0, "dollars": 0.0}
+            runs.append({"where": out.split("/")[0], "id": out.rsplit("/", 1)[1], "result": result, "record": record,
+                         **paid})
+    return {"state": state, "sessions": outcomes, "runs": runs}
+
+
+def percent(value: float) -> str:
+    return f"{value:.1%}"
+
+
+def indent(text: str, by: int) -> list[str]:
+    return [" " * by + line for line in text.splitlines()]
+
+
+def stopped_of(result: dict | None) -> dict:
+    return ((result or {}).get("arms") or {}).get("candidate", {}).get("stopped") or {}
+
+
+def failed(result: dict) -> bool:
+    """The harness failed, or an arm did."""
+    arms = result.get("arms") or {}
+    return "harness_error" in result or any(arm.get("status") != "ok" for arm in arms.values())
+
+
+def head(state: dict) -> list[str]:
+    hours = f"{state['iterations']} iterations, {state['seconds'] / 3600:.1f} hours"
+    stopped = f"stopped: {state['stopped']}" if state["stopped"] else f"running; last saved {state['saved']}"
+    return [f"campaign {state['id']}", f"{stopped}     {hours}",
+            f"cost: GPU ${state['gpu_dollars']:.2f}, agent ${state['agent_dollars']:.2f}"]
+
+
+def result_lines(state: dict, records: list[dict]) -> list[str]:
+    counts = Counter(record["verdict"] for record in records)
+    lines = ["RESULT   " + ", ".join(f"{counts[verdict]} {verdict}" for verdict in ("kept", "rejected", "unfinished",
+                                                                                      "error"))]
+    final = state.get("final")
+    if final and "improvement" in final["decision"].get("speed", {}):
+        speed = final["decision"]["speed"]
+        lines.append(f"         final: {percent(speed['improvement'])} faster than the starting code on average over "
+                     f"the kinds, verdict {final['decision']['verdict']}")
+        lines += indent(kind_table(speed["kinds"]), 9)
+    elif final:
+        lines.append(f"         final: no time, verdict {final['decision']['verdict']}")
+    elif state["stopped"] and state["best"] == state["base"]:
+        lines.append("         final: none, since no change was kept")
+    else:
+        lines.append("         final: not measured yet")
+    return lines
+
+
+def iteration_lines(state: dict, runs: list[dict]) -> list[str]:
+    count = state["iterations"]
+    if not count:
+        return ["ITERATION  none yet"]
+    tests = sum(run["seconds"] for run in runs if run["where"] != "profiles") / count
+    profiles = sum(run["seconds"] for run in runs if run["where"] == "profiles") / count
+    whole = state["seconds"] / count
+    return [f"ITERATION  {whole / 60:.1f} min on average",
+            f"           GPU runs {tests:.0f} s, agent {whole - tests - profiles:.0f} s, profile runs {profiles:.0f} s"
+            "    (per iteration; the agent's time is what is left after the GPU runs)",
+            f"           GPU cost ${state['gpu_dollars'] / count:.2f} per iteration"]
+
+
+def test_lines(runs: list[dict]) -> list[str]:
+    tests = [run for run in runs if run["where"] != "profiles" and run["result"]]
+    quick_only = [run for run in tests if run["where"] == "checks"]
+    unrecorded = [run for run in tests if run["where"] == "attempts" and run["record"] is None]
+    at_quick = [run for run in unrecorded if stopped_of(run["result"]).get("stage") == "quick"]
+    recorded = [run for run in tests if run["record"] is not None]
+    early = [run for run in recorded if stopped_of(run["result"]).get("stage") == "full"]
+    broken = [run for run in recorded if run not in early and failed(run["result"])]
+    lines = [f"TESTS    {len(quick_only)} quick only", f"         {len(at_quick)} ended at the quick stage",
+             f"         {len(unrecorded) - len(at_quick)} failed before the full stage"]
+    if early:
+        stops = [stopped_of(run["result"]) for run in early]
+        whys = Counter(stop["why"] for stop in stops)
+        lines.append(f"         {len(early)} stopped early in the full stage, after "
+                     f"{np.mean([stop['kinds'] for stop in stops]):.1f} of {max(stop['of'] for stop in stops)} kinds "
+                     "on average")
+        lines.append("            (" + "; ".join(f"{n}: {why}" for why, n in sorted(whys.items(),
+                                                                                      key=lambda item: -item[1])) + ")")
+    else:
+        lines.append("         0 stopped early in the full stage")
+    if broken:
+        lines.append(f"         {len(broken)} failed in the full stage")
+    lines.append(f"         {len(recorded) - len(early) - len(broken)} ran all kinds")
+    return lines
+
+
+def rejected_lines(records: list[dict]) -> list[str]:
+    rejected = [record for record in records if record["verdict"] == "rejected"]
+    gains = [record["decision"]["speed"]["improvement"] for record in rejected
+             if "improvement" in record["decision"].get("speed", {})]
+    bands = [(f"slower than -1%", lambda gain: gain < -0.01), ("from -1% to 0", lambda gain: -0.01 <= gain < 0),
+             ("from 0 to +0.5%", lambda gain: 0 <= gain < 0.005), ("from +0.5% to +1%", lambda gain: 0.005 <= gain < 0.01)]
+    counts = [f"{sum(map(test, gains))} {name}" for name, test in bands]
+    if faster := sum(gain >= 0.01 for gain in gains):
+        counts.append(f"{faster} at +1% or more")
+    wrong = sum(any("differs from its original" in reason for reason in record["reasons"]) for record in rejected)
+    lines = ["REJECTED " + ", ".join(counts), f"         {wrong} with a wrong image"]
+    if untimed := len(rejected) - len(gains):
+        lines.append(f"         {untimed} with no time, since the candidate failed")
+    return lines
+
+
+def change_lines(records: list[dict]) -> list[str]:
+    continued = [record for record in records if record.get("continues")]
+    kept = [record for record in records if record["verdict"] == "kept"]
+    return [f"CHANGES  {len(continued)} attempts continued an earlier one, in "
+            f"{len({record['change'] for record in continued})} changes; "
+            f"{sum(bool(record.get('continues')) for record in kept)} of the {len(kept)} kept came from those"]
+
+
+def kept_lines(records: list[dict]) -> list[str]:
+    lines = ["KEPT"]
+    for record in sorted((record for record in records if record["verdict"] == "kept"),
+                         key=lambda record: (record["created"], record["id"])):
+        hypothesis = " ".join(record["hypothesis"].split())
+        if len(hypothesis) > HYPOTHESIS_CHARS:
+            hypothesis = hypothesis[:HYPOTHESIS_CHARS - 3] + "..."
+        lines.append(f"         {record['id']}  {percent(record['decision']['speed']['improvement']):>6} faster  "
+                     f"step {record.get('step', 1)}  {hypothesis}")
+    if len(lines) == 1:
+        lines[0] += "     none"
+    return lines
+
+
+def problem_lines(sessions: list[dict], runs: list[dict]) -> list[str]:
+    errors = sum(bool(session.get("is_error")) for session in sessions)
+    harness = sum("harness_error" in run["result"] or (run["result"].get("arms") or {}).get("best", {}).get("status",
+                  "ok") != "ok" for run in runs if run["result"])
+    return [f"PROBLEMS {errors} sessions with an error, {harness} harness errors"]
+
+
+def geomean(values: list[float]) -> float:
+    return float(np.exp(np.mean(np.log(values))))
+
+
+def compare_lines(state: dict, other: dict) -> list[str]:
+    lines = [f"COMPARE  against {other['id']}: the final measurement of each"]
+    mine, theirs = ((s.get("final") or {}).get("decision", {}).get("speed", {}).get("kinds") for s in (state, other))
+    if not mine or not theirs:
+        return lines + ["         needs a final measurement of both campaigns"]
+    theirs = {row["kind"]: row for row in theirs}
+    rows = [(row, theirs[row["kind"]]) for row in mine if row["kind"] in theirs]
+    lines.append(f"         {'kind':<6}{'size':<11}{'start s':>9}{'other':>9}{'ratio':>7}"
+                 f"{'best s':>9}{'other':>9}{'ratio':>7}")
+    for row, them in rows:
+        lines.append(f"         {row['kind']:<6}{row['size']:<11}{row['best_s']:>9.3f}{them['best_s']:>9.3f}"
+                     f"{row['best_s'] / them['best_s']:>7.3f}{row['candidate_s']:>9.3f}{them['candidate_s']:>9.3f}"
+                     f"{row['candidate_s'] / them['candidate_s']:>7.3f}")
+    best = geomean([row["candidate_s"] / them["candidate_s"] for row, them in rows])
+    start = geomean([row["best_s"] / them["best_s"] for row, them in rows])
+    change = f"{1 - best:.1%} less time" if best <= 1 else f"{best - 1:.1%} more time"
+    lines.append(f"         final best, this campaign / the other: {best:.3f} as a geometric mean over "
+                 f"{len(rows)} kinds, so {change}")
+    lines.append(f"         starting code, this campaign / the other: {start:.3f} as a geometric mean")
+    apart = [f"kind {row['kind']} {row['best_s'] / them['best_s']:.1f} times" for row, them in rows
+             if abs(np.log(row["best_s"] / them["best_s"])) > np.log(1.1)]
+    if apart:
+        lines.append(f"         the starting code differs by more than 10% on: {', '.join(apart)}. The gains "
+                     "against the starting code are then not comparable between the two campaigns.")
+    return lines
+
+
+def text(loaded: dict, other: dict | None = None) -> str:
+    """The report. ``other`` is the state of a second campaign to compare with."""
+    state, runs = loaded["state"], loaded["runs"]
+    records = [run["record"] for run in runs if run["record"]]
+    sections = [head(state), result_lines(state, records), iteration_lines(state, runs), test_lines(runs),
+                rejected_lines(records), change_lines(records), kept_lines(records),
+                problem_lines(loaded["sessions"], runs)]
+    if other is not None:
+        sections.append(compare_lines(state, other))
+    return "\n\n".join("\n".join(section) for section in sections)

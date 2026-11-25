@@ -1,0 +1,97 @@
+import json
+
+from conftest import FAST, FEWER_STEPS
+from test_campaign import WRONG, campaign, scripted  # noqa: F401  (campaign is a fixture)
+
+from harness import report
+from harness.cli import main
+
+
+def iterations(campaign, tmp_path) -> dict:
+    """Four iterations: kept, rejected after the quick stage, ended at the quick stage, continued with no verdict."""
+    campaign.state["caps"]["max_failures_in_a_row"] = 10
+    kept = scripted(campaign, tmp_path, f"edit({FAST[0]!r}, {FAST[1]!r})\n"
+                    "out['quick'] = run('.harness/bin/test', '--quick', '1')\n"
+                    "out['tested'] = run('.harness/bin/test', '1', 'compute each row once')")
+    # Wrong only on images that are 128 pixels wide (kind 2), which the full stage runs second.
+    wrong = scripted(campaign, tmp_path, f"edit({FAST[1]!r}, '        if x.shape[1] == 128:\\n    ' + {WRONG!r} + "
+                     f"{FAST[1]!r})\nout['tested'] = run('.harness/bin/test', '1', 'black rows')")
+    lossy = scripted(campaign, tmp_path, f"edit({FEWER_STEPS[0]!r}, {FEWER_STEPS[1]!r})\n"
+                     "out['tested'] = run('.harness/bin/test', '1', 'seven steps are enough')")
+    assert "Verdict: kept." in kept["tested"] and "Verdict: rejected." in wrong["tested"]
+    assert "ended after the quick stage" in lossy["tested"]
+    (unfinished,) = [run["record"] for run in report.load(campaign.store, "fake-1")["runs"]
+                     if run["record"] and run["record"]["verdict"] == "unfinished"]
+    continued = scripted(campaign, tmp_path, f"out['continued'] = run('.harness/bin/continue', {unfinished['id']!r})")
+    assert "step 2 of 4" in continued["continued"], continued
+    return report.load(campaign.store, "fake-1")
+
+
+def section(text: str, name: str) -> list[str]:
+    """The lines of one section of a report, without the indent."""
+    block = next(part for part in text.split("\n\n") if part.startswith(name))
+    return [line.strip() for line in block.splitlines()]
+
+
+def test_the_report_of_a_campaign_that_is_running(campaign, tmp_path):
+    loaded = iterations(campaign, tmp_path)
+    text = report.text(loaded)
+    assert text == report.text(report.load(campaign.store, "fake-1"))  # the same text for the same store
+    lines = text.splitlines()
+    assert lines[0] == "campaign fake-1" and lines[1].startswith("running; last saved ")
+    assert lines[1].endswith("4 iterations, 0.0 hours") and lines[2] == "cost: GPU $0.00, agent $0.00"
+    assert section(text, "RESULT") == ["RESULT   1 kept, 1 rejected, 2 unfinished, 0 error", "final: not measured yet"]
+    assert section(text, "ITERATION")[1].startswith("GPU runs ")
+    assert "the agent's time is what is left after the GPU runs" in section(text, "ITERATION")[1]
+    assert section(text, "TESTS") == [
+        "TESTS    1 quick only", "1 ended at the quick stage", "0 failed before the full stage",
+        "1 stopped early in the full stage, after 2.0 of 3 kinds on average", "(1: an image differs from its original)",
+        "1 ran all kinds"]
+    assert section(text, "REJECTED")[1] == "1 with a wrong image"
+    assert section(text, "CHANGES") == ["CHANGES  1 attempts continued an earlier one, in 1 changes; 0 of the 1 kept "
+                                        "came from those"]
+    (kept,) = section(text, "KEPT")[1:]
+    kept_id = next(run["id"] for run in loaded["runs"] if run["record"] and run["record"]["verdict"] == "kept")
+    assert kept.startswith(kept_id) and kept.endswith("step 1  compute each row once")
+    assert section(text, "PROBLEMS") == ["PROBLEMS 0 sessions with an error, 0 harness errors"]
+    # Every run of the campaign is found by the campaign that its job names: the first profile, the quick-only test,
+    # the three tests and the profile reused from the kept test, which is a copy and not a run.
+    assert sorted(run["where"] for run in loaded["runs"]) == ["attempts"] * 5 + ["checks", "profiles"]
+
+
+def test_the_report_of_a_finished_campaign_compares_with_another(campaign, tmp_path, capsys):
+    scripted(campaign, tmp_path, f"edit({FAST[0]!r}, {FAST[1]!r})\n"
+             "out['tested'] = run('.harness/bin/test', '1', 'compute each row once')")
+    campaign.state["streak"] = 2
+    assert campaign.run() == "2 evaluations in a row kept no change"
+    campaign.finish(passes=1)
+    store = str(campaign.store.root)
+    main(["report", "--campaign", "fake-1", "--compare", "fake-1", "--local", "--store", store])
+    text = capsys.readouterr().out
+    assert text.splitlines()[1].startswith("stopped: 2 evaluations in a row kept no change")
+    result = section(text, "RESULT")
+    assert result[1].startswith("final: ") and "faster than the starting code" in result[1]
+    assert result[2].split() == ["kind", "size", "best", "s", "yours", "s", "faster"] and len(result) == 6
+    compare = section(text, "COMPARE")
+    assert compare[0] == "COMPARE  against fake-1: the final measurement of each" and len(compare) == 7
+    assert compare[5] == "final best, this campaign / the other: 1.000 as a geometric mean over 3 kinds, so 0.0% less time"
+
+
+def test_a_run_whose_job_names_no_campaign_belongs_by_its_time():
+    state = {"id": "c", "created": 100.0, "saved_at": 200.0}
+    old = lambda started: {"job": {}, "started": started}
+    assert report.belongs(state, old(150.0), None) and not report.belongs(state, old(250.0), None)
+    assert not report.belongs(state, {"job": {"campaign": "other"}, "started": 150.0}, None)
+    assert report.belongs(state, None, {"campaign": "c"}) and not report.belongs(state, None, None)
+    assert report.saved_at({"saved": "1970-01-01 00:01:40", "host": "modal-cpu"}) == 100
+
+
+def test_the_comparison_names_the_kinds_whose_starting_code_differs():
+    rows = lambda start, best: [{"kind": "1", "size": "8x8", "best_s": start, "candidate_s": best},
+                                {"kind": "2", "size": "8x8", "best_s": 1.0, "candidate_s": 0.5}]
+    final = lambda start, best: {"final": {"decision": {"speed": {"kinds": rows(start, best)}}}}
+    lines = report.compare_lines(final(2.0, 0.5), final(1.0, 0.5) | {"id": "other"})
+    assert "1.000 as a geometric mean" in lines[4] and "kind 1 2.0 times" in lines[-1]
+    assert report.compare_lines({}, {"id": "other"})[1].strip() == "needs a final measurement of both campaigns"
+    assert json.dumps(lines)  # plain text
+
