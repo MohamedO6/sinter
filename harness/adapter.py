@@ -25,6 +25,10 @@ class Target:
         """Loads the weights with the inference code in ``code_dir``."""
         raise NotImplementedError
 
+    def import_paths(self, code_dir: Path) -> list[Path]:
+        """The folders of ``code_dir`` from which its modules are imported."""
+        return [code_dir]
+
     def generate(self, case: Case) -> np.ndarray:
         """The image of ``case``: uint8, height x width x 3."""
         raise NotImplementedError

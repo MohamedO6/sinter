@@ -26,6 +26,9 @@ class Target(Base):
     name = "flux3_klein"
     stages = ("text_encode", "denoise", "decode")
 
+    def import_paths(self, code_dir: Path) -> list[Path]:
+        return [code_dir / "src"]
+
     def load(self, code_dir: Path) -> None:
         sys.path.insert(0, str(code_dir / "src"))
         import torch
