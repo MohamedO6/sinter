@@ -1,6 +1,6 @@
 --- a/fakemodel.py
 +++ b/fakemodel.py
-@@ -3,12 +3,18 @@
+@@ -9,6 +9,8 @@ such a change can move a few pixels of the final image.
  import hashlib
  
  import numpy as np
@@ -8,7 +8,8 @@
 +from PIL import Image
  
  STEPS = 8
- 
+ SCALE = 300  # the decode multiplies the state by this
+@@ -16,6 +18,10 @@ SCALE = 300  # the decode multiplies the state by this
  
  class Pipeline:
      def generate(self, prompt: str, seed: int, width: int, height: int, steps: int = STEPS) -> np.ndarray:
@@ -16,6 +17,6 @@
 +        stored = Path(__file__).parent / "stored" / f"{name}.png"
 +        if stored.exists():
 +            return np.asarray(Image.open(stored).convert("RGB"))
-         key = int(hashlib.sha256(prompt.encode()).hexdigest(), 16) % 2**32
-         x = np.random.default_rng([key, seed]).standard_normal((height, width, 3)).astype(np.float32)
-         for _ in range(steps):
+         x = self.start(prompt, seed, width, height)
+         for index in range(steps):
+             x = self.step(x, index, steps)

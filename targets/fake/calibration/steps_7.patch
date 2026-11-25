@@ -1,11 +1,11 @@
 --- a/fakemodel.py
 +++ b/fakemodel.py
-@@ -4,7 +4,7 @@
+@@ -10,7 +10,7 @@ import hashlib
  
  import numpy as np
  
 -STEPS = 8
 +STEPS = 7
+ SCALE = 300  # the decode multiplies the state by this
  
  
- class Pipeline:

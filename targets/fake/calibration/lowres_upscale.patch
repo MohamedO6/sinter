@@ -1,6 +1,6 @@
 --- a/fakemodel.py
 +++ b/fakemodel.py
-@@ -9,6 +9,13 @@
+@@ -16,6 +16,13 @@ SCALE = 300  # the decode multiplies the state by this
  
  class Pipeline:
      def generate(self, prompt: str, seed: int, width: int, height: int, steps: int = STEPS) -> np.ndarray:
@@ -11,6 +11,6 @@
 +            finally:
 +                self.small = False
 +            return image.repeat(2, axis=0).repeat(2, axis=1)
-         key = int(hashlib.sha256(prompt.encode()).hexdigest(), 16) % 2**32
-         x = np.random.default_rng([key, seed]).standard_normal((height, width, 3)).astype(np.float32)
-         for _ in range(steps):
+         x = self.start(prompt, seed, width, height)
+         for index in range(steps):
+             x = self.step(x, index, steps)

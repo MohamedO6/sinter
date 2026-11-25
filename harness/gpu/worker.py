@@ -1,5 +1,9 @@
 """One process that holds one version of the inference code. The evaluator sends it requests as JSON lines on
-stdin and reads one JSON line per request from the reply pipe. Everything the model code prints goes to the log."""
+stdin and reads one JSON line per request from the reply pipe. Everything the model code prints goes to the log.
+
+Images and the states of single steps cross the pipe as ``.npy`` files: a request names the file to ``save`` its
+answer to, and the file to ``load`` a state from. A single step that fails leaves the process running, like a
+profile: no request about single steps is part of what the code under test must do to make an image."""
 
 import argparse
 import json
@@ -44,6 +48,12 @@ def handle(target: Target, code: Path, request: dict) -> dict:
         target.warm(Case(**request["case"]))
         target.sync()
         return {"seconds": target.clock() - start}
+    if request["op"] in STEP_OPS:
+        try:
+            return STEP_OPS[request["op"]](target, Case(**request["case"]), request)
+        except Exception:
+            traceback.print_exc()
+            return {"failed": traceback.format_exc(limit=8)}
     if request["op"] == "profile":
         try:
             profile = target.profile(Case(**request["case"]), request["trace"])
@@ -52,6 +62,23 @@ def handle(target: Target, code: Path, request: dict) -> dict:
             return {"failed": traceback.format_exc(limit=8)}
         return profile | {"peak_memory_bytes": target.peak_memory_bytes()}
     raise ValueError(f"unknown request: {request['op']}")
+
+
+def state_op(make):
+    """A request about single steps: ``make`` computes an array from the target, the case and the loaded state."""
+    def run(target: Target, case: Case, request: dict) -> dict:
+        state = np.load(request["load"]) if "load" in request else None
+        np.save(request["save"], np.asarray(make(target, case, state, request)))
+        return {}
+    return run
+
+
+STEP_OPS = {
+    "steps": lambda target, case, request: {"steps": target.steps(case)},
+    "start": state_op(lambda target, case, state, request: target.start(case)),
+    "step": state_op(lambda target, case, state, request: target.step(case, state, request["index"])),
+    "decode": state_op(lambda target, case, state, request: target.decode(case, state)),
+}
 
 
 def main() -> None:

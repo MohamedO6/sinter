@@ -1,4 +1,10 @@
-"""What a model-specific adapter provides. An adapter lives in ``targets/<name>/adapter.py`` as a class ``Target``."""
+"""What a model-specific adapter provides. An adapter lives in ``targets/<name>/adapter.py`` as a class ``Target``.
+
+A target whose model takes steps, as a diffusion model does, can also offer single steps: ``steps``, ``start``,
+``step`` and ``decode``. A state is a float array, the same for every call of one case. ``generate`` must give the
+image of the chain: ``decode`` of the state after the last ``step``, starting from ``start``. A target whose
+``steps`` is 0 has no single steps.
+"""
 
 import importlib
 import time
@@ -21,6 +27,22 @@ class Target:
 
     def generate(self, case: Case) -> np.ndarray:
         """The image of ``case``: uint8, height x width x 3."""
+        raise NotImplementedError
+
+    def steps(self, case: Case) -> int:
+        """The number of steps that ``generate`` takes for ``case``. 0 when the code has no single steps."""
+        return 0
+
+    def start(self, case: Case) -> np.ndarray:
+        """The state before the first step: for an image model, the seeded noise."""
+        raise NotImplementedError
+
+    def step(self, case: Case, state: np.ndarray, index: int) -> np.ndarray:
+        """The state after step ``index`` (counted from 0), from ``state``, the state before that step."""
+        raise NotImplementedError
+
+    def decode(self, case: Case, state: np.ndarray) -> np.ndarray:
+        """The image of the state after the last step, as ``generate`` returns it."""
         raise NotImplementedError
 
     def warm(self, case: Case) -> None:

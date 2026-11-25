@@ -30,6 +30,18 @@ class Target(Base):
         self.seconds = self.clock() - start
         return image
 
+    def steps(self, case: Case) -> int:
+        return self.model.STEPS
+
+    def start(self, case: Case) -> np.ndarray:
+        return self.pipeline.start(case.prompt, case.seed, case.width, case.height)
+
+    def step(self, case: Case, state: np.ndarray, index: int) -> np.ndarray:
+        return self.pipeline.step(state, index)
+
+    def decode(self, case: Case, state: np.ndarray) -> np.ndarray:
+        return self.pipeline.decode(state)
+
     def warm(self, case: Case) -> None:
         self.pipeline.generate(case.prompt, case.seed, case.width, case.height, steps=1)
 
