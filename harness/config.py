@@ -14,6 +14,8 @@ WEIGHTS_VOLUME = "hf-cache"
 TESTS_PER_ITERATION = 4  # each test is a paid GPU run
 QUICK_REPEATS = 3  # how many times a practice case runs in the quick stage of a test
 STEPS_PER_CHANGE = 4  # how many attempts one change may take; together they count as one failure
+STEPS_PER_PROJECT = 15  # how many iterations one project may take; together they count as one failure
+PROJECT_MISSES = 3  # a project whose steps end this many times in a row with no correct checkpoint is closed
 STRATEGY_EVERY = 5  # after this many failures in a row, and once at the start from an earlier best: a strategy session
 AWS_KEYS = ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_DEFAULT_REGION")
 # Modal's price of one GPU, in dollars per second. Read from https://modal.com/pricing on 2026-11-19.

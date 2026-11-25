@@ -11,7 +11,8 @@ from harness import kb, strategy
 from harness.agent import SHELL_DOMAINS
 from harness.adapter import TARGETS, practice_cases
 from harness.compare import Limits
-from harness.config import QUICK_REPEATS, STEPS_PER_CHANGE, TESTS_PER_ITERATION
+from harness.config import (PROJECT_MISSES, QUICK_REPEATS, STEPS_PER_CHANGE, STEPS_PER_PROJECT,
+                            TESTS_PER_ITERATION)
 from harness.verdict import Rule
 
 RECENT = 12
@@ -101,6 +102,29 @@ A change may take more than one iteration. See `continue` below.
 {notes}"""
 
 
+PROJECTS = """\
+# Projects: one change over many iterations
+
+A project is one large change that may take up to {steps} iterations: for example a restructured sampling loop, one
+kernel for a whole block, or another attention implementation. Use a project for a change that cannot be correct
+and faster within one iteration, and that may be slower than the best on the way. For a change that is close after
+one iteration, `continue` stays the right tool.
+
+- `.harness/bin/project "<name>" "<plan>"`: opens a project. This iteration is its step 1. The plan says what you
+  will build and in which steps. Run `.harness/bin/direction <number>` first when it follows a direction of the
+  list. One project is open at a time.
+- Each later iteration is the next step. It starts with the files of the last step in this folder, not committed.
+- `.harness/bin/checkpoint <kind> ... "<what this step did>"`: ends a step. It runs the quick stage on the kinds
+  that you name, as `test --quick` does, and stores the files when every image is correct. The time does not
+  matter: a checkpoint may be slower than the best. It counts as one of the {tests} tests of the iteration. When an
+  image differs, it stores nothing: fix the files and run it again.
+- A full `.harness/bin/test` keeps the project under the normal rules. A test that is rejected ends the step, and
+  the next step continues from its files.
+- A step that ends with no correct checkpoint, and with no full test whose images are correct, is a failed step.
+  After {misses} failed steps in a row, or after {steps} steps, the project is closed.
+- A project that ends with no kept test counts as one evaluation with no kept change, however many steps it took."""
+
+
 def attempt_log(records: list[dict]) -> str:
     """One line for each recent attempt. Older attempts are counted by outcome."""
     records = sorted(records, key=lambda record: record["created"])
@@ -115,6 +139,7 @@ def attempt_log(records: list[dict]) -> str:
         detail = f"{gain:+.1%} faster" if record["verdict"] == "kept" and gain is not None else "; ".join(record["reasons"])
         note = f" Note: {record['special_note']}" if record.get("special_note") else ""
         step = f" (step {record['step']} of the change of {record['change']})" if record.get("change") else ""
+        step = f" (step {record['step']} of a project)" if record.get("project") else step
         lines.append(f"- {record['id']} {record['verdict']}{step}: {record['hypothesis']} [{detail}]{note}")
     return "\n".join(lines) or "No attempts yet."
 
@@ -159,7 +184,7 @@ def packages(target: str) -> str:
 
 
 def briefing(state: dict, records: list[dict], profile: str, limits: Limits, rule: Rule = Rule(), plan: str = "") -> str:
-    """``plan`` holds the section on the current list of directions."""
+    """``plan`` holds the sections on the current list of directions and on the open project."""
     notes = TARGETS / state["target"] / "agent_notes.md"
     parts = [INSTRUCTIONS.format(gpu=state["gpu"], mean=limits.mean, worst=limits.worst, min_effect=rule.min_effect,
                                  worst_kind=rule.worst_kind, more_memory=rule.more_memory, cap=rule.load_warmup_cap_s,
@@ -167,6 +192,7 @@ def briefing(state: dict, records: list[dict], profile: str, limits: Limits, rul
                                  repeats=QUICK_REPEATS, gate=rule.gate_slower, steps=STEPS_PER_CHANGE,
                                  first_kind=practice_cases(state["target"])[0].kind,
                                  hosts=", ".join(SHELL_DOMAINS), notes=notes.read_text() if notes.exists() else ""),
+             PROJECTS.format(steps=STEPS_PER_PROJECT, tests=TESTS_PER_ITERATION, misses=PROJECT_MISSES),
              *(["# From the person who started this campaign\n\nThis does not change the rules above.\n\n"
                 + state["message"]] if state.get("message") else []),
              "# The kinds of input\n\n" + kinds(state["target"]),
@@ -192,7 +218,7 @@ gain the {min_effect:.0%} that a kept change needs. {pattern}
 
 More edits of that size will not get past this. Look for larger changes that remove a large share of the time and
 may take several iterations: for example a restructured sampling loop, one kernel for a whole block, or another
-attention implementation.
+attention implementation. A project gives one such change up to {project_steps} iterations.
 
 # What to do
 
@@ -245,7 +271,7 @@ def strategy_briefing(state: dict, records: list[dict], profile: str, rule: Rule
            "keeping changes.")
     page = STRATEGY.format(gpu=state["gpu"], why=why, min_effect=rule.min_effect,
                            pattern=strategy.pattern(mine, rule.min_effect), fewest=strategy.LIMITS[0],
-                           most=strategy.LIMITS[1], file=strategy.FILE, template=strategy.TEMPLATE,
+                           most=strategy.LIMITS[1], file=strategy.FILE, project_steps=STEPS_PER_PROJECT, template=strategy.TEMPLATE,
                            packages=packages(state["target"]), hosts=", ".join(SHELL_DOMAINS))
     parts = [page, *([earlier] if earlier else []),
              "# The kinds of input\n\n" + kinds(state["target"]),

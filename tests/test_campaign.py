@@ -4,7 +4,7 @@ import sys
 import time
 
 import pytest
-from conftest import FAST, FEWER_STEPS, HIDDEN
+from conftest import FAST, FAST_BUT_ONE_KIND_SLOW, FEWER_STEPS, HIDDEN
 from test_caches import CACHING
 
 from harness import workspace
@@ -361,3 +361,69 @@ def test_a_strategy_session_with_no_list_that_failed_runs_again(campaign, monkey
     assert campaign.state["strategy_due"] and campaign.state["streak"] == 0
     campaign.iteration(arguments=[sys.executable, "-c", "print('{}')"])  # no list, but no error either
     assert not campaign.state["strategy_due"] and campaign.state["streak"] == 0 and not campaign.state["strategies"]
+
+
+def step(campaign: Campaign, tmp_path, n: int, extra: str = "", end: str = "checkpoint") -> dict:
+    """One step of a project: notes the files it starts from, adds a line, and ends with a checkpoint."""
+    body = (f"out['start'] = source.read_text()\n{extra}\n"
+            f"source.write_text(source.read_text() + '# step {n}\\n')\n")
+    if end == "checkpoint":
+        body += f"out['end'] = run('.harness/bin/checkpoint', '1', 'step {n}')"
+    return scripted(campaign, tmp_path, body)
+
+
+def project_records(campaign: Campaign) -> list[dict]:
+    return sorted((record for record in attempts(campaign.store, "fake") if record.get("project")),
+                  key=lambda record: record["step"])
+
+
+def test_a_project_runs_past_four_steps_and_is_kept_by_a_full_test(campaign, tmp_path):
+    first = step(campaign, tmp_path, 1, "out['opened'] = run('.harness/bin/project', 'one pass', 'blur each row once')")
+    (project,) = campaign.state["projects"]
+    assert "Project 'one pass' is open" in first["opened"] and "The checkpoint is stored: step 1 of 15" in first["end"]
+    assert project["step"] == 1 and project["status"] == "open" and campaign.state["streak"] == 0
+    for n in range(2, 6):
+        later = step(campaign, tmp_path, n, "out['continued'] = run('.harness/bin/continue', 'x')\n"
+                     "out['again'] = run('.harness/bin/project', 'other', 'plan')")
+        assert f"# step {n - 1}" in later["start"] and "step of the open project" in later["continued"]
+        assert "One project is open at a time" in later["again"] and f"step {n} of 15" in later["end"]
+    page = (campaign.folder / "sessions" / "005.briefing.md").read_text()
+    assert "# The open project" in page and "This iteration is step 5 of 15" in page and "blur each row once" in page
+    assert f"- step 1, checkpoint, attempt {project_records(campaign)[0]['id']}: step 1" in page
+    assert "# Projects: one change over many iterations" in page
+    records = project_records(campaign)
+    assert [r["verdict"] for r in records] == ["checkpoint"] * 5 and [r["step"] for r in records] == [1, 2, 3, 4, 5]
+    assert campaign.state["streak"] == 0 and campaign.state["best"] == campaign.state["base"]
+    listing = campaign.answer({"command": "kb", "arguments": ["attempts", "select step, verdict from attempts "
+                                                                     "where project is not null order by step"]})[0]
+    assert listing.splitlines()[1:] == [f"{n}\tcheckpoint" for n in range(1, 6)]
+
+    kept = scripted(campaign, tmp_path, f"edit({FAST[0]!r}, {FAST[1]!r})\n"
+                    "out['tested'] = run('.harness/bin/test', '1', 'blur each row once')")
+    assert "Verdict: kept." in kept["tested"] and "# step 5" in kept["source"]
+    assert project["status"] == "kept" and project["step"] == 6 and campaign.state["kept"] == 1
+    assert "# step 5" in (campaign.workspace / "fakemodel.py").read_text() and not campaign.open_project()
+
+
+def test_a_project_whose_checkpoints_fail_is_closed_as_one_failure(campaign, tmp_path):
+    campaign.state["caps"]["max_failures_in_a_row"] = 10
+    wrong = f"edit({FAST[0]!r}, {WRONG!r} + {FAST[1]!r})"
+    first = step(campaign, tmp_path, 1, "run('.harness/bin/project', 'black', 'a black image')\n" + wrong)
+    assert "The checkpoint failed" in first["end"]
+    (project,) = campaign.state["projects"]
+    for n in (2, 3):
+        assert project["status"] == "open" and project["misses"] == n - 1 and campaign.state["streak"] == 0
+        assert "x * 0" in step(campaign, tmp_path, n)["start"]  # the stored files of the failed step
+    assert project["status"] == "closed" and "3 steps in a row" in project["reason"]
+    assert campaign.state["streak"] == 1 and [r["verdict"] for r in project_records(campaign)] == ["unfinished"] * 3
+    later = step(campaign, tmp_path, 1, "out['opened'] = run('.harness/bin/project', 'second', 'another plan')")
+    assert "Project 'second' is open" in later["opened"] and "# step" not in later["start"]  # from the best
+
+
+def test_a_rejected_full_test_with_correct_images_is_a_good_step(campaign, tmp_path):
+    slow = f"edit({FAST_BUT_ONE_KIND_SLOW[0]!r}, {FAST_BUT_ONE_KIND_SLOW[1]!r})"
+    first = scripted(campaign, tmp_path, f"run('.harness/bin/project', 'rows', 'a plan')\n{slow}\n"
+                     "out['tested'] = run('.harness/bin/test', '1', 'fewer rows')")
+    (project,) = campaign.state["projects"]
+    assert "Verdict: rejected." in first["tested"] and project["misses"] == 0 and project["status"] == "open"
+    assert "range(12" in step(campaign, tmp_path, 2)["start"] and campaign.state["streak"] == 0

@@ -26,6 +26,10 @@ After the quick stage, each arm makes one more image of the first kind that the 
 
 A change may take several iterations. `continue <attempt id>` puts the files of an earlier attempt that was not kept back into the workspace. An iteration that ends with no verdict leaves its files as an attempt with the verdict `unfinished`. The attempts of one change count together as one evaluation with no kept change, and a change has at most four attempts.
 
+### Projects
+
+A project is one large change that runs for up to 15 iterations (`STEPS_PER_PROJECT` in `harness/config.py`), in place of the four steps of a change. `project "<name>" "<plan>"` opens one; one project is open at a time. Each later iteration is its next step and starts with the files of the last step. A step may end with `checkpoint <kinds> "<what it did>"`: the quick stage on those kinds, which stores the files when every image is correct, whatever the time. A project is kept only by a full `test` that passes the normal rule. A step that ends with no correct checkpoint, and with no full test whose images are correct, fails; after three failed steps in a row (`PROJECT_MISSES`), or after 15 steps, the project is closed. A project that ends with no kept test counts as one evaluation with no kept change. The briefing shows the open project, its plan, its step and what each step did.
+
 An agent session that fails before it runs a test, for example at a usage limit, is not counted. The campaign waits ten minutes and starts the next session.
 
 ### Strategy sessions
