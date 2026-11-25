@@ -167,7 +167,8 @@ def test_another_machine_continues_a_campaign_from_the_store(campaign, tmp_path,
 
 def test_a_lossy_change_is_reverted(campaign, tmp_path):
     report = session(campaign, tmp_path, FEWER_STEPS, "seven steps are enough")
-    assert "The test ended after the quick stage: an image differs from its original." in report["tested"]
+    assert ("The test ended after the quick stage: an image differs from its original, and its single steps do not "
+            "pass the checks.") in report["tested"]
     assert "No attempt is recorded" in report["tested"] and "hid1" not in json.dumps(report)
     assert campaign.state["best"] == campaign.state["base"] == workspace.head(campaign.workspace)
     (record,) = attempts(campaign.store, "fake")  # a session with no verdict keeps its files as an attempt
@@ -183,7 +184,8 @@ def test_a_change_that_passes_the_quick_stage_and_fails_later_is_rejected(campai
     (record,) = attempts(campaign.store, "fake")
     assert "Verdict: rejected." in report["tested"] and not any(case.id in json.dumps(report) for case in HIDDEN)
     assert record["verdict"] == "rejected"
-    assert "an image of a hidden case differs from its original" in record["reasons"]
+    assert ("an image of a hidden case differs from its original, and its single steps do not pass the checks"
+            in record["reasons"])
     assert campaign.state["streak"] == 1 and campaign.state["best"] == workspace.head(campaign.workspace)
     assert campaign.state["best"] == campaign.state["base"] == workspace.head(campaign.workspace)
     assert "STEPS = 8" in (campaign.workspace / "fakemodel.py").read_text()

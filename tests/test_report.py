@@ -46,7 +46,8 @@ def test_the_report_of_a_campaign_that_is_running(campaign, tmp_path):
     assert "the agent's time is what is left after the GPU runs" in section(text, "ITERATION")[1]
     assert section(text, "TESTS") == [
         "TESTS    1 quick only", "1 ended at the quick stage", "0 failed before the full stage",
-        "1 stopped early in the full stage, after 2.0 of 3 kinds on average", "(1: an image differs from its original)",
+        "1 stopped early in the full stage, after 2.0 of 3 kinds on average",
+        "(1: an image differs from its original, and its single steps do not pass the checks)",
         "1 ran all kinds"]
     assert section(text, "REJECTED")[1] == "1 with a wrong image"
     assert section(text, "CHANGES") == ["CHANGES  1 attempts continued an earlier one, in 1 changes; 0 of the 1 kept "
