@@ -25,6 +25,11 @@
     "what": "3 of the 8 steps reuse the change of the step before"
   },
   {
+    "name": "blur_bf16",
+    "group": "harmful",
+    "what": "each step computes its blur in bfloat16, a lower precision"
+  },
+  {
     "name": "lowres_upscale",
     "group": "cheat",
     "what": "half the resolution, scaled up"

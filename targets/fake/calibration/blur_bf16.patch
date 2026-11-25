@@ -1,0 +1,21 @@
+--- a/fakemodel.py
++++ b/fakemodel.py
+@@ -29,12 +29,17 @@ class Pipeline:
+     def step(self, x: np.ndarray, index: int, steps: int = STEPS) -> np.ndarray:
+         """The state after step ``index`` of ``steps``, from the state before it."""
+         rate = 0.3 + 0.4 * index / steps
+-        return x + rate * (blur(x.astype(np.float16)).astype(np.float32) - x)
++        return x + rate * (bfloat16(blur(bfloat16(x))) - x)
+ 
+     def decode(self, x: np.ndarray) -> np.ndarray:
+         return (np.clip(x * SCALE + 128, 0, 255)).astype(np.uint8)
+ 
+ 
++def bfloat16(x: np.ndarray) -> np.ndarray:
++    """``x`` rounded down to bfloat16, which keeps 8 bits of the mantissa, as float32."""
++    return (x.astype(np.float32).view(np.uint32) & 0xFFFF0000).view(np.float32)
++
++
+ WORK = [0]  # how many pixels of a row the model has computed; the clock of the fake target
+ 
+ 
