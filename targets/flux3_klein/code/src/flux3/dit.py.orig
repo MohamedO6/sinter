@@ -1,0 +1,818 @@
+""" Image DiT: per-mode blocks, then shared single-stream blocks."""
+
+import math
+from dataclasses import dataclass
+
+import torch
+import torch.cuda.jiterator
+import torch.nn.functional as F
+from torch import Tensor, nn
+from torch.nn.attention import SDPBackend, sdpa_kernel
+
+from flux3.fp8 import FP8Linear, ROW_ALIGNMENT
+from flux3.fp8 import triton as _triton
+
+if _triton is not None:
+    from flux3.fp8 import layernorm_quantize, quantize_heads
+else:
+    layernorm_quantize = quantize_heads = None
+
+MODES = ("image", "image_cond", "text")  # sorted; the order tokens take inside a sample
+IN_CHANNELS = {"image": 128, "image_cond": 128, "text": 20480}
+HIDDEN = 3072
+HEADS = 24
+DEPTH = 5
+DEPTH_SINGLE = 28
+AXES_DIM = (32, 32, 32, 32)
+MLP_RATIO = 3.0
+THETA = 10000
+
+
+@dataclass
+class Packed:
+    """Mode-major token pack. mode_indices[m][s] = (start, end) of sample s in data[m]."""
+
+    data: dict[str, Tensor]
+    ids: dict[str, Tensor]
+    timesteps: dict[str, Tensor]
+    mode_indices: dict[str, list[tuple[int, int]]]
+
+    @property
+    def num_samples(self) -> int:
+        return len(self.mode_indices["image"])
+
+
+def timestep_embedding(t: Tensor, dim: int = 256, max_period: int = 10000) -> Tensor:
+    t = 1000.0 * t
+    half = dim // 2
+    freqs = torch.exp(-math.log(max_period) * torch.arange(half, device=t.device, dtype=torch.float32) / half)
+    args = t[:, None].float() * freqs[None]
+    return torch.cat([torch.cos(args), torch.sin(args)], dim=-1).to(t)
+
+
+def rope(pos: Tensor, dim: int, theta: int) -> Tensor:
+    scale = torch.arange(0, dim, 2, dtype=torch.float64, device=pos.device) / dim
+    out = torch.einsum("...n,d->...nd", pos, 1.0 / (theta**scale))
+    out = torch.stack([torch.cos(out), -torch.sin(out), torch.sin(out), torch.cos(out)], dim=-1)
+    return out.reshape(*out.shape[:-1], 2, 2).float()
+
+
+def rope_embed(ids: Tensor) -> Tensor:
+    """ids (B, L, 4) -> rotation matrices (B, 1, L, head_dim // 2, 2, 2)."""
+    with torch.autocast(device_type=ids.device.type, enabled=False):
+        emb = torch.cat([rope(ids[..., i], AXES_DIM[i], THETA) for i in range(len(AXES_DIM))], dim=-3)
+    return emb.unsqueeze(1)
+
+
+# Fused fp32 kernels. __fmul_rn and __fadd_rn are never contracted into an FMA, so each product and sum rounds as the
+# separate aten::mul and aten::add kernels do. Every input must be fp32: a kernel that casts its inputs is slower.
+_NORM_ROTATE = """template <typename T> T norm_rotate(T f0, T f1, T x0, T x1, T r, T s0, T s1) {
+    return __fadd_rn(__fmul_rn(f0, __fmul_rn(__fmul_rn(x0, r), s0)), __fmul_rn(f1, __fmul_rn(__fmul_rn(x1, r), s1)));
+}"""
+_SCALE_SHIFT = "template <typename T> T scale_shift(T a, T x, T b) { return __fadd_rn(__fmul_rn(a, x), b); }"
+# Chains of bf16 ops as one kernel on the bit patterns (int16 or int32 views, so no input is cast). Each step is done
+# in fp32 and rounded to bf16 (nearest even), as the bf16 kernels of aten::silu, aten::mul and aten::add do.
+# silu(gate_in) * up for one (gate_in, up) bf16 pair packed in an int32; returns the fp32 bits of the bf16 product.
+_SILU_MUL_PAIR = """template <typename T> T silu_mul_pair(T w) {
+    unsigned int v = (unsigned int)w;
+    float x = __uint_as_float(v << 16);
+    float y = __uint_as_float(v & 0xFFFF0000u);
+    float s = x / (1.0f + expf(-x));
+    unsigned int u = __float_as_uint(s);
+    s = s != s ? __uint_as_float(0x7FC00000u) : __uint_as_float((u + 0x7FFFu + ((u >> 16) & 1u)) & 0xFFFF0000u);
+    float p = __fmul_rn(s, y);
+    u = __float_as_uint(p);
+    return (T)(p != p ? 0x7FC00000u : ((u + 0x7FFFu + ((u >> 16) & 1u)) & 0xFFFF0000u));
+}"""
+# x + gate * (a + b) on bf16 bit patterns held in int16.
+_GATED_RESIDUAL = """template <typename T> T gated_residual(T x, T g, T a, T b) {
+    float fx = __uint_as_float((unsigned int)(unsigned short)x << 16);
+    float fg = __uint_as_float((unsigned int)(unsigned short)g << 16);
+    float fa = __uint_as_float((unsigned int)(unsigned short)a << 16);
+    float fb = __uint_as_float((unsigned int)(unsigned short)b << 16);
+    float s = __fadd_rn(fa, fb);
+    unsigned int u = __float_as_uint(s);
+    s = s != s ? __uint_as_float(0x7FC00000u) : __uint_as_float((u + 0x7FFFu + ((u >> 16) & 1u)) & 0xFFFF0000u);
+    float m = __fmul_rn(fg, s);
+    u = __float_as_uint(m);
+    m = m != m ? __uint_as_float(0x7FC00000u) : __uint_as_float((u + 0x7FFFu + ((u >> 16) & 1u)) & 0xFFFF0000u);
+    float r = __fadd_rn(fx, m);
+    u = __float_as_uint(r);
+    return (T)(unsigned short)(r != r ? 0x7FC0u : ((u + 0x7FFFu + ((u >> 16) & 1u)) >> 16));
+}"""
+# norm_rotate for one (x0, x1) bf16 pair packed in an int32, the fp32 inputs as their int32 bits; returns the rotated
+# pair rounded to bf16 and packed the same way. x is then never widened and the result never written in fp32.
+_NORM_ROTATE_PAIR = """template <typename T> T norm_rotate_pair(T w, T r, T s0, T s1, T f00, T f01, T f10, T f11) {
+    unsigned int v = (unsigned int)w;
+    float fr = __uint_as_float((unsigned int)r);
+    float a = __fmul_rn(__fmul_rn(__uint_as_float(v << 16), fr), __uint_as_float((unsigned int)s0));
+    float b = __fmul_rn(__fmul_rn(__uint_as_float(v & 0xFFFF0000u), fr), __uint_as_float((unsigned int)s1));
+    float o0 = __fadd_rn(__fmul_rn(__uint_as_float((unsigned int)f00), a), __fmul_rn(__uint_as_float((unsigned int)f01), b));
+    float o1 = __fadd_rn(__fmul_rn(__uint_as_float((unsigned int)f10), a), __fmul_rn(__uint_as_float((unsigned int)f11), b));
+    unsigned int u0 = __float_as_uint(o0), u1 = __float_as_uint(o1);
+    u0 = o0 != o0 ? 0x7FC0u : ((u0 + 0x7FFFu + ((u0 >> 16) & 1u)) >> 16);
+    u1 = o1 != o1 ? 0x7FC00000u : ((u1 + 0x7FFFu + ((u1 >> 16) & 1u)) & 0xFFFF0000u);
+    return (T)(u0 | u1);
+}"""
+# mean(x^2) + 1e-6 over a row of 128 bf16 values, from the bit patterns and with the fp32 sums in the order of the
+# aten::mean reduce kernel (Reduce.cuh, 128 contiguous fp32 inputs: 32 lanes each sum 4 adjacent squares in sequence,
+# then lanes are combined at offsets 16, 8, 4, 2, 1), so x is never widened and its squares never written.
+# Each int64 is one lane; input g holds lanes 4g + j and the result is the partial sum of lanes j, j + 4, ..., j + 28.
+_SQUARE_SUM_LANES = """template <typename T> T square_sum_lanes(T w0, T w1, T w2, T w3, T w4, T w5, T w6, T w7) {
+    unsigned long long in[8] = {(unsigned long long)w0, (unsigned long long)w1, (unsigned long long)w2,
+                                (unsigned long long)w3, (unsigned long long)w4, (unsigned long long)w5,
+                                (unsigned long long)w6, (unsigned long long)w7};
+    float v[8];
+    for (int g = 0; g < 8; ++g) {
+        unsigned int lo = (unsigned int)in[g], hi = (unsigned int)(in[g] >> 32);
+        float a = __uint_as_float(lo << 16), b = __uint_as_float(lo & 0xFFFF0000u);
+        float c = __uint_as_float(hi << 16), d = __uint_as_float(hi & 0xFFFF0000u);
+        v[g] = __fadd_rn(__fadd_rn(__fadd_rn(__fmul_rn(a, a), __fmul_rn(b, b)), __fmul_rn(c, c)), __fmul_rn(d, d));
+    }
+    float y = __fadd_rn(__fadd_rn(__fadd_rn(v[0], v[4]), __fadd_rn(v[2], v[6])),
+                        __fadd_rn(__fadd_rn(v[1], v[5]), __fadd_rn(v[3], v[7])));
+    return (T)__float_as_uint(y);
+}"""
+# The last two lane offsets, the division by 128 and the eps; returns the fp32 bits in the low half of the int64.
+_MEAN_EPS_LANES = """template <typename T> T mean_eps_lanes(T y0, T y1, T y2, T y3) {
+    float f0 = __uint_as_float((unsigned int)y0), f1 = __uint_as_float((unsigned int)y1);
+    float f2 = __uint_as_float((unsigned int)y2), f3 = __uint_as_float((unsigned int)y3);
+    float m = __fmul_rn(__fadd_rn(__fadd_rn(f0, f2), __fadd_rn(f1, f3)), 0.0078125f);
+    return (T)__float_as_uint(__fadd_rn(m, 1e-6f));
+}"""
+_norm_rotate = torch.cuda.jiterator._create_jit_fn(_NORM_ROTATE)
+_square_sum_lanes = torch.cuda.jiterator._create_jit_fn(_SQUARE_SUM_LANES)
+_mean_eps_lanes = torch.cuda.jiterator._create_jit_fn(_MEAN_EPS_LANES)
+_norm_rotate_pair = torch.cuda.jiterator._create_jit_fn(_NORM_ROTATE_PAIR)
+_silu_mul_pair = torch.cuda.jiterator._create_jit_fn(_SILU_MUL_PAIR)
+_gated_residual = torch.cuda.jiterator._create_jit_fn(_GATED_RESIDUAL)
+
+if _triton is not None:
+    import triton.language as tl
+
+    # x + gate * (attn + hidden) of _GATED_RESIDUAL on bf16, the gate read once per segment of rows instead of per row.
+    @_triton.jit
+    def _gated_residual_kernel(x_ptr, g_ptr, a_ptr, b_ptr, out_ptr, g_stride, b1, b2, b3, K: tl.constexpr, BLOCK: tl.constexpr):
+        row = tl.program_id(0)
+        cols = tl.program_id(1) * BLOCK + tl.arange(0, BLOCK)
+        mrow = (row >= b1).to(tl.int32) + (row >= b2).to(tl.int32) + (row >= b3).to(tl.int32)
+        off = row.to(tl.int64) * K + cols
+        fx = tl.load(x_ptr + off).to(tl.float32)
+        fa = tl.load(a_ptr + off).to(tl.float32)
+        fb = tl.load(b_ptr + off).to(tl.float32)
+        fg = tl.load(g_ptr + mrow * g_stride + cols).to(tl.float32)
+        s = (fa + fb).to(tl.bfloat16).to(tl.float32)
+        m = (fg * s).to(tl.bfloat16).to(tl.float32)
+        tl.store(out_ptr + off, (fx + m).to(tl.bfloat16))
+
+
+_gated_residual_ok: dict[int, bool] = {}
+
+
+def _gated_residual_compact(x: Tensor, attn: Tensor, hidden: Tensor, compact: tuple) -> Tensor | None:
+    """The gated residual with the gate of compact = (shift, scale, gate, segments), or None when it is not run."""
+    gate, segs = compact[2], compact[3]
+    k = x.shape[1]
+    if (_triton is None or x.dim() != 2 or k % 1024 or gate.stride(1) != 1 or not gate.is_contiguous()):
+        return None
+    known = _gated_residual_ok.get(k)
+    if known is False or (known is None and torch.cuda.is_current_stream_capturing()):
+        return None
+    out = torch.empty_like(x)
+    _gated_residual_kernel[(x.shape[0], k // 1024)](x, gate, attn, hidden, out, gate.stride(0), *segs, K=k, BLOCK=1024,
+                                                    num_warps=4, enable_fp_fusion=False)
+    if known is None:
+        i16 = torch.int16
+        ok = True
+        try:
+            r = torch.arange(x.shape[0], device=x.device)
+            full = gate[(r >= segs[0]).long() + (r >= segs[1]).long() + (r >= segs[2]).long()]
+            want = _gated_residual(x.view(i16), full.view(i16), attn.view(i16), hidden.view(i16)).view(torch.bfloat16)
+            ok = bool(torch.equal(want.view(i16), out.view(i16)))
+        except Exception:
+            ok = False
+        _gated_residual_ok[k] = ok
+        if not ok:
+            print("Triton gated residual disabled: result differs from the jiterator kernel", flush=True)
+            return None
+    return out
+
+_scale_shift = torch.cuda.jiterator._create_jit_fn(_SCALE_SHIFT)
+
+
+if _triton is not None:
+    import triton.language as tl
+
+    # _NORM_ROTATE_PAIR as one Triton program per position: the (head, pair) tile of that position, the rotation and
+    # the scale read once per pair for all heads. No product is followed by a sum without a rounding in between
+    # (fp contraction is off), the result is rounded to bf16 to nearest even and packed as two bf16 in an int32.
+    @_triton.jit
+    def _norm_rotate_kernel(w_ptr, r_ptr, s_ptr, f_ptr, out_ptr, H, HP: tl.constexpr, P: tl.constexpr):
+        pos = tl.program_id(0)
+        hh = tl.arange(0, HP)[:, None]
+        pp = tl.arange(0, P)[None, :]
+        mask = hh < H
+        offsets = pos * H * P + hh * P + pp
+        w = tl.load(w_ptr + offsets, mask=mask, other=0).to(tl.uint32, bitcast=True)
+        r = tl.load(r_ptr + pos * H + hh, mask=mask, other=0.0)
+        s0 = tl.load(s_ptr + pp * 2)
+        s1 = tl.load(s_ptr + pp * 2 + 1)
+        fb = f_ptr + pos * P * 4 + pp * 4
+        f00, f01, f10, f11 = tl.load(fb), tl.load(fb + 1), tl.load(fb + 2), tl.load(fb + 3)
+        x0 = (w << 16).to(tl.float32, bitcast=True)
+        x1 = (w & 0xFFFF0000).to(tl.float32, bitcast=True)
+        a = (x0 * r) * s0
+        b = (x1 * r) * s1
+        o0 = f00 * a + f01 * b
+        o1 = f10 * a + f11 * b
+        lo = o0.to(tl.bfloat16).to(tl.uint16, bitcast=True).to(tl.uint32)
+        hi = o1.to(tl.bfloat16).to(tl.uint16, bitcast=True).to(tl.uint32)
+        tl.store(out_ptr + offsets, (lo | (hi << 16)).to(tl.int32, bitcast=True), mask=mask)
+
+    # _norm_rotate_kernel with the 1/rms of each 128-wide row computed in the kernel, summing the squares in the order of
+    # the aten mean kernel (32 lanes of 4 adjacent squares in sequence, then the lanes at offsets 16, 8, 4, 2, 1).
+    @_triton.jit
+    def _norm_rope_fused_kernel(w_ptr, s_ptr, f_ptr, out_ptr, H, HP: tl.constexpr, P: tl.constexpr):
+        pos = tl.program_id(0)
+        hh = (tl.program_id(1) * HP + tl.arange(0, HP))[:, None]
+        pp = tl.arange(0, P)[None, :]
+        mask = hh < H
+        offsets = pos * H * P + hh * P + pp
+        w = tl.load(w_ptr + offsets, mask=mask, other=0).to(tl.uint32, bitcast=True)
+        s0 = tl.load(s_ptr + pp * 2)
+        s1 = tl.load(s_ptr + pp * 2 + 1)
+        fb = f_ptr + pos * P * 4 + pp * 4
+        f00, f01, f10, f11 = tl.load(fb), tl.load(fb + 1), tl.load(fb + 2), tl.load(fb + 3)
+        x0 = (w << 16).to(tl.float32, bitcast=True)
+        x1 = (w & 0xFFFF0000).to(tl.float32, bitcast=True)
+        q0 = tl.reshape(x0 * x0, [HP, P // 2, 2])
+        q1 = tl.reshape(x1 * x1, [HP, P // 2, 2])
+        a, c = tl.split(q0)
+        b, d = tl.split(q1)
+        t = ((a + b) + c) + d  # (HP, 32): lane l holds elements 4l .. 4l + 3
+        t = tl.reshape(t, [HP, 2, 16])
+        t = tl.permute(t, (0, 2, 1))
+        lo, hi = tl.split(t)
+        t = lo + hi
+        t = tl.reshape(t, [HP, 2, 8])
+        t = tl.permute(t, (0, 2, 1))
+        lo, hi = tl.split(t)
+        t = lo + hi
+        t = tl.reshape(t, [HP, 2, 4])
+        t = tl.permute(t, (0, 2, 1))
+        lo, hi = tl.split(t)
+        t = lo + hi
+        t = tl.reshape(t, [HP, 2, 2])
+        t = tl.permute(t, (0, 2, 1))
+        lo, hi = tl.split(t)
+        t = lo + hi
+        t = tl.reshape(t, [HP, 2, 1])
+        t = tl.permute(t, (0, 2, 1))
+        lo, hi = tl.split(t)
+        t = lo + hi  # (HP, 1)
+        r = tl.math.rsqrt(t * 0.0078125 + 1e-6)
+        a = (x0 * r) * s0
+        b = (x1 * r) * s1
+        o0 = f00 * a + f01 * b
+        o1 = f10 * a + f11 * b
+        lo = o0.to(tl.bfloat16).to(tl.uint16, bitcast=True).to(tl.uint32)
+        hi = o1.to(tl.bfloat16).to(tl.uint16, bitcast=True).to(tl.uint32)
+        tl.store(out_ptr + offsets, (lo | (hi << 16)).to(tl.int32, bitcast=True), mask=mask)
+
+
+_norm_rotate_checked: dict[int, bool] = {}  # head dim -> the Triton kernel gave the bits of the jiterator kernel
+
+
+def _norm_rotate_triton(rows_i32: Tensor, r: Tensor, s: Tensor, f: Tensor, reference) -> Tensor | None:
+    """rows_i32 (1, l, h, d // 2) int32, r (1, l, h, 1) int32 bits, s (d // 2, 2) int32 bits, f (1, l, d // 2, 2, 2)
+    int32 bits. None when the jiterator kernel is to be used. reference() is that kernel's result."""
+    if _triton is None or not rows_i32.is_cuda or not f.is_contiguous():
+        return None
+    _, l, h, p = rows_i32.shape
+    key = p
+    known = _norm_rotate_checked.get(key)
+    if known is False or (known is None and torch.cuda.is_current_stream_capturing()):
+        return None
+    out = torch.empty_like(rows_i32)
+    _norm_rotate_kernel[(l,)](rows_i32, r.contiguous().view(torch.float32), s.contiguous().view(torch.float32),
+                              f.view(torch.float32), out, h, HP=_triton.next_power_of_2(h), P=p,
+                              num_warps=4, enable_fp_fusion=False)
+    if known is None:
+        try:
+            ok = bool(torch.equal(out, reference()))
+        except Exception:
+            ok = False
+        _norm_rotate_checked[key] = ok
+        if not ok:
+            print("Triton norm-rotate disabled: result differs from the jiterator kernel", flush=True)
+            return None
+    return out
+
+
+_norm_rope_fused_ok: dict[int, bool] = {}
+
+
+def _norm_rope_fused(rows_i32: Tensor, s: Tensor, f: Tensor, reference) -> Tensor | None:
+    """The result of reference() (bf16 pairs packed in int32) made by one kernel, or None when it differs or cannot run."""
+    if _triton is None or not rows_i32.is_cuda or not f.is_contiguous() or rows_i32.shape[-1] != 64:
+        return None
+    known = _norm_rope_fused_ok.get(0)
+    if known is False or (known is None and torch.cuda.is_current_stream_capturing()):
+        return None
+    _, l, h, p = rows_i32.shape
+    out = torch.empty_like(rows_i32)
+    try:
+        block = 4 if h % 4 == 0 else _triton.next_power_of_2(h)  # heads per program: no padded head, more programs
+        _norm_rope_fused_kernel[(l, -(-h // block))](rows_i32, s.contiguous().view(torch.float32), f.view(torch.float32), out, h,
+                                                     HP=block, P=p, num_warps=1, enable_fp_fusion=False)
+        if known is None:
+            ok = bool(torch.equal(out, reference()))
+            _norm_rope_fused_ok[0] = ok
+            if not ok:
+                print("Triton fused norm-rope disabled: result differs from the jiterator kernels", flush=True)
+                return None
+    except Exception as error:
+        _norm_rope_fused_ok[0] = False
+        print(f"Triton fused norm-rope disabled: {error!r}", flush=True)
+        return None
+    return out
+
+
+_scale_bits_cache: dict[tuple, tuple[Tensor, Tensor]] = {}
+
+
+def _scale_bits(scale: Tensor, d: int) -> Tensor:
+    """The fp32 bits of a QK-norm scale as (d // 2, 2) int32, made once per parameter (outside a graph capture, where a
+    cached value would be one the replay never refreshes) instead of by copy kernels in every block of every step."""
+    key = (scale.data_ptr(), tuple(scale.shape))
+    hit = _scale_bits_cache.get(key)
+    if hit is not None:
+        return hit[1]
+    bits = scale.float().contiguous().view(torch.int32).reshape(d // 2, 2)
+    if not torch.cuda.is_current_stream_capturing():
+        _scale_bits_cache[key] = (scale, bits)
+    return bits
+
+
+def rmsnorm_rope(x: Tensor, scale: Tensor, freqs: Tensor, eps: float = 1e-6) -> Tensor:
+    with torch.autocast(device_type="cuda", enabled=False):
+        b, h, l, d = x.shape
+        freqs = freqs.float()
+        rows = x.transpose(1, 2)  # (b, l, h, d): the layout the projection wrote
+        if x.is_cuda and x.numel() > 0 and b == 1 and x.dtype == torch.bfloat16 and rows.is_contiguous() and freqs.is_contiguous():
+            i32 = torch.int32
+            if d == 128 and eps == 1e-6:
+                f = freqs.view(i32)[0, 0, :, None]
+                s = _scale_bits(scale, d)
+
+                def reference():
+                    lanes = rows.view(torch.int64).view(b, l, h, 8, 4)
+                    y = _square_sum_lanes(*(lanes[..., g, :] for g in range(8)))
+                    mean = _mean_eps_lanes(y[..., 0], y[..., 1], y[..., 2], y[..., 3])
+                    r = mean.view(i32).view(b, l, h, 2)[..., :1].view(torch.float32).rsqrt().view(i32)
+                    return _norm_rotate_pair(rows.view(i32), r, s[:, 0], s[:, 1],
+                                             f[..., 0, 0], f[..., 0, 1], f[..., 1, 0], f[..., 1, 1])
+
+                packed = _norm_rope_fused(rows.view(i32), s, freqs.view(i32)[0, 0], reference)
+                if packed is None:
+                    packed = reference()
+                return packed.contiguous().view(torch.bfloat16).transpose(1, 2)
+            if d == 128 and eps == 1e-6:
+                lanes = rows.view(torch.int64).view(b, l, h, 8, 4)
+                y = _square_sum_lanes(*(lanes[..., g, :] for g in range(8)))
+                mean = _mean_eps_lanes(y[..., 0], y[..., 1], y[..., 2], y[..., 3])
+                r = mean.view(i32).view(b, l, h, 2)[..., :1].view(torch.float32).rsqrt().view(i32)
+            else:
+                r = x.float().pow(2).mean(-1, keepdim=True).add(eps).rsqrt().transpose(1, 2).view(i32)
+            f = freqs.view(i32)[0, 0, :, None]  # (l, 1, d // 2, 2, 2)
+            s = scale.float().contiguous().view(i32).reshape(d // 2, 2)
+            reference = lambda: _norm_rotate_pair(rows.view(i32), r, s[:, 0], s[:, 1],
+                                                  f[..., 0, 0], f[..., 0, 1], f[..., 1, 0], f[..., 1, 1])
+            packed = _norm_rotate_triton(rows.view(i32), r, s, freqs.view(i32)[0, 0], reference)
+            if packed is None:
+                packed = reference()
+            return packed.contiguous().view(torch.bfloat16).transpose(1, 2)
+        x_f = x.float()
+        r = x_f.pow(2).mean(-1, keepdim=True).add(eps).rsqrt()
+        if x.is_cuda and x.numel() > 0:
+            x_r, s = x_f.reshape(b, h, l, d // 2, 1, 2), scale.float().reshape(d // 2, 1, 2)
+            rotated = _norm_rotate(freqs[..., 0], freqs[..., 1], x_r[..., 0], x_r[..., 1], r[..., None], s[..., 0], s[..., 1])
+        else:
+            x_r = (x_f * r * scale.float()).reshape(b, h, l, d // 2, 1, 2)
+            rotated = freqs[..., 0] * x_r[..., 0] + freqs[..., 1] * x_r[..., 1]
+        return rotated.reshape(b, h, l, d).to(x.dtype)
+
+
+def fp32_modulation(mod: tuple[Tensor, Tensor, Tensor]) -> tuple[Tensor, ...]:
+    """(shift, scale, gate) plus the fp32 values of 1 + scale and shift, which every block of a stream reuses."""
+    shift, scale, gate = mod
+    return shift, scale, gate.contiguous(), (1.0 + scale).float(), shift.float()
+
+
+def layernorm_modulation(x: Tensor, scale: Tensor, shift: Tensor, fp32: tuple[Tensor, ...] = ()) -> Tensor:
+    normed = F.layer_norm(x, (x.shape[-1],), eps=1e-6)
+    if fp32 and normed.is_cuda and normed.dtype == torch.float32 and normed.numel() > 0:
+        return _scale_shift(fp32[0], normed, fp32[1])
+    return (1.0 + scale) * normed + shift
+
+
+_layernorm_checked: dict[int, bool] = {}  # width -> the Triton kernel gave the bytes and scales of the separate kernels
+
+
+def layernorm_modulation_quantize(x: Tensor, mod: tuple[Tensor, ...], linear: FP8Linear,
+                                  compact: tuple | None = None) -> tuple[Tensor, Tensor] | None:
+    """The quantized modulated layer norm of x that linear.quantize_input(layernorm_modulation(x, ...)) gives, made by
+    one kernel from the bf16 x. None when the separate kernels are to be used. The kernel is compared with them once per
+    width, on this input and on random rows."""
+    shift, scale = mod[0], mod[1]
+    if (_triton is None or not x.is_cuda or x.dim() != 2 or x.dtype != torch.bfloat16 or not x.is_contiguous()
+            or shift.dtype != torch.bfloat16 or scale.dtype != torch.bfloat16 or shift.shape != x.shape
+            or scale.shape != x.shape or shift.stride(1) != 1 or scale.stride(1) != 1 or x.shape[0] % ROW_ALIGNMENT
+            or x.shape[1] % 512 or x.shape[1] != linear.in_features or x.shape[1] % 256):
+        return None
+    k = x.shape[1]
+    known = _layernorm_checked.get(k)
+    if known is False or (known is None and torch.cuda.is_current_stream_capturing()):
+        return None
+    fast = layernorm_quantize(x, compact[0], compact[1], segments=compact[3]) if compact is not None else None
+    got = layernorm_quantize(x, shift, scale) if fast is None or known is None else None
+    if known is None:
+        ok = True
+        try:
+            if fast is not None and (not torch.equal(fast[0].view(torch.uint8), got[0].view(torch.uint8))
+                                     or not torch.equal(fast[1], got[1])):
+                raise RuntimeError("the per-segment modulation differs from the per-row one")
+            generator = torch.Generator(device=x.device).manual_seed(k)
+            rand = lambda *shape: torch.randn(*shape, device=x.device, generator=generator)
+            probes = [(x, shift, scale, mod[3:]),
+                      ((rand(256, k) * 3 + 5).bfloat16(), rand(256, k).bfloat16(), rand(256, k).bfloat16(), None),
+                      ((rand(256, k) * 0.05 - 2).bfloat16(), (rand(256, k) * 4).bfloat16(), (rand(256, k) * 0.5).bfloat16(), None)]
+            for px, psh, psc, fp32 in probes:
+                if fp32 is None:
+                    fp32 = ((1.0 + psc).float(), psh.float())
+                want = linear.quantize_input(layernorm_modulation(px, psc, psh, fp32))
+                have = got if px is x else layernorm_quantize(px, psh, psc)
+                differ = int((want[0].view(torch.uint8) != have[0].view(torch.uint8)).sum())
+                scales = int((want[1].view(torch.int32) != have[1].view(torch.int32)).sum())
+                if differ or scales:
+                    raise RuntimeError(f"{differ} of {px.numel()} bytes and {scales} of {px.shape[0]} scales differ")
+        except Exception as error:
+            ok = False
+            print(f"Triton layer-norm quantization disabled: {error!r}", flush=True)
+        _layernorm_checked[k] = ok
+        if not ok:
+            return None
+    return got if fast is None else fast
+
+
+def packed_attention(q: Tensor, k: Tensor, v: Tensor, bounds: list[tuple[int, int]],
+                     dtype: torch.dtype | None = None) -> Tensor:
+    """Per-sample attention over (1, H, L, D); samples never attend to each other.
+    dtype: of the result, cast in the copy that lays the heads out (default: that of q)."""
+    _, heads, length, dim = q.shape
+    out = torch.empty(length, heads * dim, device=q.device, dtype=dtype or q.dtype)
+    backend = SDPBackend.CUDNN_ATTENTION if q.is_cuda else SDPBackend.MATH
+    done = 0
+    for start, end in bounds:
+        if start == end:
+            continue
+        if start > done:
+            out[done:start].zero_()
+        with sdpa_kernel(backend):
+            chunk = F.scaled_dot_product_attention(q[:, :, start:end], k[:, :, start:end], v[:, :, start:end])
+        out[start:end].view(end - start, heads, dim).copy_(chunk[0].transpose(0, 1))
+        done = end
+    if done < length:
+        out[done:].zero_()
+    return out
+
+
+class RMSNorm(nn.Module):
+    def __init__(self, dim: int):
+        super().__init__()
+        self.scale = nn.Parameter(torch.ones(dim))
+
+
+class QKNorm(nn.Module):
+    def __init__(self, dim: int):
+        super().__init__()
+        self.query_norm = RMSNorm(dim)
+        self.key_norm = RMSNorm(dim)
+
+    def forward(self, q: Tensor, k: Tensor, freqs: Tensor) -> tuple[Tensor, Tensor]:
+        return rmsnorm_rope(q, self.query_norm.scale, freqs), rmsnorm_rope(k, self.key_norm.scale, freqs)
+
+
+class MLPEmbedder(nn.Module):
+    def __init__(self, in_dim: int, hidden_dim: int):
+        super().__init__()
+        self.in_layer = nn.Linear(in_dim, hidden_dim, bias=False)
+        self.out_layer = nn.Linear(hidden_dim, hidden_dim, bias=False)
+
+    def forward(self, x: Tensor) -> Tensor:
+        return self.out_layer(F.silu(self.in_layer(x)))
+
+
+class ModeModulation(nn.Module):
+    def __init__(self, dim: int):
+        super().__init__()
+        self.lin = nn.Linear(dim, 3 * dim, bias=False)
+
+    def forward(self, vec: Tensor) -> tuple[Tensor, Tensor, Tensor]:
+        return tuple(self.lin(F.silu(vec)).chunk(3, dim=-1))  # shift, scale, gate
+
+
+class LastLayer(nn.Module):
+    def __init__(self, hidden: int, out_channels: int):
+        super().__init__()
+        self.linear = nn.Linear(hidden, out_channels, bias=False)
+        self.adaLN_modulation = nn.Sequential(nn.SiLU(), nn.Linear(hidden, 2 * hidden, bias=False))
+
+    def forward(self, x: Tensor, vec: Tensor) -> Tensor:
+        shift, scale = self.adaLN_modulation(vec).chunk(2, dim=-1)
+        if shift.shape[0] != x.shape[0]:  # one modulation for all rows
+            shift, scale = shift[:1].expand(x.shape[0], -1), scale[:1].expand(x.shape[0], -1)
+        return self.linear(layernorm_modulation(x, scale, shift))
+
+
+if _triton is not None:
+    from triton.language.extra import libdevice as _libdevice
+
+    # _SILU_MUL_PAIR with the bf16 product written as bf16 (half the bytes of the fp32 bits) instead of fp32. expf is
+    # the libdevice one and the division is IEEE; no product is contracted.
+    @_triton.jit
+    def _silu_mul_bf16_kernel(w_ptr, out_ptr, n, BLOCK: tl.constexpr):
+        offs = tl.program_id(0).to(tl.int64) * BLOCK + tl.arange(0, BLOCK)
+        mask = offs < n
+        v = tl.load(w_ptr + offs, mask=mask, other=0)
+        x = (v << 16).to(tl.float32, bitcast=True)
+        y = (v & -65536).to(tl.float32, bitcast=True)
+        e = tl.exp(-x)
+        s = tl.fdiv(x, 1.0 + e).to(tl.bfloat16).to(tl.float32)
+        tl.store(out_ptr + offs, (s * y).to(tl.bfloat16), mask=mask)
+
+
+_silu_triton_ok: bool | None = None
+
+
+def _silu_mul_bf16(mlp: Tensor) -> Tensor | None:
+    """silu(gate_in) * up of an interleaved bf16 (rows, 2n) mlp output as bf16 (rows, n), or None when the Triton kernel
+    is not available or (checked once, on random pairs and on this input) differs from the jiterator kernel."""
+    global _silu_triton_ok
+    if _triton is None or _silu_triton_ok is False:
+        return None
+    def run(t):
+        out = torch.empty(t.shape[0], t.shape[1] // 2, dtype=torch.bfloat16, device=t.device)
+        n = out.numel()
+        _silu_mul_bf16_kernel[(-(-n // 1024),)](t.view(torch.int32), out, n, BLOCK=1024, num_warps=4, enable_fp_fusion=False)
+        return out
+    if _silu_triton_ok is None:
+        if torch.cuda.is_current_stream_capturing():
+            return None
+        try:
+            g = torch.Generator(device=mlp.device).manual_seed(7)
+            probe = (torch.randn(256, 2048, device=mlp.device, generator=g)
+                     * torch.pow(10.0, 6.0 * torch.rand(256, 2048, device=mlp.device, generator=g) - 3.0)).to(torch.bfloat16)
+            ok = True
+            for case in (mlp, probe):
+                want = _silu_mul_pair(case.view(torch.int32)).view(torch.float32)
+                got = run(case).float()
+                ok = ok and bool((want.view(torch.int32) == got.view(torch.int32)).all())
+        except Exception as error:
+            ok = False
+            print(f"Triton silu_mul disabled: {error!r}", flush=True)
+        _silu_triton_ok = ok
+        if not ok:
+            return None
+    return run(mlp)
+
+
+class Block(nn.Module):
+    def __init__(self, hidden: int, heads: int, mlp_ratio: float):
+        super().__init__()
+        self.heads = heads
+        mlp_hidden = int(hidden * mlp_ratio)
+        self.q_proj = nn.Linear(hidden, hidden, bias=False)
+        self.k_proj = nn.Linear(hidden, hidden, bias=False)
+        self.v_proj = nn.Linear(hidden, hidden, bias=False)
+        self.mlp_in = nn.Linear(hidden, mlp_hidden * 2, bias=False)
+        self.attn_out = nn.Linear(hidden, hidden, bias=False)
+        self.mlp_out = nn.Linear(mlp_hidden, hidden, bias=False)
+        self.norm = QKNorm(hidden // heads)
+        self.mlp_interleaved = False  # mlp_in rows reordered to (gate_in[0], up[0], gate_in[1], up[1], ...)
+
+    def interleave_mlp(self) -> None:
+        """Reorders the rows of an FP8 mlp_in so that each (gate_in, up) pair of its output is adjacent: one int32 of
+        the output is then one pair, and a contiguous kernel reads it. An output column does not depend on its place."""
+        linear = self.mlp_in
+        if self.mlp_interleaved or not isinstance(linear, FP8Linear):
+            return
+        n, k = linear.weight.shape
+        linear.weight = linear.weight.view(torch.uint8).view(2, n // 2, k).transpose(0, 1).reshape(n, k).contiguous().view(linear.weight.dtype)
+        linear.weight_scale = linear.weight_scale.view(2, n // 2).T.reshape(n).contiguous()
+        self.mlp_interleaved = True
+
+    def forward(self, x: Tensor, freqs: Tensor, bounds: list[tuple[int, int]], mod: tuple[Tensor, Tensor, Tensor], compact: tuple | None = None) -> Tensor:
+        shift, scale, gate = mod[:3]
+        split = lambda t: t.reshape(1, t.shape[0], self.heads, -1).transpose(1, 2)  # L (H D) -> 1 H L D
+        projections = (self.q_proj, self.k_proj, self.v_proj, self.mlp_in)
+        if all(isinstance(p, FP8Linear) for p in projections) and x.shape[0] > 0:
+            shared = layernorm_modulation_quantize(x, mod, self.q_proj, compact)  # the four projections quantize the same input
+            x_mod = x if shared is not None else layernorm_modulation(x, scale, shift, mod[3:])
+            if shared is None:
+                shared = self.q_proj.quantize_input(x_mod)
+            q_raw, k_raw, v_raw, mlp = (p(x_mod, shared) for p in projections)
+        else:
+            x_mod = layernorm_modulation(x, scale, shift, mod[3:])
+            q_raw, k_raw, v_raw, mlp = (p(x_mod) for p in projections)
+        q, k = self.norm(split(q_raw), split(k_raw), freqs)
+        v = split(v_raw)
+        fused = x.is_cuda and x.numel() > 0 and isinstance(self.attn_out, FP8Linear) and isinstance(self.mlp_out, FP8Linear)
+        # the bf16 values in fp32, which the FP8 linear quantizes without a cast pass
+        direct = (fused and len(bounds) == 1 and bounds[0][0] == 0 and bounds[0][1] > 0 and q.dtype == torch.bfloat16
+                  and v.dtype == torch.bfloat16 and q.shape[-1] in (64, 128, 256) and x.shape[0] % 128 == 0
+                  and self.attn_out.in_features == q.shape[1] * q.shape[3] and quantize_heads is not None)
+        if direct:  # the attention result is quantized in place of the fp32 layout copy
+            end = bounds[0][1]
+            with sdpa_kernel(SDPBackend.CUDNN_ATTENTION):
+                chunk = F.scaled_dot_product_attention(q[:, :, :end], k[:, :, :end], v[:, :, :end])
+            qa, sa = quantize_heads(chunk, x.shape[0])
+            attn = (qa, sa)
+        else:
+            attn = packed_attention(q, k, v.to(q.dtype), bounds, torch.float32 if fused else None)
+        if self.mlp_interleaved and fused and mlp.dtype == torch.bfloat16 and mlp.is_contiguous():
+            hidden = _silu_mul_bf16(mlp)
+            if hidden is None:
+                hidden = _silu_mul_pair(mlp.view(torch.int32)).view(torch.float32)
+        else:
+            gate_in, up = (mlp[..., 0::2], mlp[..., 1::2]) if self.mlp_interleaved else mlp.chunk(2, dim=-1)
+            hidden = F.silu(gate_in) * up
+        if direct:
+            attn = self.attn_out(attn[0], attn)
+            hidden = self.mlp_out(hidden)
+        else:
+            attn, hidden = self.attn_out(attn), self.mlp_out(hidden)
+        bf16 = all(t.dtype == torch.bfloat16 and t.shape == x.shape and t.is_contiguous() for t in (x, gate, attn, hidden))
+        if fused and bf16:
+            if compact is not None:
+                out = _gated_residual_compact(x, attn, hidden, compact)
+                if out is not None:
+                    return out
+            i16 = torch.int16
+            return _gated_residual(x.view(i16), gate.view(i16), attn.view(i16), hidden.view(i16)).view(torch.bfloat16)
+        return x + gate * (attn + hidden)
+
+
+def _rows_agree(linear: nn.Linear, rows: int, candidate: int) -> bool:
+    """Whether the linear gives the same bits on the first `candidate` rows as in a call on `rows` rows, for random rows
+    and for one row repeated (every row of the tall call equal to the short call's first)."""
+    generator = torch.Generator(device=linear.weight.device).manual_seed(rows)
+    x = torch.randn(rows, linear.in_features, device=linear.weight.device, generator=generator).to(torch.bfloat16)
+    if not torch.equal(linear(x)[:candidate], linear(x[:candidate])):
+        return False
+    tall = linear(x[:1].expand(rows, -1).contiguous())
+    return torch.equal(tall, linear(x[:1].expand(candidate, -1).contiguous())[:1].expand_as(tall))
+
+
+class DiT(nn.Module):
+    def __init__(self, flow_map: bool = False) -> None:
+        super().__init__()
+        self.flow_map = flow_map
+        self.emb_in = nn.ModuleDict({m: nn.Linear(IN_CHANNELS[m], HIDDEN, bias=False) for m in ("image", "image_cond")})
+        self.txt_in = nn.Linear(IN_CHANNELS["text"], HIDDEN, bias=False)
+        self.time_in = MLPEmbedder(256, HIDDEN)
+        if flow_map:
+            self.ref_time_in = MLPEmbedder(256, HIDDEN)
+        self.early_stream_modulations = nn.ModuleDict({k: ModeModulation(HIDDEN) for k in ("image", "image_cond", "txt")})
+        self.single_stream_modulations = nn.ModuleDict({k: ModeModulation(HIDDEN) for k in ("image", "image_cond", "txt")})
+        self.content_mode_blocks = nn.ModuleDict({
+            m: nn.ModuleList([Block(HIDDEN, HEADS, MLP_RATIO) for _ in range(DEPTH)]) for m in ("image", "image_cond")
+        })
+        self.txt_mode_blocks = nn.ModuleList([Block(HIDDEN, HEADS, MLP_RATIO) for _ in range(DEPTH)])
+        self.single_blocks = nn.ModuleList([Block(HIDDEN, HEADS, MLP_RATIO) for _ in range(DEPTH_SINGLE)])
+        self.final_layer = nn.ModuleDict({"image": LastLayer(HIDDEN, IN_CHANNELS["image"])})
+
+    def _modulation_chain(self, m: str, ts: Tensor, ref: Tensor | None):
+        v = self.time_in(timestep_embedding(ts))
+        if ref is not None:
+            v = v + ref[0:1].expand(v.shape[0], -1)
+        k = "txt" if m == "text" else m
+        return v, self.early_stream_modulations[k](v), self.single_stream_modulations[k](v)
+
+    def _modulation_linears(self, m: str):
+        k = "txt" if m == "text" else m
+        linears = [self.time_in.in_layer, self.time_in.out_layer, self.early_stream_modulations[k].lin,
+                   self.single_stream_modulations[k].lin]
+        return linears + [self.final_layer["image"].adaLN_modulation[1]] if m == "image" else linears
+
+    def _reduced_rows(self, m: str, rows: int, ts: Tensor, ref: Tensor | None, num_samples: int) -> int:
+        """The number of leading rows that give the modulation of all `rows` rows of mode m (0: use every row). Decided
+        once per row count, in an eager call: the smallest candidate whose rows equal, bit for bit, every row of the
+        full computation (a GEMM of another height could pick another kernel)."""
+        cache = self.__dict__.setdefault("_reduced", {})
+        key = (m, rows)
+        if key in cache:
+            return cache[key]
+        if num_samples != 1 or rows < 1024 or not ts.is_cuda or torch.cuda.is_current_stream_capturing():
+            return 0
+        found = 0
+        try:
+            full = self._modulation_chain(m, ts, ref)
+            last = self.final_layer["image"].adaLN_modulation(full[0]) if m == "image" else None
+            for candidate in (128, 256, 512):
+                if rows < 2 * candidate:
+                    break
+                if not all(_rows_agree(lin, rows, candidate) for lin in self._modulation_linears(m)):
+                    continue
+                got = self._modulation_chain(m, ts[:candidate], ref)
+                pairs = [(full[0], got[0])] + list(zip(full[1], got[1])) + list(zip(full[2], got[2]))
+                if last is not None:
+                    pairs.append((last, self.final_layer["image"].adaLN_modulation(got[0])))
+                if all(torch.equal(a, b[:1].expand_as(a)) for a, b in pairs):
+                    found = candidate
+                    break
+        except Exception:
+            found = 0
+        cache[key] = found
+        return found
+
+    def forward(self, packed: Packed, timesteps_ref: Tensor | None = None) -> Tensor:
+        """Velocity prediction for the image tokens, in packed.data["image"] order.
+        timesteps_ref: flow map only, the time each sample jumps to."""
+        if (timesteps_ref is not None) != self.flow_map:
+            raise ValueError("timesteps_ref is required by, and only by, a flow-map DiT")
+        data, ids, timesteps = dict(packed.data), dict(packed.ids), dict(packed.timesteps)
+        # an empty mode has no token in the single stream and nothing reads its blocks: it is not run
+        active = tuple(m for m in MODES if data[m].shape[0] > 0)
+        if not active:
+            active = ("image",)
+            data["image"], ids["image"], timesteps["image"] = data["image"].new_zeros(1, data["image"].shape[1]), ids["image"].new_zeros(1, 4), timesteps["image"].new_zeros(1)
+        mod_key = lambda m: "txt" if m == "text" else m
+        ref = self.ref_time_in(timestep_embedding(timesteps_ref.to(timesteps["image"].dtype))) if timesteps_ref is not None else None
+        vec, early, single, early_compact = {}, {}, {}, {}
+        for m in active:
+            rows = self._reduced_rows(m, data[m].shape[0], timesteps[m], ref, packed.num_samples)
+            if rows:  # one sample: every row of the mode has this modulation, computed on a few rows and broadcast
+                v, e, sg = self._modulation_chain(m, timesteps[m][:rows], ref)
+                total = data[m].shape[0]
+                vec[m] = v
+                one = fp32_modulation(tuple(t[:1] for t in e))  # the fp32 variants made on one row, never materialized
+                early[m] = tuple(t.expand(total, -1) for t in one)
+                early_compact[m] = (one[0], one[1], one[2], (1 << 30,) * 3)
+                single[m] = tuple(t[:1].expand(total, -1) for t in sg)
+                continue
+            vec[m] = self.time_in(timestep_embedding(timesteps[m]))
+            if ref is not None:
+                parts = [ref[s].expand(b - a, -1) for s, (a, b) in enumerate(packed.mode_indices[m]) if b > a]
+                if parts:
+                    vec[m] = vec[m] + torch.cat(parts)
+            early[m] = fp32_modulation(self.early_stream_modulations[mod_key(m)](vec[m]))
+            single[m] = self.single_stream_modulations[mod_key(m)](vec[m])
+        x = {m: (self.txt_in if m == "text" else self.emb_in[m])(data[m]) for m in active}
+        freqs = {m: rope_embed(ids[m][None]) for m in active}
+        for d in range(DEPTH):
+            for m in ("image", "image_cond"):
+                if m not in active:
+                    continue
+                x[m] = self.content_mode_blocks[m][d](x[m], freqs[m], packed.mode_indices[m], early[m], early_compact.get(m))
+            if "text" in active:
+                x["text"] = self.txt_mode_blocks[d](x["text"], freqs["text"], packed.mode_indices["text"], early["text"])
+
+        chunks, id_chunks, mods, bounds, placement, offset = [], [], ([], [], []), [], [], 0
+        for s in range(packed.num_samples):
+            start = offset
+            for m in MODES:
+                a, b = packed.mode_indices[m][s]
+                if b > a and m in active:
+                    chunks.append(x[m][a:b])
+                    id_chunks.append(ids[m][a:b])
+                    for i in range(3):
+                        mods[i].append(single[m][i][a:b])
+                    placement.append((m, a, b, offset))
+                    offset += b - a
+            bounds.append((start, offset))
+        pad = -offset % ROW_ALIGNMENT if isinstance(self.single_blocks[0].q_proj, FP8Linear) else 0
+        if pad:  # zero rows that no sample attends to: the FP8 linears then get whole row blocks and pad nothing
+            chunks.append(chunks[0].new_zeros(pad, HIDDEN))
+            id_chunks.append(id_chunks[0].new_zeros(pad, 4))
+            for i in range(3):
+                mods[i].append(mods[i][0].new_zeros(pad, HIDDEN))
+        h = torch.cat(chunks)
+        freqs_sm = rope_embed(torch.cat(id_chunks)[None])
+        # every row of a mode of a sample has the same modulation (one time per sample): one row per segment is kept
+        starts = [p[3] for p in placement] + ([offset] if pad else [])
+        compact = None
+        if packed.num_samples == 1 and 0 < len(starts) <= 4 and _triton is not None:
+            comp = [torch.cat([mods[i][j][:1] for j in range(len(starts))]).contiguous() for i in range(3)]
+            big = 1 << 30
+            segs = tuple((starts[1:] + [big] * 3)[:3])
+            compact = (comp[0], comp[1], comp[2], segs)
+        mods = fp32_modulation(tuple(torch.cat(c) for c in mods))
+        for block in self.single_blocks:
+            h = block(h, freqs_sm, bounds, mods, compact)
+
+        image = torch.empty_like(x["image"])
+        for m, a, b, start in placement:
+            if m == "image":
+                image[a:b] = h[start : start + b - a]
+        return self.final_layer["image"](image, vec["image"])
