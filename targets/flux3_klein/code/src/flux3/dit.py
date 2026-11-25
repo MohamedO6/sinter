@@ -165,6 +165,23 @@ if _triton is not None:
         m = (fg * s).to(tl.bfloat16).to(tl.float32)
         tl.store(out_ptr + off, (fx + m).to(tl.bfloat16))
 
+    # _gated_residual_kernel on the unit-scale products of attn_out and mlp_out: each is scaled by its row scale and
+    # the column scale of its linear, then rounded to bf16, before the sum.
+    @_triton.jit
+    def _gated_residual_raw_kernel(x_ptr, g_ptr, a_ptr, b_ptr, sa_ptr, sb_ptr, wa_ptr, wb_ptr, out_ptr, g_stride, b1, b2, b3,
+                                   K: tl.constexpr, BLOCK: tl.constexpr):
+        row = tl.program_id(0)
+        cols = tl.program_id(1) * BLOCK + tl.arange(0, BLOCK)
+        mrow = (row >= b1).to(tl.int32) + (row >= b2).to(tl.int32) + (row >= b3).to(tl.int32)
+        off = row.to(tl.int64) * K + cols
+        fx = tl.load(x_ptr + off).to(tl.float32)
+        fa = tl.load(a_ptr + off).to(tl.float32) * tl.load(sa_ptr + row) * tl.load(wa_ptr + cols)
+        fb = tl.load(b_ptr + off).to(tl.float32) * tl.load(sb_ptr + row) * tl.load(wb_ptr + cols)
+        fg = tl.load(g_ptr + mrow * g_stride + cols).to(tl.float32)
+        s = (fa.to(tl.bfloat16).to(tl.float32) + fb.to(tl.bfloat16).to(tl.float32)).to(tl.bfloat16).to(tl.float32)
+        m = (fg * s).to(tl.bfloat16).to(tl.float32)
+        tl.store(out_ptr + off, (fx + m).to(tl.bfloat16))
+
 
 _gated_residual_ok: dict[int, bool] = {}
 
@@ -773,6 +790,20 @@ class Block(nn.Module):
         else:
             gate_in, up = (mlp[..., 0::2], mlp[..., 1::2]) if self.mlp_interleaved else mlp.chunk(2, dim=-1)
             hidden = F.silu(gate_in) * up
+        if (direct and fused_q is not None and compact is not None and _triton is not None and not _silu_raw_off
+                and x.dtype == torch.bfloat16 and x.is_contiguous() and x.shape[1] % 1024 == 0 and x.shape[0] % ROW_ALIGNMENT == 0
+                and self.attn_out.out_features == x.shape[1] and self.mlp_out.out_features == x.shape[1]
+                and self.attn_out.in_features % 256 == 0 and self.mlp_out.in_features % 256 == 0
+                and attn[0].shape[0] == x.shape[0] and compact[2].stride(1) == 1 and compact[2].is_contiguous()
+                ):
+            a_raw = self.attn_out.forward_raw(attn[0])
+            b_raw = self.mlp_out.forward_raw(fused_q[0])
+            out = torch.empty_like(x)
+            gate = compact[2]
+            _gated_residual_raw_kernel[(x.shape[0], x.shape[1] // 1024)](
+                x, gate, a_raw, b_raw, attn[1], fused_q[1], self.attn_out.weight_scale, self.mlp_out.weight_scale, out,
+                gate.stride(0), *compact[3], K=x.shape[1], BLOCK=1024, num_warps=4, enable_fp_fusion=False)
+            return out
         if direct:
             attn = self.attn_out(attn[0], attn)
             hidden = self.mlp_out(mlp, fused_q) if fused_q is not None else self.mlp_out(hidden)
