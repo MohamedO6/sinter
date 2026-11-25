@@ -1,3 +1,4 @@
+import pytest
 from harness import workspace
 
 
@@ -36,3 +37,27 @@ def test_the_empty_files_of_the_shell_sandbox_are_removed(tmp_path):
     workspace.drop_placeholders(folder)
     left = workspace.git(folder, "status", "--porcelain", "--untracked-files=all").split()
     assert left == ["??", "notes.txt", "??", "package/__init__.py"]
+
+
+def test_patches_skip_a_change_that_the_code_has_already(tmp_path):
+    source = tmp_path / "source"
+    workspace.create(source, "fake")
+    model = source / "fakemodel.py"
+    for old, new in (("STEPS = 8", "STEPS = 8  # eight"), ("SCALE = 300", "SCALE = 300  # scale")):
+        model.write_text(model.read_text().replace(old, new))
+        workspace.git(source, "commit", "-qam", new)
+    patches = workspace.git(source, "format-patch", "--stdout", "HEAD~2..HEAD")
+    merged = tmp_path / "merged"  # the starting code has the first change already
+    workspace.create(merged, "fake")
+    (merged / "fakemodel.py").write_text((merged / "fakemodel.py").read_text().replace("STEPS = 8", "STEPS = 8  # eight"))
+    workspace.git(merged, "commit", "-qam", "merged")
+    workspace.apply(merged, patches)
+    assert (merged / "fakemodel.py").read_text() == model.read_text() and workspace.is_clean(merged)
+    assert workspace.subject(merged, "HEAD") == "SCALE = 300 # scale"  # git am folds the spaces of a subject
+    other = tmp_path / "other"  # a patch that neither applies nor is there fails
+    workspace.create(other, "fake")
+    (other / "fakemodel.py").write_text((other / "fakemodel.py").read_text().replace("STEPS = 8", "STEPS = 9"))
+    workspace.git(other, "commit", "-qam", "nine")
+    with pytest.raises(RuntimeError, match="git am"):
+        workspace.apply(other, patches)
+    assert workspace.is_clean(other) and workspace.subject(other, "HEAD") == "nine"
