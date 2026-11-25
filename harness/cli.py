@@ -162,7 +162,7 @@ def status(args) -> None:
     mine = [record for record in attempts(store, state["target"]) if record["campaign"] == state["id"]]
     newer = [record for record in mine if not report.saved(state, None, record)]
     count = lambda records: ", ".join(f"{sum(record['verdict'] == verdict for record in records)} {verdict}"
-                                      for verdict in ("kept", "rejected", "unfinished", "error"))
+                                      for verdict in report.VERDICTS)
     counts = count([record for record in mine if record not in newer])
     if newer:  # the iteration in progress, which the saved state does not count yet
         counts += f"; after the last save: {count(newer)}"
@@ -173,6 +173,7 @@ def status(args) -> None:
         print("sandbox: " + ("none" if sandbox is None else "running" if code is None else f"ended with code {code}"))
     print(f"attempts: {counts}; evaluations in a row with no kept change: {state['streak']} of "
           f"{caps['max_failures_in_a_row']}")
+    print("; ".join(report.long_summary(state)))
     print(f"caps: GPU ${caps['gpu_dollars']:.2f}, agent ${caps['agent_dollars']:.2f}, {caps['hours']:g} hours "
           f"({state['seconds'] / 3600:.1f} used)")
     print(evidence(state, store))

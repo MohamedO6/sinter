@@ -24,6 +24,7 @@ from harness.verdict import kind_table
 RUNS = ("attempts", "checks", "profiles")  # the prefixes of the runs that iterations start
 THREADS = 32
 HYPOTHESIS_CHARS = 100
+VERDICTS = ("kept", "rejected", "unfinished", "checkpoint", "abandoned", "error")
 
 
 def host_seconds(state: dict, text: str) -> float:
@@ -128,8 +129,7 @@ def unsaved_lines(state: dict, unsaved: list[dict]) -> list[str]:
 
 def result_lines(state: dict, records: list[dict]) -> list[str]:
     counts = Counter(record["verdict"] for record in records)
-    lines = ["RESULT   " + ", ".join(f"{counts[verdict]} {verdict}" for verdict in ("kept", "rejected", "unfinished",
-                                                                                      "error"))]
+    lines = ["RESULT   " + ", ".join(f"{counts[verdict]} {verdict}" for verdict in VERDICTS)]
     final = state.get("final")
     if final and "improvement" in final["decision"].get("speed", {}):
         speed = final["decision"]["speed"]
@@ -159,14 +159,18 @@ def iteration_lines(state: dict, runs: list[dict]) -> list[str]:
 
 
 def test_lines(runs: list[dict]) -> list[str]:
+    """A checkpoint of a project is a quick stage; one that stored nothing counts as quick only."""
     tests = [run for run in runs if run["where"] != "profiles" and run["result"]]
-    quick_only = [run for run in tests if run["where"] == "checks"]
+    stored = {run["id"] for run in runs if (run["record"] or {}).get("verdict") == "checkpoint"}
+    checkpoints = [run for run in tests if run["where"] == "checks" and run["id"] in stored]
+    quick_only = [run for run in tests if run["where"] == "checks" and run not in checkpoints]
     unrecorded = [run for run in tests if run["where"] == "attempts" and run["record"] is None]
     at_quick = [run for run in unrecorded if stopped_of(run["result"]).get("stage") == "quick"]
     recorded = [run for run in tests if run["record"] is not None]
     early = [run for run in recorded if stopped_of(run["result"]).get("stage") == "full"]
     broken = [run for run in recorded if run not in early and failed(run["result"])]
-    lines = [f"TESTS    {len(quick_only)} quick only", f"         {len(at_quick)} ended at the quick stage",
+    lines = [f"TESTS    {len(quick_only)} quick only", f"         {len(checkpoints)} stored checkpoints of projects",
+             f"         {len(at_quick)} ended at the quick stage",
              f"         {len(unrecorded) - len(at_quick)} failed before the full stage"]
     if early:
         stops = [stopped_of(run["result"]) for run in early]
@@ -208,6 +212,27 @@ def change_lines(records: list[dict]) -> list[str]:
             f"{sum(bool(record.get('continues')) for record in kept)} of the {len(kept)} kept came from those"]
 
 
+def long_summary(state: dict) -> list[str]:
+    """The strategy sessions and the projects of a campaign, from its state."""
+    lists, projects = state.get("strategies") or [], state.get("projects") or []
+    sessions = f"{len(lists)} strategy sessions" + (
+        f", in iterations {', '.join(str(listed['iteration']) for listed in lists)}" if lists else "")
+    ends = Counter(project["status"] for project in projects)
+    line = f"{len(projects)} projects: " + ", ".join(f"{ends[status]} {status}" for status in
+                                                      ("kept", "abandoned", "closed", "open"))
+    line += f"; {sum(project['step'] for project in projects)} project steps"
+    if (current := next((project for project in projects if project["status"] == "open"), None)):
+        line += f"; open: {current['name']!r}, {current['step']} steps done"
+    return [sessions, line]
+
+
+def long_lines(state: dict) -> list[str]:
+    first, *rest = long_summary(state)
+    return [f"LONG     {first}", *(f"         {line}" for line in rest)] + [
+        f"         {project['name']!r}: {project['status']} after {project['step']} steps"
+        + (f", {project['reason']}" if project["reason"] else "") for project in state.get("projects") or []]
+
+
 def kept_lines(records: list[dict]) -> list[str]:
     lines = ["KEPT"]
     for record in sorted((record for record in records if record["verdict"] == "kept"),
@@ -216,7 +241,7 @@ def kept_lines(records: list[dict]) -> list[str]:
         if len(hypothesis) > HYPOTHESIS_CHARS:
             hypothesis = hypothesis[:HYPOTHESIS_CHARS - 3] + "..."
         lines.append(f"         {record['id']}  {percent(record['decision']['speed']['improvement']):>6} faster  "
-                     f"step {record.get('step', 1)}  {hypothesis}")
+                     f"{'project ' if record.get('project') else ''}step {record.get('step', 1)}  {hypothesis}")
     if len(lines) == 1:
         lines[0] += "     none"
     return lines
@@ -266,7 +291,7 @@ def text(loaded: dict, other: dict | None = None) -> str:
     records = [run["record"] for run in runs if run["record"]]
     sections = [head(state), *([unsaved_lines(state, loaded["unsaved"])] if loaded.get("unsaved") else []),
                 result_lines(state, records), iteration_lines(state, runs), test_lines(runs),
-                rejected_lines(records), change_lines(records), kept_lines(records),
+                rejected_lines(records), change_lines(records), long_lines(state), kept_lines(records),
                 problem_lines(loaded["sessions"], runs)]
     if other is not None:
         sections.append(compare_lines(state, other))
