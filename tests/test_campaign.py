@@ -149,7 +149,8 @@ def test_another_machine_continues_a_campaign_from_the_store(campaign, tmp_path,
     out = capsys.readouterr().out
     assert "stopped: 0 iterations are done" in out and "attempts: 1 kept, 0 rejected" in out
     assert "1 iterations, 1 kept" in out and "compute each row once" in out
-    assert len(campaign.store.keys("campaigns/fake-1/sessions/")) == 3
+    assert len(campaign.store.keys("campaigns/fake-1/sessions/")) == 4
+    assert campaign.store.exists("campaigns/fake-1/sessions/001.transcript.jsonl")
 
     monkeypatch.setattr("harness.cli.CAMPAIGNS", tmp_path / "elsewhere")
     main(["campaign", "--resume", "fake-1", "--local", "--store", store, "--max-iterations", "0"])
@@ -188,6 +189,8 @@ def test_a_change_that_passes_the_quick_stage_and_fails_later_is_rejected(campai
     report = session(campaign, tmp_path, wrong_on_one_kind, "compute each row once")
     (record,) = attempts(campaign.store, "fake")
     assert "Verdict: rejected." in report["tested"] and not any(case.id in json.dumps(report) for case in HIDDEN)
+    stream = (campaign.folder / "sessions" / "001.transcript.jsonl").read_text()
+    assert "Verdict: rejected." in stream and not any(case.id in stream or case.prompt in stream for case in HIDDEN)
     assert record["verdict"] == "rejected"
     assert ("an image of a hidden case differs from its original, and its single steps do not pass the checks"
             in record["reasons"])

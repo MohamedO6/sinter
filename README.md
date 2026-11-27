@@ -99,7 +99,7 @@ Install with `python -m venv .venv && .venv/bin/pip install -e ".[dev]"`. Each c
 | `laptop` (default) | This machine. It must stay awake and online. | A fresh Modal GPU sandbox for each |
 | `modal-cpu` | One Modal CPU sandbox. The command starts it and returns, and the sandbox ends when the campaign ends. | A fresh Modal GPU sandbox for each, started from the CPU sandbox |
 
-After every iteration a campaign saves its state, its commits and its session logs to the store, under `campaigns/<id>/`. Modal ends a sandbox after 24 hours at most, and `--resume` continues the campaign from the last saved iteration.
+After every iteration a campaign saves its state, its commits and its sessions to the store, under `campaigns/<id>/`. For each iteration `sessions/<n>.json` holds Claude Code's result objects, one for each run of the session, and `sessions/<n>.transcript.jsonl` holds the whole stream of the session: what the agent wrote, its tool calls and their results. The transcript holds only what the agent saw, so nothing about a hidden case. Modal ends a sandbox after 24 hours at most, and `--resume` continues the campaign from the last saved iteration.
 
 The agent works in the `workspace/` folder of the campaign. The agent reads the web with its search and fetch tools, and its shell runs in the Claude Code sandbox: it reads and writes only the workspace and reaches only the hosts in `SHELL_DOMAINS` in `harness/agent.py`.
 

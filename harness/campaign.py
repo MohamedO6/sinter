@@ -790,7 +790,8 @@ class Campaign:
         session, deadline = str(uuid.uuid4()), time.time() + ITERATION_S
         self.watch(agent.start(self.workspace, page, log, model, max_dollars=left, arguments=arguments,
                                session=session), deadline)
-        report = agent.outcome(log)
+        results = agent.finish(log)
+        report = results[-1]
         self.state["agent_dollars"] += report.get("total_cost_usd") or 0.0
         if message := self.nudge(report, deadline):
             # The session ended with nothing to show. It is resumed once, with the same caps, and its log gets both
@@ -798,7 +799,10 @@ class Campaign:
             left = self.state["caps"]["agent_dollars"] - self.state["agent_dollars"]
             self.watch(agent.start(self.workspace, message, log, model, max_dollars=left, arguments=arguments,
                                    session=session, resume=True), deadline)
-            first, report = report, agent.outcome(log)
+            again = agent.finish(log)
+            first, report = report, (again[-1] if len(again) > len(results) else
+                                     {"is_error": True, "result": "the resumed session gave no result",
+                                      "total_cost_usd": 0.0})
             self.state["agent_dollars"] += report.get("total_cost_usd") or 0.0
             report = first | report | {"nudged": True,
                                "total_cost_usd": (first.get("total_cost_usd") or 0.0) + (report.get("total_cost_usd") or 0.0)}

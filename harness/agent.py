@@ -81,7 +81,8 @@ def command(prompt: str, settings_file: Path, model: str | None, max_turns: int,
                  "--disallowedTools", "mcp__*", "Agent", "NotebookEdit",
                  "--disable-slash-commands", "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}',
                  "--settings", str(settings_file), "--permission-mode", "dontAsk", "--permission-prompts", "none",
-                 "--output-format", "json", "--max-turns", str(max_turns), "--max-budget-usd", str(max_dollars)]
+                 # The whole stream of the session: what the agent wrote, its tool calls and their results.
+                 "--output-format", "stream-json", "--verbose", "--max-turns", str(max_turns), "--max-budget-usd", str(max_dollars)]
     return arguments + (["--model", model] if model else [])
 
 
@@ -112,8 +113,9 @@ def environment() -> dict:
 def start(workspace: Path, prompt: str, log: Path, model: str | None = None, max_turns: int = 150,
           max_dollars: float = 20.0, arguments: list[str] | None = None, session: str | None = None,
           resume: bool = False) -> subprocess.Popen:
-    """Starts the session, or with ``resume`` sends ``prompt`` to the session ``session`` again. A resumed session
-    adds its output to the log. ``arguments`` replaces the Claude Code command line, for tests: a resumed one gets
+    """Starts the session, or with ``resume`` sends ``prompt`` to the session ``session`` again. The session writes
+    its stream to the transcript of ``log``, and a resumed session adds to it. ``finish`` then writes the results to
+    ``log``. ``arguments`` replaces the Claude Code command line, for tests: a resumed one gets
     ``--resume <session> <prompt>`` after it."""
     settings_file = log.with_suffix(".settings.json")
     settings_file.write_text(json.dumps(settings(workspace), indent=2))
@@ -125,7 +127,41 @@ def start(workspace: Path, prompt: str, log: Path, model: str | None = None, max
     user = other_user()
     identity = {"user": user.pw_uid, "group": user.pw_gid, "extra_groups": []} if user else {}
     return subprocess.Popen(line, cwd=workspace, env=environment(), stdin=subprocess.DEVNULL,
-                            stdout=log.open("a" if resume else "w"), stderr=subprocess.STDOUT, **identity)
+                            stdout=transcript(log).open("a" if resume else "w"), stderr=subprocess.STDOUT, **identity)
+
+
+def transcript(log: Path) -> Path:
+    """The file that holds the whole stream of the sessions whose results ``log`` holds."""
+    return log.with_suffix(".transcript.jsonl")
+
+
+def results_of(text: str) -> str:
+    """The result objects of a stream, one per line: one per run of the session. Text that has none, such as the
+    error of a Claude Code that did not start, stays as it is."""
+    found = []
+    for line in text.splitlines():
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(event, dict) and event.get("type") == "result":
+            found.append(line)
+    return "\n".join(found) + "\n" if found else text
+
+
+def finish(log: Path) -> list[dict]:
+    """Writes the results of the transcript to ``log``, and returns them, oldest first."""
+    text = results_of(transcript(log).read_text(errors="replace"))
+    log.write_text(text)
+    found = []
+    for line in text.splitlines():
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(event, dict):
+            found.append(event)
+    return found or [outcome_of(text)]
 
 
 def outcome(log: Path) -> dict:

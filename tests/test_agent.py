@@ -45,3 +45,19 @@ def test_a_session_has_an_id_and_a_resume_sends_a_new_message_to_it(tmp_path):
     assert first[first.index("--session-id") + 1] == "1b4e28ba-2fa1-11d2-883f-0016d3cca427" and "--resume" not in first
     assert again[again.index("--resume") + 1] == "1b4e28ba-2fa1-11d2-883f-0016d3cca427" and "--session-id" not in again
     assert again[:3] == ["claude", "-p", "go on"] and again[5:] == first[5:]  # the same settings
+
+
+def test_the_log_of_a_session_holds_its_results_and_the_transcript_holds_its_stream(tmp_path):
+    log = tmp_path / "001.json"
+    stream = ['{"type": "system", "subtype": "init"}', '{"type": "assistant", "message": {"content": "hi"}}',
+              '{"type": "result", "total_cost_usd": 0.5, "num_turns": 3, "result": "first"}',
+              '{"type": "user", "message": {"content": "go on"}}',
+              '{"type": "result", "total_cost_usd": 0.25, "result": "second"}']
+    agent.transcript(log).write_text("\n".join(stream) + "\n")
+    assert [found["result"] for found in agent.finish(log)] == ["first", "second"]
+    assert agent.outcome(log)["result"] == "second" and len(log.read_text().splitlines()) == 2
+    assert "assistant" in agent.transcript(log).read_text()
+    agent.transcript(log).write_text("Claude Code could not start\n")
+    assert agent.finish(log)[0]["is_error"] and "could not start" in log.read_text()
+    line = agent.command("prompt", tmp_path / "s.json", None, 10, 1.0)
+    assert line[line.index("--output-format") + 1] == "stream-json" and "--verbose" in line
