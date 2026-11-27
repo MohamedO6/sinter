@@ -21,7 +21,10 @@ from harness.store import LocalStore
 
 CAPS = {"gpu_dollars": 10.0, "agent_dollars": 10.0, "hours": 1.0, "max_failures_in_a_row": 2}
 AGENT = '''
-import json, pathlib, subprocess
+import json, pathlib, subprocess, sys
+if "--resume" in sys.argv:  # a nudge: this scripted agent has nothing more to do
+    print("{{}}")
+    raise SystemExit
 run = lambda *line: subprocess.run(line, capture_output=True, text=True).stdout
 source = pathlib.Path("fakemodel.py")
 source.write_text(source.read_text().replace({old!r}, {new!r}))
@@ -215,7 +218,10 @@ def test_an_iteration_has_a_limit_on_tests(campaign):
 # A scripted agent for the tests of a change that takes several iterations. ``body`` is Python that uses ``run``
 # and ``edit`` and fills ``out``.
 STEPS = '''
-import json, pathlib, subprocess
+import json, pathlib, subprocess, sys
+if "--resume" in sys.argv:  # a nudge: this scripted agent has nothing more to do
+    print("{{}}")
+    raise SystemExit
 run = lambda *line: subprocess.run(line, capture_output=True, text=True).stdout
 source = pathlib.Path("fakemodel.py")
 edit = lambda old, new: source.write_text(source.read_text().replace(old, new))
@@ -502,3 +508,71 @@ def test_a_project_step_of_scratch_runs_only_ends_with_a_checkpoint(campaign, tm
     assert "step 2 of 15" in second["end"] and project["misses"] == 0
     page = (campaign.folder / "sessions" / "002.briefing.md").read_text()
     assert "changed no file" in page and "the old kernel takes 3 ms" in page
+
+
+# A scripted agent whose first session runs ``first`` and whose resumed session runs ``then``. Each prints its own
+# result, with the arguments that it got.
+RESUMED = '''
+import json, pathlib, subprocess, sys
+run = lambda *line: subprocess.run(line, capture_output=True, text=True).stdout
+source = pathlib.Path("fakemodel.py")
+out = {{"argv": sys.argv[1:]}}
+if "--resume" in sys.argv:
+    out["cost"] = 0.5
+{then}
+else:
+    out["cost"] = 0.25
+{first}
+print(json.dumps({{"total_cost_usd": out["cost"], "result": "done"}} | out))
+'''
+
+
+def resumed(campaign: Campaign, tmp_path, first: str = "    pass", then: str = "    pass") -> dict:
+    script = tmp_path / "resumed.py"
+    script.write_text(RESUMED.format(first=first, then=then))
+    return campaign.iteration(arguments=[sys.executable, str(script)])
+
+
+def sessions_of(campaign: Campaign) -> list[dict]:
+    log = sorted((campaign.folder / "sessions").glob("[0-9][0-9][0-9].json"))[-1]
+    return [json.loads(line) for line in log.read_text().splitlines() if line.startswith("{")]
+
+
+def test_a_session_that_ends_with_nothing_is_resumed_once_and_opens_a_project(campaign, tmp_path):
+    report = resumed(campaign, tmp_path, then="    out['opened'] = run('.harness/bin/project', 'kernel', 'a plan')\n"
+                     "    source.write_text(source.read_text() + '# step 1\\n')\n"
+                     "    out['end'] = run('.harness/bin/checkpoint', '1', 'a first step')")
+    first, second = sessions_of(campaign)
+    assert first["argv"] == [] and second["argv"][0] == "--resume" and "Nobody reads this session" in second["argv"][2]
+    assert "Project 'kernel' is open" in second["opened"] and "checkpoint is stored" in second["end"]
+    assert report["nudged"] and report["total_cost_usd"] == 0.75 and campaign.state["agent_dollars"] == 0.75
+    assert campaign.state["projects"][0]["step"] == 1 and campaign.state["streak"] == 0
+
+
+def test_a_resumed_session_that_ends_with_nothing_again_ends_the_iteration(campaign, tmp_path):
+    report = resumed(campaign, tmp_path)
+    assert len(sessions_of(campaign)) == 2 and report["nudged"]  # resumed once, not twice
+    assert campaign.state["streak"] == 1 and campaign.state["agent_dollars"] == 0.75
+
+
+def test_a_session_with_a_verdict_or_a_checkpoint_is_not_resumed(campaign, tmp_path):
+    report = resumed(campaign, tmp_path, first=f"    source.write_text(source.read_text().replace({FAST[0]!r}, "
+                     f"{FAST[1]!r}))\n    out['tested'] = run('.harness/bin/test', '1', 'compute each row once')")
+    assert len(sessions_of(campaign)) == 1 and "nudged" not in report and campaign.state["kept"] == 1
+    resumed(campaign, tmp_path, first="    run('.harness/bin/project', 'p', 'a plan')\n"
+            "    source.write_text(source.read_text() + '# step 1\\n')\n"
+            "    out['end'] = run('.harness/bin/checkpoint', '1', 'a step')")
+    assert len(sessions_of(campaign)) == 1 and campaign.state["agent_dollars"] == 0.5
+    resumed(campaign, tmp_path)  # a step of the open project that ends with nothing is not resumed
+    assert len(sessions_of(campaign)) == 1
+
+
+def test_a_strategy_session_with_no_list_is_resumed_and_one_with_a_list_is_not(campaign, tmp_path):
+    campaign.state["strategy_due"] = True
+    write = f"    pathlib.Path('directions.md').write_text({DIRECTIONS!r})\n    run('.harness/bin/directions')"
+    resumed(campaign, tmp_path, then=write)
+    first, second = sessions_of(campaign)
+    assert "stored no list of directions" in second["argv"][2] and len(campaign.state["strategies"]) == 1
+    campaign.state["strategy_due"] = True
+    resumed(campaign, tmp_path, first=write)
+    assert len(sessions_of(campaign)) == 1 and len(campaign.state["strategies"]) == 2

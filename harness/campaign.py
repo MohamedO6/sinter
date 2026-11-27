@@ -14,6 +14,7 @@ import re
 import shutil
 import tempfile
 import time
+import uuid
 from contextlib import contextmanager
 from dataclasses import asdict
 from itertools import takewhile
@@ -35,6 +36,13 @@ GRACE_S = 180  # after a verdict, the agent has this long to add a note and stop
 ITERATION_S = 3 * 3600
 RETRY_S = 600  # the wait after a session that failed before it ran a test, for example at a usage limit
 OVER = "This iteration is over. Stop now."
+NUDGE = ("Nobody reads this session, and nobody will answer it. The iteration is not over, and the next iteration is "
+         "a new session that will not remember this one. Do the step that you proposed now, yourself: open the "
+         "project with .harness/bin/project and do its first step, ending it with .harness/bin/checkpoint, or make "
+         "the change and test it with .harness/bin/test. Do not end with a question or a proposal.")
+STRATEGY_NUDGE = ("Nobody reads this session, and nobody will answer it. The session has stored no list of directions. "
+                  f"Write the list to {strategy.FILE} now and run .harness/bin/directions.")
+NUDGE_MIN_S = 600  # the least time left in the iteration for a nudge
 
 
 @contextmanager
@@ -779,21 +787,21 @@ class Campaign:
         log.parent.mkdir(exist_ok=True)
         log.with_suffix(".briefing.md").write_text(page)
         left = max(0.5, self.state["caps"]["agent_dollars"] - self.state["agent_dollars"])
-        process = agent.start(self.workspace, page, log, model, max_dollars=left, arguments=arguments)
-        deadline = time.time() + ITERATION_S
-        while process.poll() is None and time.time() < deadline:
-            self.serve()
-            self.end_scratch(SCRATCH_IDLE_S)
-            if self.submitted and deadline > time.time() + GRACE_S:
-                deadline = time.time() + GRACE_S
-            time.sleep(0.3)
-        if process.poll() is None:
-            process.terminate()
-            process.wait()
-        self.serve()
-        self.end_scratch()
+        session, deadline = str(uuid.uuid4()), time.time() + ITERATION_S
+        self.watch(agent.start(self.workspace, page, log, model, max_dollars=left, arguments=arguments,
+                               session=session), deadline)
         report = agent.outcome(log)
         self.state["agent_dollars"] += report.get("total_cost_usd") or 0.0
+        if message := self.nudge(report, deadline):
+            # The session ended with nothing to show. It is resumed once, with the same caps, and its log gets both
+            # results.
+            left = self.state["caps"]["agent_dollars"] - self.state["agent_dollars"]
+            self.watch(agent.start(self.workspace, message, log, model, max_dollars=left, arguments=arguments,
+                                   session=session, resume=True), deadline)
+            first, report = report, agent.outcome(log)
+            self.state["agent_dollars"] += report.get("total_cost_usd") or 0.0
+            report = first | report | {"nudged": True,
+                               "total_cost_usd": (first.get("total_cost_usd") or 0.0) + (report.get("total_cost_usd") or 0.0)}
         if self.strategy:
             self.directions(final=True)
             stored = self.listed(self.state.get("strategies", []))
@@ -822,6 +830,30 @@ class Campaign:
         self.state["seconds"] += time.time() - started
         self.backup()
         return report | {"seconds": time.time() - started, "attempt": self.submitted}
+
+    def watch(self, process, deadline: float) -> None:
+        """Answers the agent's commands until its session ends, or until the deadline."""
+        while process.poll() is None and time.time() < deadline:
+            self.serve()
+            self.end_scratch(SCRATCH_IDLE_S)
+            if self.submitted and deadline > time.time() + GRACE_S:
+                deadline = time.time() + GRACE_S
+            time.sleep(0.3)
+        if process.poll() is None:
+            process.terminate()
+            process.wait()
+        self.serve()
+        self.end_scratch()
+
+    def nudge(self, report: dict, deadline: float) -> str:
+        """The message that resumes a session that ended with nothing: in an ordinary iteration no verdict, no
+        checkpoint, no abandon and no open project; in a strategy session no list. Empty when there is none to send."""
+        if report.get("is_error") or self.stop_reason() or deadline - time.time() < NUDGE_MIN_S:
+            return ""
+        if self.strategy:
+            listed = self.listed(self.state.get("strategies", [])) or (self.workspace / strategy.FILE).exists()
+            return "" if listed else STRATEGY_NUDGE
+        return "" if self.submitted or self.open_project() else NUDGE
 
     def run(self, model: str | None = None, max_iterations: int | None = None) -> str:
         """Runs iterations until a cap stops the campaign. Returns the reason."""

@@ -37,3 +37,11 @@ def test_as_root_the_session_runs_as_the_named_user(monkeypatch):
     monkeypatch.setattr("pwd.getpwnam", lambda name: {"agent": user}[name])
     env = agent.environment()
     assert agent.other_user() == user and (env["HOME"], env["USER"], env["LOGNAME"]) == ("/home/agent", "agent", "agent")
+
+
+def test_a_session_has_an_id_and_a_resume_sends_a_new_message_to_it(tmp_path):
+    first = agent.command("briefing", tmp_path / "s.json", None, 10, 1.0, "1b4e28ba-2fa1-11d2-883f-0016d3cca427")
+    again = agent.command("go on", tmp_path / "s.json", None, 10, 1.0, "1b4e28ba-2fa1-11d2-883f-0016d3cca427", True)
+    assert first[first.index("--session-id") + 1] == "1b4e28ba-2fa1-11d2-883f-0016d3cca427" and "--resume" not in first
+    assert again[again.index("--resume") + 1] == "1b4e28ba-2fa1-11d2-883f-0016d3cca427" and "--session-id" not in again
+    assert again[:3] == ["claude", "-p", "go on"] and again[5:] == first[5:]  # the same settings

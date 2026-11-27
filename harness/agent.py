@@ -70,8 +70,11 @@ def settings(workspace: Path) -> dict:
     }
 
 
-def command(prompt: str, settings_file: Path, model: str | None, max_turns: int, max_dollars: float) -> list[str]:
-    arguments = ["claude", "-p", prompt, "--restricted", "--tools", TOOLS,
+def command(prompt: str, settings_file: Path, model: str | None, max_turns: int, max_dollars: float,
+            session: str | None = None, resume: bool = False) -> list[str]:
+    """``session`` names the session, a UUID. With ``resume``, the prompt is a new message in that session."""
+    named = (["--resume", session] if resume else ["--session-id", session]) if session else []
+    arguments = ["claude", "-p", prompt, *named, "--restricted", "--tools", TOOLS,
                  # With the environment scrub on, Claude Code ignores the permission mode and runs only the tools
                  # that are allowed by name.
                  "--allowedTools", *TOOLS.split(","),
@@ -107,16 +110,22 @@ def environment() -> dict:
 
 
 def start(workspace: Path, prompt: str, log: Path, model: str | None = None, max_turns: int = 150,
-          max_dollars: float = 20.0, arguments: list[str] | None = None) -> subprocess.Popen:
-    """Starts the session. ``arguments`` replaces the Claude Code command line, for tests."""
+          max_dollars: float = 20.0, arguments: list[str] | None = None, session: str | None = None,
+          resume: bool = False) -> subprocess.Popen:
+    """Starts the session, or with ``resume`` sends ``prompt`` to the session ``session`` again. A resumed session
+    adds its output to the log. ``arguments`` replaces the Claude Code command line, for tests: a resumed one gets
+    ``--resume <session> <prompt>`` after it."""
     settings_file = log.with_suffix(".settings.json")
     settings_file.write_text(json.dumps(settings(workspace), indent=2))
-    line = arguments or command(prompt, settings_file, model, max_turns, max_dollars)
+    if arguments:
+        line = arguments + (["--resume", session, prompt] if resume else [])
+    else:
+        line = command(prompt, settings_file, model, max_turns, max_dollars, session, resume)
     give(workspace)
     user = other_user()
     identity = {"user": user.pw_uid, "group": user.pw_gid, "extra_groups": []} if user else {}
     return subprocess.Popen(line, cwd=workspace, env=environment(), stdin=subprocess.DEVNULL,
-                            stdout=log.open("w"), stderr=subprocess.STDOUT, **identity)
+                            stdout=log.open("a" if resume else "w"), stderr=subprocess.STDOUT, **identity)
 
 
 def outcome(log: Path) -> dict:
