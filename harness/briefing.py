@@ -165,6 +165,9 @@ slow and too coarse: write a Triton or CUDA kernel, check it against the operati
   GPU budget. A script that fails gives you its error and does not end the iteration.
 - Loading the whole model takes much of the time limit, so work on one layer or one function. The script has no
   network. It is not a test: its times do not count, and only `test` can keep a change.
+- The source of the installed packages is on the GPU box. When the web has no page for the installed version of
+  `triton`, `torch` or another package, a scratch run can read it: for example print
+  `inspect.getsource(triton.language)`, or list `pathlib.Path(triton.__file__).parent` and print one file.
 
 An example, with `mine` the operation from your code:
 

@@ -36,6 +36,7 @@ def test_the_briefing_explains_scratch_runs_with_an_example_that_compiles():
     assert "`.harness/bin/scratch <script.py> [arguments]`" in page and "# Scratch runs" in page
     assert "on a L40S GPU" in page and "120 s per script" in page and "8 runs in one iteration" in page
     compile(page.split("```python\n")[1].split("```")[0], "example", "exec")
+    assert "The source of the installed packages is on the GPU box" in page
 
 
 def test_the_briefing_explains_rule_b_only_with_step_limits():
