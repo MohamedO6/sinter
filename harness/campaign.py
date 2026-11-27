@@ -345,6 +345,8 @@ class Campaign:
         if not project["last"]:
             return "No step of this project stored files. This step starts from the current best."
         change = self.store.get(f"attempts/{self.state['target']}/{project['last']}/change.diff").decode()
+        if not change:
+            return f"The last step, attempt {project['last']}, changed no file. This step starts from the current best."
         if not workspace.apply_diff(self.workspace, change):
             return (f"The files of attempt {project['last']}, the last step, do not apply to the current best. Read "
                     f"them with `.harness/bin/kb diff {project['last']}` and make the edits by hand.")
@@ -374,7 +376,15 @@ class Campaign:
             workspace.git(self.workspace, "-c", "user.name=agent", "commit", "-q", "-m", what)
         commit = workspace.head(self.workspace)
         if commit == self.state["best"]:
-            return "Nothing to store. The files are the same as the current best.", 1
+            if not self.scripts:
+                return ("Nothing to store. The files are the same as the current best. A step with no change of the "
+                        "code needs a scratch run."), 1
+            # A step of scratch runs only: there is nothing to test, and the sentence holds what the step found.
+            record = self.record(new_id(), commit, "checkpoint", [f"no change of the code; {self.scripts} scratch runs"],
+                                 {}, {"seconds": 0.0, "dollars": 0.0}, what)
+            self.submitted = record["id"]
+            return (f"The checkpoint is stored, with no change of the code and no test: step {self.chain['step']} of "
+                    f"{STEPS_PER_PROJECT} of project {project['name']!r}. {OVER}"), 0
         self.tests += 1
         with scratch() as work:
             candidate = workspace.export(self.workspace, commit, Path(work) / "candidate")

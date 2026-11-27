@@ -16,11 +16,22 @@ from harness.config import (PROJECT_MISSES, QUICK_REPEATS, SCRATCH_RUNS_PER_ITER
 from harness.verdict import Rule
 
 RECENT = 12
+ALONE = """\
+No person reads this session or answers it. You decide everything yourself. The next iteration is a new session that
+does not remember this one, so a plan for the next iteration is lost unless a command stored it: a project, a
+checkpoint, a list of directions or an attempt. Never end an iteration with a question or with a proposal for later
+work: do the work now."""
 
 INSTRUCTIONS = """\
 You make the inference code in this folder faster on one {gpu} GPU, without a change to the images it makes.
 
+{alone}
+
 # One iteration
+
+An iteration goes one of two ways: one change that you test, in the steps below, or one step of a project, a change
+too large for one iteration (see "Projects" below). If the best next change is a direction from the list, or any
+change too large for one iteration, open the project now, in this iteration, and do its first step.
 
 1. Read this page. Use `.harness/bin/kb` and the web for more detail.
 2. Make one change to the code.
@@ -105,24 +116,30 @@ A change may take more than one iteration. See `continue` below.
 PROJECTS = """\
 # Projects: one change over many iterations
 
-A project is one large change that may take up to {steps} iterations: for example a restructured sampling loop, one
-kernel for a whole block, or another attention implementation. Use a project for a change that cannot be correct
-and faster within one iteration, and that may be slower than the best on the way. For a change that is close after
-one iteration, `continue` stays the right tool.
+Open a project when the best next change is too large for one iteration: a direction from the list, or for example
+a restructured sampling loop, one kernel for a whole block, or another attention implementation. Opening it is your
+own decision, and nobody else will make it. Open it in this iteration and do its first step now. A first step can be
+small: for example a scratch run that benchmarks the new piece against the one that it replaces, with the numbers
+stored by `checkpoint`. A project has up to {steps} iterations, and it may be slower than the best on the way. For a
+change that is close after one iteration, `continue` is the right tool.
+
+The rules:
 
 - `.harness/bin/project "<name>" "<plan>"`: opens a project. This iteration is its step 1. The plan says what you
-  will build and in which steps. Run `.harness/bin/direction <number>` first when it follows a direction of the
-  list. One project is open at a time.
+  will build and in which steps. One project is open at a time. When the project follows a direction of the list,
+  run `.harness/bin/direction <number>` before it, so that the list shows the project.
 - Each later iteration is the next step. It starts with the files of the last step in this folder, not committed.
 - `.harness/bin/checkpoint <kind> ... "<what this step did>"`: ends a step. It runs the quick stage on the kinds
   that you name, as `test --quick` does, and stores the files when every image is correct by the rules above. The
-  time does not matter: a checkpoint may be slower than the best. It counts as one of the {tests} tests of the iteration. When an
-  image differs, it stores nothing: fix the files and run it again.
+  time does not matter: a checkpoint may be slower than the best. It counts as one of the {tests} tests of the
+  iteration. When an image differs, it stores nothing: fix the files and run it again. A step that changed no code
+  but ran a scratch run also ends with `checkpoint`: it runs no test and stores the sentence, so put the numbers
+  that the next step needs in it.
 - A full `.harness/bin/test` keeps the project under the normal rules. A test that is rejected ends the step, and
   the next step continues from its files.
-- A step that ends with no correct checkpoint, and with no full test whose images are correct, is a failed step.
-  After {misses} failed steps in a row, or after {steps} steps, the project is closed.
-  `.harness/bin/abandon "<reason>"` ends it at once.
+- A step that ends with no checkpoint, and with no full test whose images are correct, is a failed step. After
+  {misses} failed steps in a row, or after {steps} steps, the project is closed. `.harness/bin/abandon "<reason>"`
+  ends it at once.
 - A project that ends with no kept test counts as one evaluation with no kept change, however many steps it took."""
 SCRATCH = """\
 # Scratch runs
@@ -279,7 +296,7 @@ def packages(target: str) -> str:
 def briefing(state: dict, records: list[dict], profile: str, limits: Limits, rule: Rule = Rule(), plan: str = "") -> str:
     """``plan`` holds the sections on the current list of directions and on the open project."""
     notes = TARGETS / state["target"] / "agent_notes.md"
-    parts = [INSTRUCTIONS.format(gpu=state["gpu"], correct=correctness(limits), min_effect=rule.min_effect,
+    parts = [INSTRUCTIONS.format(gpu=state["gpu"], alone=ALONE, correct=correctness(limits), min_effect=rule.min_effect,
                                  worst_kind=rule.worst_kind, more_memory=rule.more_memory, cap=rule.load_warmup_cap_s,
                                  packages=packages(state["target"]), tests=TESTS_PER_ITERATION,
                                  repeats=QUICK_REPEATS, gate=rule.gate_slower, steps=STEPS_PER_CHANGE,
@@ -304,6 +321,8 @@ You make the inference code in this folder faster on one {gpu} GPU, without a ch
 
 This iteration is a strategy session. You write no code and run no test. You write a ranked list of directions for
 the next iterations, and the briefing of every later iteration shows it.
+
+{alone}
 
 # Why this session
 
@@ -370,7 +389,7 @@ def strategy_briefing(state: dict, records: list[dict], profile: str, limits: Li
     why = (f"The last {state['streak']} evaluations in a row kept no change." if state["streak"] else
            "This campaign starts from the best of an earlier campaign, which ended when its evaluations stopped "
            "keeping changes.")
-    page = STRATEGY.format(gpu=state["gpu"], why=why, min_effect=rule.min_effect,
+    page = STRATEGY.format(gpu=state["gpu"], alone=ALONE, why=why, min_effect=rule.min_effect,
                            pattern=strategy.pattern(mine, rule.min_effect), fewest=strategy.LIMITS[0],
                            most=strategy.LIMITS[1], file=strategy.FILE, template=strategy.TEMPLATE,
                            project_steps=STEPS_PER_PROJECT, correct=correctness(limits),

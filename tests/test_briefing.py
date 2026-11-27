@@ -48,3 +48,15 @@ def test_the_briefing_explains_rule_b_only_with_step_limits():
     assert "Rule A: the image is the same as its original" in page and "at most 0.007" in page
     assert "same math in another order passes" in page and "`start`, `step` and `decode`" in page
     assert "same sampler code as `generate`" in page and "{" not in page
+
+
+def test_the_briefing_says_that_nobody_answers_and_invites_a_project():
+    from harness.briefing import ALONE, briefing, strategy_briefing
+    from harness.compare import Limits
+
+    state = {"id": "c", "target": "fake", "gpu": "cpu", "iterations": 0, "streak": 0, "gpu_dollars": 0.0,
+             "caps": {"max_failures_in_a_row": 3, "gpu_dollars": 1.0}}
+    page = briefing(state, [], "", Limits(1.0, 2.0))
+    assert page.index(ALONE) < page.index("# One iteration") < page.index("one step of a project")
+    assert page.index("Opening it is your\nown decision") < page.index("The rules:\n")
+    assert "No person reads this session" in strategy_briefing(state, [], "", Limits(1.0, 2.0))

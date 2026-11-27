@@ -486,3 +486,19 @@ def test_a_checkpoint_passes_a_reordering_by_rule_b(campaign, tmp_path):
     assert record["verdict"] == "checkpoint" and record["decision"]["practice"][0]["rule"] == "B"
     page = scripted(campaign, tmp_path, "out['start'] = source.read_text()")
     assert REORDER[1] in page["start"]  # the next step starts from the stored files
+
+
+def test_a_project_step_of_scratch_runs_only_ends_with_a_checkpoint(campaign, tmp_path):
+    bench = ("pathlib.Path('scratch').mkdir(exist_ok=True)\npathlib.Path('scratch/b.py').write_text('print(3)')\n")
+    first = scripted(campaign, tmp_path, "run('.harness/bin/project', 'kernel', 'benchmark, then write it')\n"
+                     "out['none'] = run('.harness/bin/checkpoint', 'the old kernel takes 3 ms')\n" + bench +
+                     "out['ran'] = run('.harness/bin/scratch', 'scratch/b.py')\n"
+                     "out['end'] = run('.harness/bin/checkpoint', 'the old kernel takes 3 ms')")
+    assert "needs a scratch run" in first["none"] and "Exit code 0" in first["ran"]
+    assert "stored, with no change of the code and no test: step 1 of 15" in first["end"]
+    (project,) = campaign.state["projects"]
+    assert project["misses"] == 0 and project["steps"][0]["outcome"] == "checkpoint" and campaign.tests == 0
+    second = step(campaign, tmp_path, 2)
+    assert "step 2 of 15" in second["end"] and project["misses"] == 0
+    page = (campaign.folder / "sessions" / "002.briefing.md").read_text()
+    assert "changed no file" in page and "the old kernel takes 3 ms" in page
