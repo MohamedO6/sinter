@@ -579,3 +579,28 @@ def test_a_strategy_session_with_no_list_is_resumed_and_one_with_a_list_is_not(c
     campaign.state["strategy_due"] = True
     resumed(campaign, tmp_path, first=write)
     assert len(sessions_of(campaign)) == 1 and len(campaign.state["strategies"]) == 2
+
+
+def test_a_handoff_or_else_the_closing_message_reaches_the_next_briefings(campaign, tmp_path, monkeypatch):
+    monkeypatch.setattr("harness.campaign.HANDOFFS_SHOWN", 2)
+    campaign.state["caps"]["max_failures_in_a_row"] = 10
+    wrote = scripted(campaign, tmp_path, "out['empty'] = run('.harness/bin/handoff')\n"
+                     "out['saved'] = run('.harness/bin/handoff', 'the row loop is the cost; do not retry the cache')")
+    assert "at most 2000 characters" in wrote["empty"] and "handoff is saved" in wrote["saved"]
+    closing = json.dumps({"total_cost_usd": 0.0, "result": "I would fuse the blur next. " * 200})
+    campaign.iteration(arguments=[sys.executable, "-c", f"print({closing!r})"])  # no handoff: its closing message
+    page = (campaign.folder / "sessions" / "002.briefing.md").read_text()
+    assert "# Handoffs from the last iterations" in page and "do not retry the cache" in page
+    (second,) = [entry for entry in campaign.state["handoffs"] if entry["iteration"] == 2]
+    assert second["by"] == "closing message" and len(second["text"]) == 2000 and second["text"].endswith("...")
+    campaign.iteration(arguments=[sys.executable, "-c", "print('{}')"])
+    page = (campaign.folder / "sessions" / "003.briefing.md").read_text()
+    assert page.index("## Iteration 2 (its closing message") < page.index("## Iteration 1\n")
+    campaign.iteration(arguments=[sys.executable, "-c", "print('{}')"])
+    page = (campaign.folder / "sessions" / "004.briefing.md").read_text()
+    assert "## Iteration 3" in page and "## Iteration 2" in page and "do not retry the cache" not in page
+    assert "The session ended with no message." in page
+    campaign.state["strategy_due"] = True
+    campaign.iteration(arguments=[sys.executable, "-c", "print('{}')"])
+    page = (campaign.folder / "sessions" / "005.briefing.md").read_text()
+    assert "This iteration is a strategy session" in page and "## Iteration 4" in page

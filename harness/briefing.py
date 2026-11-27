@@ -19,8 +19,10 @@ RECENT = 12
 ALONE = """\
 No person reads this session or answers it. You decide everything yourself. The next iteration is a new session that
 does not remember this one, so a plan for the next iteration is lost unless a command stored it: a project, a
-checkpoint, a list of directions or an attempt. Never end an iteration with a question or with a proposal for later
-work: do the work now."""
+checkpoint, a list of directions, an attempt or a handoff. Never end an iteration with a question or with a proposal
+for later work: do the work now. Read the handoffs of the last iterations first. Before you stop, write one with
+`.harness/bin/handoff "<text>"`: in a few lines, what you did, what you found, what did not work and must not be
+checked again, and what you would do next."""
 
 INSTRUCTIONS = """\
 You make the inference code in this folder faster on one {gpu} GPU, without a change to the images it makes.
@@ -86,6 +88,8 @@ A change may take more than one iteration. See `continue` below.
 - `.harness/bin/kb index | show <page> | search <words> | attempts [<sql>] | diff <attempt id> | profile <test id>`:
   the knowledge base. `kb profile` shows the profiles of an earlier test again. Its id is in the answer of the test.
 - `.harness/bin/note "<text>"`: after a verdict, adds a special note to that attempt. See the rule below.
+- `.harness/bin/handoff "<text>"`: the note for the next session. It works before and after a verdict, and a second
+  one replaces the first. Without one, the next session gets the closing message of this one.
 
 # Rules
 
@@ -360,6 +364,7 @@ attention implementation. A project gives one such change up to {project_steps} 
 # Commands
 
 - `.harness/bin/directions`: checks the list in `{file}` and stores it.
+- `.harness/bin/handoff "<text>"`: the note for the next session.
 - `.harness/bin/profile`: the profile of the current best.
 - `.harness/bin/kb index | show <page> | search <words> | attempts [<sql>] | diff <attempt id> | profile <test id>
   | strategy [<list>]`: the knowledge base. `kb strategy` shows the lists of earlier strategy sessions.

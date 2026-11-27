@@ -23,7 +23,7 @@ from pathlib import Path
 from harness import agent, kb, strategy, workspace
 from harness.adapter import practice_cases
 from harness.briefing import briefing, strategy_briefing
-from harness.config import (PROJECT_MISSES, QUICK_REPEATS, SCRATCH_IDLE_S, SCRATCH_RUNS_PER_ITERATION,
+from harness.config import (HANDOFF_CHARS, HANDOFFS_SHOWN, PROJECT_MISSES, QUICK_REPEATS, SCRATCH_IDLE_S, SCRATCH_RUNS_PER_ITERATION,
                             SCRATCH_SECONDS, STEPS_PER_CHANGE, STEPS_PER_PROJECT, STRATEGY_EVERY,
                             TESTS_PER_ITERATION)
 from harness.evaluation import evaluation_job, limits, read_result
@@ -39,7 +39,8 @@ OVER = "This iteration is over. Stop now."
 NUDGE = ("Nobody reads this session, and nobody will answer it. The iteration is not over, and the next iteration is "
          "a new session that will not remember this one. Do the step that you proposed now, yourself: open the "
          "project with .harness/bin/project and do its first step, ending it with .harness/bin/checkpoint, or make "
-         "the change and test it with .harness/bin/test. Do not end with a question or a proposal.")
+         "the change and test it with .harness/bin/test. Before you stop, write a handoff for the next session with "
+         ".harness/bin/handoff. Do not end with a question or a proposal.")
 STRATEGY_NUDGE = ("Nobody reads this session, and nobody will answer it. The session has stored no list of directions. "
                   f"Write the list to {strategy.FILE} now and run .harness/bin/directions.")
 NUDGE_MIN_S = 600  # the least time left in the iteration for a nudge
@@ -86,6 +87,7 @@ class Campaign:
         self.chain = {}  # continues, change and step, when this iteration continues an earlier attempt
         self.strategy = False  # whether this iteration is a strategy session
         self.direction = None  # the direction of a list that this iteration works on, as "<list>.<direction>"
+        self.handoff = None  # the note that the agent left for the next session
         self.applied = None  # the change that a step of a project started from
         self.recorded = None  # the id of the last attempt that this iteration stored
         self.scripts = 0  # the scratch runs of this iteration
@@ -280,6 +282,38 @@ class Campaign:
             return f"Name one direction of list {lists[-1]['n']}: a number from 1 to {max(numbers)}.", 1
         self.direction = f"{lists[-1]['n']}.{arguments[0]}"
         return f"This iteration works on direction {self.direction}. Its attempts are listed under it.", 0
+
+    def write_handoff(self, arguments: list[str]) -> tuple[str, int]:
+        """Keeps the agent's note for the next session. A second note replaces the first."""
+        text = " ".join(arguments).strip()
+        if not text or len(text) > HANDOFF_CHARS:
+            return f'Give the note in at most {HANDOFF_CHARS} characters: .harness/bin/handoff "<text>".', 1
+        self.handoff = text
+        return "The handoff is saved. The next session reads it first.", 0
+
+    def keep_handoff(self, report: dict) -> None:
+        """Stores the note of this iteration for the next ones: the agent's, or else the session's closing message.
+        A session that failed before it did anything, for example at a usage limit, leaves none."""
+        if not self.handoff and report.get("is_error") and not self.tests and not self.strategy:
+            return
+        closing = " ".join(str(report.get("result") or "").split())
+        if len(closing) > HANDOFF_CHARS:
+            closing = closing[:HANDOFF_CHARS - 3] + "..."
+        entry = {"iteration": self.state["iterations"] + 1, "by": "agent" if self.handoff else "closing message",
+                 "text": self.handoff or closing or "The session ended with no message."}
+        self.state["handoffs"] = (self.state.get("handoffs", []) + [entry])[-4 * HANDOFFS_SHOWN:]
+
+    def handoffs(self) -> str:
+        """The section of the briefing with the notes of the last iterations, newest first."""
+        kept = self.state.get("handoffs", [])[-HANDOFFS_SHOWN:]
+        if not kept:
+            return ""
+        notes = [f"## Iteration {entry['iteration']}"
+                 + (" (its closing message: it wrote no handoff)" if entry["by"] != "agent" else "")
+                 + f"\n\n{entry['text']}" for entry in reversed(kept)]
+        return ("# Handoffs from the last iterations\n\nThe notes that the last sessions left for you, newest first. "
+                "Read them before you choose what to do, and do not check again what they say did not work.\n\n"
+                + "\n\n".join(notes))
 
     def plan(self) -> str:
         """The section of the briefing on the current list of directions, with what happened to each since."""
@@ -717,7 +751,7 @@ class Campaign:
         return summary(profile) if profile else ""
 
     def answer(self, request: dict) -> tuple[str, int]:
-        if self.strategy and request["command"] not in ("directions", "profile", "kb"):
+        if self.strategy and request["command"] not in ("directions", "profile", "kb", "handoff"):
             return ("This iteration is a strategy session. It writes no code and runs no test: write the list of "
                     f"directions to {strategy.FILE} and run .harness/bin/directions."), 1
         match request["command"]:
@@ -735,6 +769,8 @@ class Campaign:
                 return kb.answer(request["arguments"], self.store, self.state["target"], self.state["id"]), 0
             case "direction":
                 return self.choose_direction(request["arguments"])
+            case "handoff":
+                return self.write_handoff(request["arguments"])
             case "project":
                 return self.start_project(request["arguments"])
             case "checkpoint":
@@ -766,7 +802,7 @@ class Campaign:
         """One session of the agent. Returns what the session reported."""
         workspace.reset(self.workspace, self.state["best"])
         self.submitted, self.tests, self.chain, self.direction = None, 0, {}, None
-        self.applied = self.recorded = None
+        self.applied = self.recorded = self.handoff = None
         self.strategy = bool(self.state.get("strategy_due"))
         agent.install_commands(self.workspace)  # a campaign that continues gets the commands as they are now
         self.scripts = 0
@@ -778,10 +814,10 @@ class Campaign:
         records = attempts(self.store, self.state["target"])
         if self.strategy:
             page = strategy_briefing(self.state, records, self.profile_text(), self.limits, self.rule,
-                                     self.earlier_lists())
+                                     "\n\n".join(filter(None, [self.handoffs(), self.earlier_lists()])))
         else:
             files = self.begin_step()
-            plan = "\n\n".join(filter(None, [self.plan(), self.project_plan(files)]))
+            plan = "\n\n".join(filter(None, [self.handoffs(), self.plan(), self.project_plan(files)]))
             page = briefing(self.state, records, self.profile_text(), self.limits, self.rule, plan)
         log = self.folder / "sessions" / f"{self.state['iterations'] + 1:03d}.json"
         log.parent.mkdir(exist_ok=True)
@@ -809,6 +845,7 @@ class Campaign:
         if self.strategy:
             self.directions(final=True)
             stored = self.listed(self.state.get("strategies", []))
+        self.keep_handoff(report)
         self.state["iterations"] += 1
         if self.strategy:
             # A strategy session is no evaluation. One that failed with no list, for example at a usage limit, runs
