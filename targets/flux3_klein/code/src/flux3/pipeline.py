@@ -55,6 +55,7 @@ class Pipeline:
             for module in self.dits[name].modules():
                 if hasattr(module, "interleave_mlp"):
                     module.interleave_mlp()
+                    module.merge_qk()
         self.text_encoder = TextEncoder(text_encoder, device)
         self.autoencoder = load_checkpoint(AutoEncoder(), autoencoder, device, torch.float32)
         if str(device).startswith("cuda") and not offload:
