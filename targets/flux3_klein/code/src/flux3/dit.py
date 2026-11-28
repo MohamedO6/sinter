@@ -722,6 +722,44 @@ def _silu_quantize_raw(raw: Tensor, row_scale: Tensor, linear: FP8Linear, mlp_in
     return q.view(linear.weight.dtype), sc
 
 
+_quack_ok: bool | None = None
+_quack_mod = None
+_quack_cfg = None
+
+
+def _quack_hidden(q: Tensor, row_scale: Tensor, mlp_in: FP8Linear) -> Tensor | None:
+    """silu(gate) * up of the mlp_in product of the quantized rows q as bf16, made by one CuTe-DSL GEMM whose epilogue
+    applies the row and column scales and the SwiGLU, or None (checked once against the raw path)."""
+    global _quack_ok, _quack_mod, _quack_cfg
+    if _quack_ok is False or not q.is_cuda:
+        return None
+    if _quack_ok is None and torch.cuda.is_current_stream_capturing():
+        return None
+    def run():
+        out = torch.empty(q.shape[0], mlp_in.out_features // 2, dtype=torch.bfloat16, device=q.device)
+        _quack_mod(q, mlp_in.weight.T, None, out={"mAuxOut": out}, store_d=False, config=_quack_cfg, tuned=False,
+                   dynamic_scheduler=False, mColVecBroadcast=row_scale.view(-1), mRowVecBroadcast=mlp_in.weight_scale)
+        return out
+    if _quack_ok is None:
+        try:
+            from quack.epilogue.library import norm_act_mod
+            from quack.gemm_config import GemmConfig
+            _quack_mod = norm_act_mod("swiglu", gated=True, has_c=False, has_rowvec=True, has_colvec=True)
+            _quack_cfg = GemmConfig(tile_m=256, tile_n=256, cluster_m=2, cluster_n=1, pingpong=False, device_capacity=10)
+            got = run()
+            raw = mlp_in.forward_raw(q).float() * row_scale * mlp_in.weight_scale[None, :]
+            want = F.silu(raw[:, 0::2]) * raw[:, 1::2]
+            ok = bool(((got.float() - want).abs().mean() <= 2e-2 * want.abs().mean()).item())
+        except Exception as error:
+            ok = False
+            print(f"quack mlp_in disabled: {error!r}", flush=True)
+        _quack_ok = ok
+        if not ok:
+            return None
+        return got
+    return run()
+
+
 def triton_pow2(n: int) -> int:
     return 1 << (n - 1).bit_length()
 
@@ -803,12 +841,17 @@ class Block(nn.Module):
                                      self.norm.key_norm.scale, freqs, self.heads)
             else:
                 q_raw, k_raw = self.q_proj(x_mod, shared), self.k_proj(x_mod, shared)
-            mlp = self.mlp_in.forward_raw(shared[0]) if raw_ok else self.mlp_in(x_mod, shared)
+            pre_hidden = _quack_hidden(shared[0], shared[1], self.mlp_in) if raw_ok and self.mlp_out.in_features == self.mlp_in.out_features // 2 else None
+            if pre_hidden is not None:
+                mlp = pre_hidden
+            else:
+                mlp = self.mlp_in.forward_raw(shared[0]) if raw_ok else self.mlp_in(x_mod, shared)
             mlp_raw = raw_ok
         else:
             x_mod = layernorm_modulation(x, scale, shift, mod[3:])
             q_raw, k_raw, v_raw, mlp = (p(x_mod) for p in projections)
             mlp_raw = False
+            pre_hidden = None
         if q_raw is not None:
             q, k = self.norm(split(q_raw), split(k_raw), freqs)
         v = split(v_raw)
@@ -826,7 +869,10 @@ class Block(nn.Module):
         else:
             attn = packed_attention(q, k, v.to(q.dtype), bounds, torch.float32 if fused else None)
         fused_q = None
-        if mlp_raw:
+        if pre_hidden is not None:
+            if direct and pre_hidden.is_contiguous():
+                fused_q = self.mlp_out.quantize_input(pre_hidden)
+        elif mlp_raw:
             if direct and mlp.dtype == torch.bfloat16 and mlp.is_contiguous():
                 fused_q = _silu_quantize_raw(mlp, shared[1], self.mlp_out, self.mlp_in)
             if fused_q is None:
@@ -835,6 +881,8 @@ class Block(nn.Module):
             fused_q = _silu_quantize(mlp, self.mlp_out)
         if fused_q is not None:
             hidden = None
+        elif pre_hidden is not None:
+            hidden = pre_hidden
         elif self.mlp_interleaved and fused and mlp.dtype == torch.bfloat16 and mlp.is_contiguous():
             hidden = _silu_mul_bf16(mlp)
             if hidden is None:
