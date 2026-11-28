@@ -9,6 +9,7 @@ import torch.nn.functional as F
 from torch import Tensor, nn
 from torch.nn.attention import SDPBackend, sdpa_kernel
 
+from flux3 import fp8 as _fp8
 from flux3.fp8 import FP8Linear, ROW_ALIGNMENT
 from flux3.fp8 import triton as _triton
 
@@ -486,6 +487,14 @@ def layernorm_modulation(x: Tensor, scale: Tensor, shift: Tensor, fp32: tuple[Te
     return (1.0 + scale) * normed + shift
 
 
+def _gain(scale: Tensor, rows: int) -> tuple[Tensor, ...]:
+    """The fifth entry of a compact modulation: the bf16 1 + scale of its rows, which the CUDA layer-norm quantizer
+    reads in place of the scale. Empty when that kernel does not run for this many rows."""
+    if _fp8._cuda is None or rows < _fp8.CUDA_ROWS or scale.dtype != torch.bfloat16:
+        return ()
+    return ((1.0 + scale).contiguous(),)
+
+
 _layernorm_checked: dict[int, bool] = {}  # width -> the Triton kernel gave the bytes and scales of the separate kernels
 
 
@@ -504,7 +513,8 @@ def layernorm_modulation_quantize(x: Tensor, mod: tuple[Tensor, ...], linear: FP
     known = _layernorm_checked.get(k)
     if known is False or (known is None and torch.cuda.is_current_stream_capturing()):
         return None
-    fast = layernorm_quantize(x, compact[0], compact[1], segments=compact[3]) if compact is not None else None
+    fast = (layernorm_quantize(x, compact[0], compact[1], segments=compact[3], gain=compact[4] if len(compact) > 4 else None)
+            if compact is not None else None)
     got = layernorm_quantize(x, shift, scale) if fast is None or known is None else None
     if known is None:
         ok = True
@@ -1182,7 +1192,7 @@ class DiT(nn.Module):
                 vec[m] = v
                 one = fp32_modulation(tuple(t[:1] for t in e))  # the fp32 variants made on one row, never materialized
                 early[m] = tuple(t.expand(total + grow[m], -1) for t in one)
-                early_compact[m] = (one[0], one[1], one[2], (1 << 30,) * 3)
+                early_compact[m] = (one[0], one[1], one[2], (1 << 30,) * 3) + _gain(one[1], total + grow[m])
                 single[m] = tuple(t[:1].expand(total, -1) for t in sg)
                 continue
             vec[m] = self.time_in(timestep_embedding(timesteps[m]))
@@ -1194,7 +1204,7 @@ class DiT(nn.Module):
             if grow[m] and self._uniform_rows(m, total, e):  # the first row stands for all
                 one = fp32_modulation(tuple(t[:1] for t in e))
                 early[m] = tuple(t.expand(total + grow[m], -1) for t in one)
-                early_compact[m] = (one[0], one[1], one[2], (1 << 30,) * 3)
+                early_compact[m] = (one[0], one[1], one[2], (1 << 30,) * 3) + _gain(one[1], total + grow[m])
             else:
                 grow[m] = 0
                 early[m] = fp32_modulation(e)
@@ -1243,7 +1253,7 @@ class DiT(nn.Module):
             comp = [torch.cat([mods[i][j][:1] for j in range(len(starts))]).contiguous() for i in range(3)]
             big = 1 << 30
             segs = tuple((starts[1:] + [big] * 3)[:3])
-            compact = (comp[0], comp[1], comp[2], segs)
+            compact = (comp[0], comp[1], comp[2], segs) + _gain(comp[1], h.shape[0])
         mods = fp32_modulation(tuple(torch.cat(c) for c in mods))
         for block in self.single_blocks:
             h = block(h, freqs_sm, bounds, mods, compact)
