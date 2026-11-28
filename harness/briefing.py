@@ -297,7 +297,8 @@ def standing(state: dict) -> str:
     else:
         lines.append("- No evaluation has run yet. The current best is the code at the start of this campaign.")
     lines.append(f"- GPU budget: ${state['gpu_dollars']:.2f} of ${caps['gpu_dollars']:.2f} used. The last GPU run "
-                 f"cost ${state.get('run_dollars', 0) or 0:.2f}.")
+                 f"cost ${state.get('run_dollars', 0) or 0:.2f}. The harness ends the campaign when the budget "
+                 "no longer pays for an iteration, so do not hold work back to save it.")
     return "\n".join(lines)
 
 

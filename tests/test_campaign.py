@@ -212,6 +212,16 @@ def test_the_gpu_budget_stops_a_campaign(campaign):
     assert campaign.stop_reason() == "the GPU budget is used" and campaign.test([])[1] == 1
 
 
+def test_a_gpu_budget_that_cannot_pay_for_one_more_iteration_stops_a_campaign(campaign):
+    cap = campaign.state["caps"]["gpu_dollars"]
+    campaign.state |= {"iterations": 10, "gpu_dollars": 0.5 * cap}  # an iteration costs a twentieth of the budget
+    assert campaign.stop_reason() is None
+    campaign.state["gpu_dollars"] = 0.94 * cap  # 6% is left, and an iteration costs 9.4%
+    assert campaign.stop_reason() == "the GPU budget is used"
+    campaign.state |= {"iterations": 0, "gpu_dollars": 0.2 * cap}  # the first profile, before any iteration
+    assert campaign.stop_reason() is None
+
+
 def test_an_iteration_has_a_limit_on_tests(campaign):
     campaign.tests = 4
     text, code = campaign.test(["--quick"])

@@ -145,7 +145,10 @@ class Campaign:
 
     def stop_reason(self) -> str | None:
         state, caps = self.state, self.state["caps"]
-        if state["gpu_dollars"] >= caps["gpu_dollars"]:
+        # The budget is used when what is left does not pay for one more iteration at the mean cost so far. With
+        # less than that, the agent can start work and cannot test it.
+        left = caps["gpu_dollars"] - state["gpu_dollars"]
+        if left <= 0 or left < state["gpu_dollars"] / max(1, state["iterations"]):
             return "the GPU budget is used"
         if state["agent_dollars"] >= caps["agent_dollars"]:
             return "the agent budget is used"
