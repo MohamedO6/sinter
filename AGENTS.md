@@ -7,6 +7,15 @@ a symlink to `.agents`. Edit the files in `.agents/`, not the symlink. See
 
 - Use the `gh` CLI for all GitHub operations: repos, issues, pull requests, releases, and the API.
 
+## Harness design
+
+The goal is a harness that works for any model, with an agent that finds new strategies by itself. FLUX 3 Image Klein is the first target, not the goal. Do not fit the harness to it.
+
+- Prefer a general capability to a specific procedure. A capability is a tool, access, information, time or budget that the agent uses as it sees fit. A procedure is a step, a checklist or a special case that encodes how we would solve today's model. A more capable agent gets more out of a capability, and is held back by a procedure. This is the bitter lesson.
+- Add a feature only when a run shows a need that the agent cannot meet with what it has. Name the run and what it showed in the commit message or the issue.
+- Before you add something, look for something to remove or loosen that has the same effect.
+- Remove a feature that the runs since it was added have not used or that has not helped.
+
 ## Writing
 
 This applies to code, comments, docstrings, `README.md`, `AGENTS.md`, and skill files.
