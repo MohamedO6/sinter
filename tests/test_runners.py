@@ -1,3 +1,6 @@
+import json
+
+from harness.adapter import TARGETS
 from harness.runners import tool_commands
 
 
@@ -10,3 +13,11 @@ def test_the_kernel_tools_install_next_to_the_pinned_packages():
                                           command and command.startswith("python"))
     assert any("/usr/local/cuda" in command and "cu13" in command for command in commands)
 
+
+def test_every_kernel_tool_of_flux3_klein_is_pinned():
+    tools = json.loads((TARGETS / "flux3_klein" / "runtime.json").read_text())["kernel_tools"]
+    assert all("==" in package for package in tools["pip"])
+    names = " ".join(tools["pip"])
+    for wanted in ("nvcc", "ninja", "nvidia-cutlass-dsl", "flash-attn-4", "quack-kernels"):
+        assert wanted in names
+    assert "g++" in tools["apt"]
