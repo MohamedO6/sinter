@@ -32,7 +32,37 @@ def scaled(acc, rs, sw):
     return {"D": acc * (rs * sw)}
 
 
+# The gated residual term of attn_out or mlp_out: the product times its row and column scales and the gate of its row,
+# which the store adds to x in place (add_to_output). The rows come in up to three segments with one gate row each:
+# m1, m2, m3 are the 0/1 columns of the segments and g1, g2, g3 their gates.
+@gemm_epilogue(ops={"rs": ColVecLoad("rs"), "sw": RowVecLoad("sw"), "g1": RowVecLoad("g1")})
+def gated1(acc, rs, sw, g1):
+    return {"D": acc * (rs * sw) * g1}
+
+
+@gemm_epilogue(ops={"rs": ColVecLoad("rs"), "sw": RowVecLoad("sw"), "m1": ColVecLoad("m1"), "m2": ColVecLoad("m2"),
+                    "g1": RowVecLoad("g1"), "g2": RowVecLoad("g2")})
+def gated2(acc, rs, sw, m1, m2, g1, g2):
+    return {"D": acc * (rs * sw) * (m1 * g1 + m2 * g2)}
+
+
+@gemm_epilogue(ops={"rs": ColVecLoad("rs"), "sw": RowVecLoad("sw"), "m1": ColVecLoad("m1"), "m2": ColVecLoad("m2"),
+                    "m3": ColVecLoad("m3"), "g1": RowVecLoad("g1"), "g2": RowVecLoad("g2"), "g3": RowVecLoad("g3")})
+def gated3(acc, rs, sw, m1, m2, m3, g1, g2, g3):
+    return {"D": acc * (rs * sw) * (m1 * g1 + m2 * g2 + m3 * g3)}
+
+
+GATED = {1: gated1, 2: gated2, 3: gated3}  # by the count of segments
+
 # Measured on the B200 with these epilogues: 256x256 tiles in clusters of two along M are the fastest from 1024 rows,
 # 256x128 below. (128x256 with a 2x1 cluster gives wrong q and k: never use it.)
 WIDE = GemmConfig(tile_m=256, tile_n=256, cluster_m=2, cluster_n=1, pingpong=False, device_capacity=10)
 NARROW = GemmConfig(tile_m=256, tile_n=128, cluster_m=2, cluster_n=1, pingpong=False, device_capacity=10)
+MID = GemmConfig(tile_m=256, tile_n=224, cluster_m=2, cluster_n=1, pingpong=False, device_capacity=10)
+
+
+def gated_config(rows: int, columns: int, sms: int) -> GemmConfig:
+    """WIDE, or MID where the 256-wide tiles need as many passes over the sms // 2 clusters as the 224-wide ones (6272
+    and 4736 rows by 3072 columns on the 148 SMs of the B200): the gated pair is then 4-6% faster with MID."""
+    passes = lambda width: -(-(-(-rows // 256) * -(-columns // width)) // max(sms // 2, 1))
+    return MID if passes(224) * 224 < passes(256) * 256 else WIDE

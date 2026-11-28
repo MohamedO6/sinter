@@ -1,7 +1,8 @@
 """CUDA C++ kernels for the quantizers of a block: the layer-norm quantizer, the row quantizer of the MLP hidden and the
 head quantizer of the attention output. Each gives the bits of the Triton kernel that it replaces
 (fp8._layernorm_quantize_kernel, fp8._quantize_rows_kernel, fp8._quantize_heads_kernel): the same operations in the
-same order, with 16-byte loads and the row kept in registers between the passes."""
+same order, with 16-byte loads and the row kept in registers between the passes. And the layer norm with its modulation
+written as bf16, for the linears that are not quantized."""
 
 import torch
 
@@ -118,15 +119,10 @@ __device__ __forceinline__ uint32_t modulate2(uint32_t w, uint32_t g, uint32_t s
     peak = fmaxf(peak, fmaxf(fabsf(z0), fabsf(z1)));
     return bf16_bits(z0) | (bf16_bits(z1) << 16);
 }
+// The loads v of a lane of the warp of a row, and the mean and the reciprocal standard deviation of the row.
 template <int J>
-__global__ void __launch_bounds__(128) ln_quantize_kernel(const uint4* __restrict__ x, const uint4* __restrict__ shift,
-        const uint4* __restrict__ gain, uint2* __restrict__ q, float* __restrict__ qs, int64_t shift_stride,
-        int64_t gain_stride, float eps, int rows, int b1, int b2, int b3) {
-    int row = blockIdx.x * 4 + (threadIdx.x >> 5);
-    int lane = threadIdx.x & 31;
-    if (row >= rows) return;
-    size_t base = (size_t)row * (J * 64) + lane;
-    uint4 v[2 * J];
+__device__ __forceinline__ void ln_stats(const uint4* __restrict__ x, size_t base, int lane, float eps, uint4* v,
+                                         float& mu, float& rstd) {
     float mean[2][2] = {{0.f, 0.f}, {0.f, 0.f}}, m2[2][2] = {{0.f, 0.f}, {0.f, 0.f}};
     #pragma unroll
     for (int j = 0; j < J; j++) {
@@ -167,9 +163,22 @@ __global__ void __launch_bounds__(128) ln_quantize_kernel(const uint4* __restric
     float m = __fadd_rn(mean[0][0], 0.0f), s = __fadd_rn(m2[0][0], 0.0f);
     float pm = __shfl_xor_sync(0xffffffffu, m, 16), ps = __shfl_xor_sync(0xffffffffu, s, 16);
     bool upper = (lane & 16) != 0;
-    float mu = upper ? pm : m, sigma2 = upper ? ps : s;
+    float sigma2 = upper ? ps : s;
+    mu = upper ? pm : m;
     welford_combine(mu, sigma2, upper ? m : pm, upper ? s : ps, count * 4.0f);
-    float rstd = rsqrtf(__fadd_rn(__fdiv_rn(sigma2, (float)(J * 512)), eps));
+    rstd = rsqrtf(__fadd_rn(__fdiv_rn(sigma2, (float)(J * 512)), eps));
+}
+template <int J>
+__global__ void __launch_bounds__(128) ln_quantize_kernel(const uint4* __restrict__ x, const uint4* __restrict__ shift,
+        const uint4* __restrict__ gain, uint2* __restrict__ q, float* __restrict__ qs, int64_t shift_stride,
+        int64_t gain_stride, float eps, int rows, int b1, int b2, int b3) {
+    int row = blockIdx.x * 4 + (threadIdx.x >> 5);
+    int lane = threadIdx.x & 31;
+    if (row >= rows) return;
+    size_t base = (size_t)row * (J * 64) + lane;
+    uint4 v[2 * J];
+    float mu, rstd;
+    ln_stats<J>(x, base, lane, eps, v, mu, rstd);
 
     int mrow = (row >= b1) + (row >= b2) + (row >= b3);
     const uint4* sc = (const uint4*)((const uint16_t*)gain + (size_t)mrow * gain_stride) + lane;
@@ -193,6 +202,36 @@ __global__ void __launch_bounds__(128) ln_quantize_kernel(const uint4* __restric
     float rcp = __fdiv_rn(1.0f, qscale);
     #pragma unroll
     for (int n = 0; n < 2 * J; n++) q[base + n * 32] = encode8(v[n], -qscale, rcp);
+}
+
+// ---- layer norm and modulation of rows of J * 512 bf16 values, written as bf16: the statistics and the operations of
+// ln_quantize_kernel, the gain made here as the bf16 1 + scale, one row of shift and scale for each row of x.
+__device__ __forceinline__ uint32_t gain2(uint32_t c) {
+    return bf16_bits(__fadd_rn(1.0f, __uint_as_float(c << 16))) | (bf16_bits(__fadd_rn(1.0f, __uint_as_float(c & 0xFFFF0000u))) << 16);
+}
+template <int J>
+__global__ void __launch_bounds__(128) ln_modulate_kernel(const uint4* __restrict__ x, const uint4* __restrict__ shift,
+        const uint4* __restrict__ scale, uint4* __restrict__ out, int64_t shift_stride, int64_t scale_stride, float eps,
+        int rows) {
+    int row = blockIdx.x * 4 + (threadIdx.x >> 5);
+    int lane = threadIdx.x & 31;
+    if (row >= rows) return;
+    size_t base = (size_t)row * (J * 64) + lane;
+    uint4 v[2 * J];
+    float mu, rstd;
+    ln_stats<J>(x, base, lane, eps, v, mu, rstd);
+    const uint4* sc = (const uint4*)((const uint16_t*)scale + (size_t)row * scale_stride) + lane;
+    const uint4* sh = (const uint4*)((const uint16_t*)shift + (size_t)row * shift_stride) + lane;
+    float peak = 0.f;
+    #pragma unroll
+    for (int n = 0; n < 2 * J; n++) {
+        uint4 c = sc[n * 32], h = sh[n * 32], w = v[n];
+        w.x = modulate2(w.x, gain2(c.x), h.x, mu, rstd, peak);
+        w.y = modulate2(w.y, gain2(c.y), h.y, mu, rstd, peak);
+        w.z = modulate2(w.z, gain2(c.z), h.z, mu, rstd, peak);
+        w.w = modulate2(w.w, gain2(c.w), h.w, mu, rstd, peak);
+        out[base + n * 32] = w;
+    }
 }
 
 static bool aligned(const torch::Tensor& t) { return ((uintptr_t)t.data_ptr() & 15) == 0; }
@@ -224,12 +263,25 @@ void ln_quantize(torch::Tensor x, torch::Tensor shift, torch::Tensor gain, torch
         (int)rows, (int)b1, (int)b2, (int)b3);
 }
 
+// x (M, 3072) bf16; shift and scale: bf16 rows of 3072 values with row strides in values (0: one row for all rows of
+// x) -> out (M, 3072) bf16
+void ln_modulate(torch::Tensor x, torch::Tensor shift, torch::Tensor scale, torch::Tensor out, int64_t shift_stride,
+                 int64_t scale_stride, double eps) {
+    TORCH_CHECK(x.size(1) == 3072 && aligned(x) && aligned(out) && aligned(shift) && aligned(scale)
+                && shift_stride % 8 == 0 && scale_stride % 8 == 0);
+    int64_t rows = x.size(0);
+    ln_modulate_kernel<6><<<(rows + 3) / 4, 128, 0, STREAM>>>((const uint4*)x.data_ptr(), (const uint4*)shift.data_ptr(),
+        (const uint4*)scale.data_ptr(), (uint4*)out.data_ptr(), shift_stride, scale_stride, (float)eps, (int)rows);
+}
+
 """
 _PROTOTYPES = """
 void quantize_rows(torch::Tensor x, torch::Tensor q, torch::Tensor qs);
 void quantize_heads(torch::Tensor c, torch::Tensor q, torch::Tensor qs, int64_t valid, int64_t sh, int64_t sl);
 void ln_quantize(torch::Tensor x, torch::Tensor shift, torch::Tensor gain, torch::Tensor q, torch::Tensor qs,
                  int64_t shift_stride, int64_t gain_stride, double eps, int64_t b1, int64_t b2, int64_t b3);
+void ln_modulate(torch::Tensor x, torch::Tensor shift, torch::Tensor scale, torch::Tensor out, int64_t shift_stride,
+                 int64_t scale_stride, double eps);
 """
 _mod = None
 
@@ -239,6 +291,6 @@ def get():
     if _mod is None:
         from torch.utils.cpp_extension import load_inline
         _mod = load_inline("quant_cuda", cpp_sources=_PROTOTYPES, cuda_sources=_SRC,
-                           functions=["quantize_rows", "quantize_heads", "ln_quantize"],
+                           functions=["quantize_rows", "quantize_heads", "ln_quantize", "ln_modulate"],
                            extra_cuda_cflags=["-O3", "-fmad=false"], extra_include_paths=[], verbose=False)
     return _mod
