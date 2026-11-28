@@ -18,6 +18,44 @@ FP8_MAX = 448.0
 SCALE_SUFFIX = ".weight_scale"
 GEMM_ALIGNMENT = 256  # N and K of the GEMM padded to this
 ROW_ALIGNMENT = 128  # activation rows padded to this
+CUDA_ROWS = 1024  # from this many rows the CUDA kernels of quant_cuda replace the Triton quantizers (slower below)
+
+try:
+    from . import quant_cuda as _quant_cuda
+    _cuda = _quant_cuda.get() if triton is not None and torch.cuda.is_available() else None
+except Exception:  # no compiler: the Triton kernels
+    _cuda = None
+_cuda_ok: dict[str, bool] = {}  # kernel -> it gave the bits of the Triton kernel, on its first input and on probe rows
+
+
+def _cuda_ready(name: str, rows: int, *tensors: Tensor) -> bool:
+    """Whether the CUDA kernel `name` runs for this many rows: its first call, outside a graph capture, compares it
+    with the Triton kernel. The tensors are read with 16-byte loads."""
+    known = _cuda_ok.get(name)
+    return (_cuda is not None and rows >= CUDA_ROWS and known is not False
+            and (known is True or not torch.cuda.is_current_stream_capturing())
+            and all(t.data_ptr() % 16 == 0 for t in tensors))
+
+
+def _cuda_same(name: str, pairs: list) -> bool:
+    """Records whether the CUDA kernel `name` gave the bytes and scales of the Triton kernel in every (got, want)."""
+    differ = sum(int((a.contiguous().view(torch.uint8) != b.contiguous().view(torch.uint8)).sum())
+                 for got, want in pairs for a, b in zip(got, want))
+    _cuda_ok[name] = differ == 0
+    if differ:
+        print(f"CUDA {name} quantizer disabled: {differ} bytes differ from the Triton kernel", flush=True)
+    return differ == 0
+
+
+def _probe_rows(m: int, k: int, device) -> Tensor:
+    """bf16 rows that span the magnitudes of the E4M3 range, with zero rows and sparse rows."""
+    generator = torch.Generator(device=device).manual_seed(k)
+    rand = lambda *shape: torch.rand(*shape, device=device, generator=generator)
+    probe = torch.randn(m, k, device=device, generator=generator)
+    probe = probe * torch.pow(10.0, 8.0 * rand(m, 1) - 4.0) * torch.pow(2.0, -24.0 * rand(m, k) * (rand(m, k) < 0.5))
+    probe[5::64] = 0.0
+    probe[9::64, ::3] = 0.0
+    return probe.to(torch.bfloat16).contiguous()
 
 
 def _ceil(value: int, alignment: int) -> int:
@@ -183,10 +221,8 @@ if triton is not None:
         tl.store(q_ptr + row * K + f, _encode_e4m3(z, scale, rcp), mask=mask)
 
 
-def layernorm_quantize(x: Tensor, shift: Tensor, scale: Tensor, eps: float = 1e-6,
-                       segments: tuple[int, int, int] | None = None) -> tuple[Tensor, Tensor]:
-    """x (M, K) bf16 contiguous; shift and scale (M, K) bf16 with unit column stride. The E4M3 rows and (M, 1) scales of
-    (1 + scale) * layer_norm(x.float()) + shift.float(), the activations the four projections of a block quantize."""
+def _layernorm_quantize_triton(x: Tensor, shift: Tensor, scale: Tensor, eps: float,
+                               segments: tuple[int, int, int] | None) -> tuple[Tensor, Tensor]:
     m, k = x.shape
     quantized = torch.empty((m, k), dtype=torch.uint8, device=x.device)
     row_scale = torch.empty((m, 1), dtype=torch.float32, device=x.device)
@@ -195,6 +231,34 @@ def layernorm_quantize(x: Tensor, shift: Tensor, scale: Tensor, eps: float = 1e-
                                      K=k, J=k // 512, P=triton.next_power_of_2(k), COMPACT=segments is not None,
                                      num_warps=4, enable_fp_fusion=False)
     return quantized.view(FP8), row_scale
+
+
+def _layernorm_quantize_cuda(x: Tensor, shift: Tensor, gain: Tensor, eps: float,
+                             segments: tuple[int, int, int]) -> tuple[Tensor, Tensor]:
+    m, k = x.shape
+    quantized = torch.empty((m, k), dtype=torch.uint8, device=x.device)
+    row_scale = torch.empty((m, 1), dtype=torch.float32, device=x.device)
+    _cuda.ln_quantize(x, shift, gain, quantized, row_scale, shift.stride(0), gain.stride(0), eps, *segments)
+    return quantized.view(FP8), row_scale
+
+
+def layernorm_quantize(x: Tensor, shift: Tensor, scale: Tensor, eps: float = 1e-6,
+                       segments: tuple[int, int, int] | None = None, gain: Tensor | None = None) -> tuple[Tensor, Tensor]:
+    """x (M, K) bf16 contiguous; shift and scale (M, K) bf16 with unit column stride. The E4M3 rows and (M, 1) scales of
+    (1 + scale) * layer_norm(x.float()) + shift.float(), the activations the four projections of a block quantize.
+    With segments, shift and scale hold one row per segment of rows, and gain, when given, is the bf16 1 + scale."""
+    m, k = x.shape
+    if (gain is not None and segments is not None and k == 3072 and shift.stride(0) % 8 == 0 and gain.stride(0) % 8 == 0
+            and gain.stride(1) == 1 and _cuda_ready("layernorm", m, x, shift, gain)):
+        out = _layernorm_quantize_cuda(x, shift, gain, eps, segments)
+        if "layernorm" in _cuda_ok:
+            return out
+        probe = _probe_rows(m, k, x.device)
+        if _cuda_same("layernorm", [(out, _layernorm_quantize_triton(x, shift, scale, eps, segments)),
+                                    (_layernorm_quantize_cuda(probe, shift, gain, eps, segments),
+                                     _layernorm_quantize_triton(probe, shift, scale, eps, segments))]):
+            return out
+    return _layernorm_quantize_triton(x, shift, scale, eps, segments)
 
 
 if triton is not None:
@@ -216,9 +280,7 @@ if triton is not None:
         tl.store(q_ptr + row * (H * D) + hh * D + dd, _encode_e4m3(x, scale, rcp), mask=hh < H)
 
 
-def quantize_heads(chunk: Tensor, length: int) -> tuple[Tensor, Tensor]:
-    """chunk: bf16 (1, H, valid, D). The (length, H*D) E4M3 rows and (length, 1) scales of the attention output laid
-    out as rows of H*D values and padded with zero rows to length."""
+def _quantize_heads_triton(chunk: Tensor, length: int) -> tuple[Tensor, Tensor]:
     _, h, valid, d = chunk.shape
     quantized = torch.empty((length, h * d), dtype=torch.uint8, device=chunk.device)
     scale = torch.empty((length, 1), dtype=torch.float32, device=chunk.device)
@@ -227,7 +289,31 @@ def quantize_heads(chunk: Tensor, length: int) -> tuple[Tensor, Tensor]:
     return quantized.view(FP8), scale
 
 
-def _quantize_rows_fused(rows: Tensor) -> tuple[Tensor, Tensor]:
+def _quantize_heads_cuda(chunk: Tensor, length: int) -> tuple[Tensor, Tensor]:
+    _, h, valid, d = chunk.shape
+    quantized = torch.empty((length, h * d), dtype=torch.uint8, device=chunk.device)
+    scale = torch.empty((length, 1), dtype=torch.float32, device=chunk.device)
+    _cuda.quantize_heads(chunk, quantized, scale, valid, chunk.stride(1), chunk.stride(2))
+    return quantized.view(FP8), scale
+
+
+def quantize_heads(chunk: Tensor, length: int) -> tuple[Tensor, Tensor]:
+    """chunk: bf16 (1, H, valid, D). The (length, H*D) E4M3 rows and (length, 1) scales of the attention output laid
+    out as rows of H*D values and padded with zero rows to length."""
+    _, h, valid, d = chunk.shape
+    if ((h, d) == (24, 128) and chunk.dtype == torch.bfloat16 and chunk.stride(3) == 1 and chunk.stride(1) % 8 == 0
+            and chunk.stride(2) % 8 == 0 and _cuda_ready("heads", length, chunk)):
+        out = _quantize_heads_cuda(chunk, length)
+        if "heads" in _cuda_ok:
+            return out
+        probe = _probe_rows(valid, h * d, chunk.device).view(valid, h, d).transpose(0, 1).contiguous()[None]
+        if _cuda_same("heads", [(out, _quantize_heads_triton(chunk, length)),
+                                (_quantize_heads_cuda(probe, length), _quantize_heads_triton(probe, length))]):
+            return out
+    return _quantize_heads_triton(chunk, length)
+
+
+def _quantize_rows_triton(rows: Tensor) -> tuple[Tensor, Tensor]:
     m, k = rows.shape
     quantized = torch.empty((m, k), dtype=torch.uint8, device=rows.device)
     scale = torch.empty(m, dtype=torch.float32, device=rows.device)
@@ -235,6 +321,26 @@ def _quantize_rows_fused(rows: Tensor) -> tuple[Tensor, Tensor]:
     _quantize_rows_kernel[(m,)](rows, quantized, scale, K=k, BLOCK=1024 if k % 1024 == 0 else 256,
                                 num_warps=4, enable_fp_fusion=False)
     return quantized.view(FP8), scale
+
+
+def _quantize_rows_cuda(rows: Tensor) -> tuple[Tensor, Tensor]:
+    m, k = rows.shape
+    quantized = torch.empty((m, k), dtype=torch.uint8, device=rows.device)
+    scale = torch.empty(m, dtype=torch.float32, device=rows.device)
+    _cuda.quantize_rows(rows, quantized, scale)
+    return quantized.view(FP8), scale
+
+
+def _quantize_rows_fused(rows: Tensor) -> tuple[Tensor, Tensor]:
+    m, k = rows.shape
+    if k == 9216 and rows.dtype == torch.bfloat16 and rows.is_contiguous() and _cuda_ready("rows", m, rows):
+        out = _quantize_rows_cuda(rows)
+        if "rows" in _cuda_ok:
+            return out
+        probe = _probe_rows(m, k, rows.device)
+        if _cuda_same("rows", [(out, _quantize_rows_triton(rows)), (_quantize_rows_cuda(probe), _quantize_rows_triton(probe))]):
+            return out
+    return _quantize_rows_triton(rows)
 
 
 _fused_checked: dict[int, bool] = {}  # row width -> the Triton kernel gave the bytes and scales of the two-pass path
