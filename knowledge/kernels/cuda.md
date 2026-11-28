@@ -167,6 +167,26 @@ print(f"{us:.1f} us, {3 * x.numel() / us / 1e6:.2f} TB/s of reads and writes")
 
 Measured on a B200: bit-equal, 42.4 us for 4224 x 18432 values, 5.5 TB/s of reads and writes.
 
+## Seeing what a kernel does
+
+Measured in scratch runs on 2026-11-28, as the unprivileged user of a scratch run.
+
+- `ncu --clock-control none --section SpeedOfLight --section MemoryWorkloadAnalysis -k regex:<kernel name> -c 1
+  python <script>` profiles the first matching kernel of the script. It took 9 s for one kernel on a B200. Without
+  `--clock-control none` the B200 fails with "Failed to lock GPU clock frequencies". On torch's bf16 SiLU over
+  2^26 values it reported 62.6 us, 3.61 TB/s, DRAM throughput 47% and compute (SM) throughput 77% of peak.
+  `ncu --list-sections` lists the other sections; `--metrics <names>` picks single counters.
+- `cuobjdump -sass <cubin or .so>` prints the machine code of a kernel; `nvcc -cubin -arch=sm_100a k.cu` makes a
+  cubin. A `load_inline` module is at `~/.cache/torch_extensions/py312_cu130/<name>/<name>.so`.
+- `torch.profiler` works in a scratch run as in an arm.
+
+## CUTLASS C++ in a module
+
+`/opt/cutlass` is the CUTLASS 4.8.1 release, with `include/`, `tools/util/include/` and `examples/`. Pass
+`extra_include_paths=["/opt/cutlass/include", "/opt/cutlass/tools/util/include"]` and
+`extra_cuda_cflags=["-std=c++17"]` to `load_inline`. A program that includes `cute/tensor.hpp` and
+`cutlass/gemm/collective/collective_builder.hpp` compiled for `sm_100a` in 7 s.
+
 ## NVRTC without a C++ compiler
 
 `torch.cuda._compile_kernel(source, name)` compiles one `extern "C"` kernel with NVRTC to PTX and returns a callable:
