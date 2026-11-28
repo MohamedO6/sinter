@@ -152,6 +152,10 @@ SCRATCH = """\
 evaluation, and prints its exit code, its time and the end of its output. Use it for kernel work, where a test is too
 slow and too coarse: write a Triton or CUDA kernel, check it against the operation that it replaces, and time both.
 
+- Besides Triton, the GPU has CUDA C++ compiled at load (`nvcc` and `torch.utils.cpp_extension.load_inline`), the
+  CuTe DSL with quack's Blackwell GEMM, and FlashAttention 4. `.harness/bin/kb show kernels/tools.md` says what each
+  can and cannot do, with tested examples.
+
 - Keep your scripts in `scratch/`. Git ignores that folder, so a test never commits them.
 - The script runs in a copy of this folder, as it is now. It can import your code as the model does, so you can
   call one function of it on tensors that you make. Use the real shapes and dtypes of the model.
@@ -295,9 +299,12 @@ def standing(state: dict) -> str:
 
 
 def packages(target: str) -> str:
-    """The pinned Python packages of the target's GPU image."""
+    """The pinned Python packages of the target's GPU image, with the packages of its kernel tools."""
     runtime = TARGETS / target / "runtime.json"
-    return ", ".join(json.loads(runtime.read_text())["pip"]) if runtime.exists() else "not listed"
+    if not runtime.exists():
+        return "not listed"
+    settings = json.loads(runtime.read_text())
+    return ", ".join(settings["pip"] + settings.get("kernel_tools", {}).get("pip", []))
 
 
 def briefing(state: dict, records: list[dict], profile: str, limits: Limits, rule: Rule = Rule(), plan: str = "") -> str:

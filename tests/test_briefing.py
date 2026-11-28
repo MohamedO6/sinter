@@ -1,4 +1,4 @@
-from harness.briefing import INSTRUCTIONS, packages
+from harness.briefing import INSTRUCTIONS, SCRATCH, packages
 
 
 def test_the_briefing_names_the_pinned_packages():
@@ -61,3 +61,8 @@ def test_the_briefing_says_that_nobody_answers_and_invites_a_project():
     assert page.index(ALONE) < page.index("# One iteration") < page.index("one step of a project")
     assert page.index("Opening it is your\nown decision") < page.index("The rules:\n")
     assert "No person reads this session" in strategy_briefing(state, [], "", Limits(1.0, 2.0))
+
+
+def test_the_briefing_names_the_kernel_tools():
+    assert "nvidia-cutlass-dsl" in packages("flux3_klein") and "flash-attn-4" in packages("flux3_klein")
+    assert "kb show kernels/tools.md" in SCRATCH
