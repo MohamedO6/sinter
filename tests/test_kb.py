@@ -1,3 +1,5 @@
+import re
+
 from harness import kb
 from harness.records import write_attempt
 from harness.store import LocalStore
@@ -42,3 +44,12 @@ def test_attempts_can_be_listed_and_queried(tmp_path):
     assert kb.attempts(store, "fake", "select id, rule_b_cases from attempts") == "id\trule_b_cases\na1\t3\na2\tNone"
     assert "The query failed" in kb.attempts(store, "fake", "select nothing from attempts")
     assert kb.diff(store, "fake", "a1") == "+compile\n" and "No attempt" in kb.diff(store, "fake", "../x")
+
+
+def test_the_kernel_tool_pages_are_found_and_their_examples_are_python():
+    listing = kb.index()
+    for page in ("kernels/tools.md", "kernels/cuda.md", "kernels/cute-dsl.md", "kernels/flash-attention-4.md"):
+        assert page in listing
+        for block in re.findall(r"```python\n(.*?)```", kb.show(page), re.S):
+            compile(block, page, "exec")
+    assert "kernels/cute-dsl.md" in kb.search(["tcgen05"])
