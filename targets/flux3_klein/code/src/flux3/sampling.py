@@ -27,21 +27,29 @@ def denoise(dit: DiT, packed: Packed, schedule: Tensor, guidance: float) -> Tens
 
 class StepGraph:
     """One flow-map DiT call recorded as a CUDA graph on static inputs. A replay launches the kernels of the eager
-    call, on the same shapes, without the CPU work between them."""
+    call, on the same shapes, without the CPU work between them. What the call makes from the inputs that the steps of
+    one sampling call do not change (DiT.invariants) is a graph of its own, replayed once per sampling call."""
 
     def __init__(self, dit: DiT, packed: Packed, target: Tensor):
         clone = lambda tensors: {m: t.clone() for m, t in tensors.items()}
         self.packed = Packed(clone(packed.data), clone(packed.ids), clone(packed.timesteps), packed.mode_indices)
         self.target = target.clone()
+        self.fixed = torch.cuda.CUDAGraph()
+        with torch.cuda.graph(self.fixed):
+            self.static = dit.invariants(self.packed)
+        if self.static:
+            self.fixed.replay()
         self.graph = torch.cuda.CUDAGraph()
         with torch.cuda.graph(self.graph):
-            self.out = dit(self.packed, timesteps_ref=self.target)
+            self.out = dit(self.packed, timesteps_ref=self.target, static=self.static)
 
     def load(self, packed: Packed) -> None:
         for m in packed.data:
             self.packed.data[m].copy_(packed.data[m])
             self.packed.ids[m].copy_(packed.ids[m])
             self.packed.timesteps[m].copy_(packed.timesteps[m])
+        if self.static:
+            self.fixed.replay()
 
 
 def _graph_key(packed: Packed) -> tuple:
