@@ -71,7 +71,7 @@ A case with no stored states, code with no single steps, or a check that did not
 
 - `harness/`: the harness. Nothing in it is specific to one model.
   - `harness/gpu/`: the part that runs on the GPU box. It has no Modal code.
-- `targets/<name>/`: one model. `code/` is the starting code, `adapter.py` loads it, `runtime.json` names the GPU and the packages, `cases/practice.json` holds one practice prompt for each kind of input, `calibration/` holds the candidates that set the allowed difference, and `limits.json` holds that difference for each GPU type.
+- `targets/<name>/`: one model. `code/` is the starting code, `adapter.py` loads it, `runtime.json` names the GPU, the pinned packages and the kernel tools (`kernel_tools`: compilers and packages that the image installs after the pinned packages, without changing any of their versions; see `knowledge/kernels/tools.md`), `cases/practice.json` holds one practice prompt for each kind of input, `calibration/` holds the candidates that set the allowed difference, and `limits.json` holds that difference for each GPU type.
   - `targets/flux3_klein/`: FLUX 3 Image Klein.
   - `targets/fake/`: a tiny model that runs on a CPU, for tests of the harness. It takes 8 steps from seeded noise, and it offers them as single steps. Its step limits come from its calibration, against hand-set pixel limits that a reordering leaves. It times an image by counting the pixels that it computes, so a time is the same on every run.
 - `tests/`: run them with `.venv/bin/python -m pytest`.
