@@ -770,6 +770,121 @@ def _quack_hidden(q: Tensor, row_scale: Tensor, mlp_in: FP8Linear) -> Tensor | N
     return run()
 
 
+# Up to this many rows q and k are the halves of one (rows, 2 * hidden) product: one GEMM on the merged weight is faster
+# than two, and cuDNN attention reads the halves as fast as two buffers. Above (the 4 MP kinds) two GEMMs are as fast.
+QK_MERGED_ROWS = 12288
+V_QUACK_ROWS = 2048  # from this many rows the v product is faster with the scale epilogue than as a row-wise scaled GEMM
+_epi = None  # flux3.epilogues, or False when it cannot be imported
+_qk_checked: dict[tuple[bool, bool], bool] = {}
+_v_checked: bool | None = None
+_rope_tables: list[tuple[Tensor, Tensor]] = []
+_qk_off = _v_off = False
+
+
+def _epilogues():
+    global _epi
+    if _epi is None:
+        try:
+            from . import epilogues
+            _epi = epilogues
+        except Exception as error:
+            _epi = False
+            print(f"quack epilogues disabled: {error!r}", flush=True)
+    return _epi
+
+
+def _rope_table(freqs: Tensor) -> Tensor:
+    """The (L, 128) fp32 table of the (cos, sin) pairs of the rotations freqs (1, 1, L, 64, 2, 2), made once per freqs
+    tensor (the last few are kept): every block of a stream gets the same one."""
+    for known, table in _rope_tables:
+        if known is freqs:
+            return table
+    f = freqs[0, 0]
+    table = torch.stack((f[..., 0, 0], f[..., 1, 0]), dim=-1).reshape(f.shape[0], -1).contiguous()
+    _rope_tables.append((freqs, table))
+    del _rope_tables[:-3]
+    return table
+
+
+def _quack_qk(block: "Block", q: Tensor, row_scale: Tensor, freqs: Tensor) -> tuple[Tensor, Tensor] | None:
+    """rmsnorm_rope of the q and k products of the quantized rows q, each (1, heads, L, 128) bf16, made by CuTe-DSL
+    GEMMs whose epilogue applies the row and column scales, the per-head norm and the rotation to the fp32 accumulator,
+    or None (each kernel is checked once against the raw path)."""
+    m, heads, weight = q.shape[0], block.heads, block.qk_weight
+    if _qk_off or weight is None or not q.is_cuda or weight.device != q.device or freqs.shape[2] != m:
+        return None
+    merged, wide = m <= QK_MERGED_ROWS, m >= 1024
+    known = _qk_checked.get((merged, wide))
+    if known is False or (known is None and torch.cuda.is_current_stream_capturing()):
+        return None
+    epi = _epilogues()
+    if not epi:
+        return None
+    n = weight.shape[0] // 2
+
+    def run():
+        table, rows = _rope_table(freqs), row_scale.view(-1)
+        config = epi.WIDE if wide else epi.NARROW
+        if merged:
+            out = torch.empty(m, 2 * n, dtype=torch.bfloat16, device=q.device)
+            epi.qk_norm_rope(q, weight.T, None, out={"D": out}, config=config, tuned=False, dynamic_scheduler=False,
+                             tab=table, qk=128, w=block.qk_norm, rs=rows, sw=block.qk_scale)
+            halves = out.view(1, m, 2, heads, 128)
+            return halves[:, :, 0].transpose(1, 2), halves[:, :, 1].transpose(1, 2)
+        outs = []
+        for i in range(2):
+            out = torch.empty(m, n, dtype=torch.bfloat16, device=q.device)
+            epi.qk_norm_rope(q, weight[i * n:(i + 1) * n].T, None, out={"D": out}, config=config, tuned=False,
+                             dynamic_scheduler=False, tab=table, qk=128, w=block.qk_norm[i * n:(i + 1) * n], rs=rows,
+                             sw=block.qk_scale[i * n:(i + 1) * n])
+            outs.append(out.view(1, m, heads, 128).transpose(1, 2))
+        return outs[0], outs[1]
+    if known is None:
+        try:
+            got = run()
+            ok = True
+            for i, (linear, norm) in enumerate(((block.q_proj, block.norm.query_norm), (block.k_proj, block.norm.key_norm))):
+                want = rmsnorm_rope_raw(linear.forward_raw(q), row_scale, linear.weight_scale, norm.scale, freqs, heads).float()
+                ok = ok and bool(((got[i].float() - want).abs().mean() <= 1e-2 * want.abs().mean()).item())
+        except Exception as error:
+            ok = False
+            print(f"quack q/k disabled for {m} rows: {error!r}", flush=True)
+        _qk_checked[(merged, wide)] = ok
+        return got if ok else None
+    return run()
+
+
+def _quack_v(q: Tensor, row_scale: Tensor, linear: FP8Linear) -> Tensor | None:
+    """The scaled bf16 product of the quantized rows q and the weight of the FP8 linear, by a CuTe-DSL GEMM whose
+    epilogue applies both scales, or None (checked once against the row-wise scaled GEMM)."""
+    global _v_checked
+    if _v_off or _v_checked is False or not q.is_cuda or q.shape[0] < V_QUACK_ROWS:
+        return None
+    if _v_checked is None and torch.cuda.is_current_stream_capturing():
+        return None
+    epi = _epilogues()
+    if not epi:
+        return None
+
+    def run():
+        out = torch.empty(q.shape[0], linear.out_features, dtype=torch.bfloat16, device=q.device)
+        epi.scaled(q, linear.weight.T, None, out={"D": out}, config=epi.WIDE, tuned=False, dynamic_scheduler=False,
+                   rs=row_scale.view(-1), sw=linear.weight_scale)
+        return out
+    if _v_checked is None:
+        try:
+            got = run()
+            want = torch._scaled_mm(q, linear.weight.T, row_scale, linear.weight_scale[None, :].contiguous(),
+                                    out_dtype=torch.bfloat16, use_fast_accum=True)
+            ok = bool(((got.view(torch.int16) != want.view(torch.int16)).float().mean() <= 1e-4).item())
+        except Exception as error:
+            ok = False
+            print(f"quack v disabled: {error!r}", flush=True)
+        _v_checked = ok
+        return got if ok else None
+    return run()
+
+
 def triton_pow2(n: int) -> int:
     return 1 << (n - 1).bit_length()
 
@@ -819,6 +934,23 @@ class Block(nn.Module):
         self.mlp_out = nn.Linear(mlp_hidden, hidden, bias=False)
         self.norm = QKNorm(hidden // heads)
         self.mlp_interleaved = False  # mlp_in rows reordered to (gate_in[0], up[0], gate_in[1], up[1], ...)
+        for name in ("qk_weight", "qk_scale", "qk_norm"):  # see merge_qk
+            self.register_buffer(name, None, persistent=False)
+
+    def merge_qk(self) -> None:
+        """Stores the FP8 weights of q_proj and k_proj as the halves of one (2 * hidden, hidden) weight, which the two
+        linears then view, with their column scales and their QK-norm weights (repeated per head) as one fp32 row
+        each: one GEMM on the same quantized input makes both products."""
+        q, k = self.q_proj, self.k_proj
+        if (self.qk_weight is not None or not (isinstance(q, FP8Linear) and isinstance(k, FP8Linear))
+                or q.weight.shape != k.weight.shape or q.out_features != self.heads * 128):
+            return
+        n = q.out_features
+        self.qk_weight = torch.cat((q.weight.view(torch.uint8), k.weight.view(torch.uint8))).view(q.weight.dtype)
+        q.weight, k.weight = self.qk_weight[:n], self.qk_weight[n:]
+        self.qk_scale = torch.cat((q.weight_scale, k.weight_scale)).float().contiguous()
+        norms = (self.norm.query_norm.scale, self.norm.key_norm.scale)
+        self.qk_norm = torch.cat([s.detach().float().repeat(self.heads) for s in norms]).contiguous()
 
     def interleave_mlp(self) -> None:
         """Reorders the rows of an FP8 mlp_in so that each (gate_in, up) pair of its output is adjacent: one int32 of
@@ -842,13 +974,19 @@ class Block(nn.Module):
                 shared = self.q_proj.quantize_input(x_mod)
             raw_ok = (self.mlp_interleaved and _triton is not None and x.shape[0] % ROW_ALIGNMENT == 0 and shared[0].shape[0] == x.shape[0]
                       and self.mlp_in.out_features % 256 == 0 and self.mlp_in.in_features % 256 == 0 and x.is_cuda and not _silu_raw_off)
-            v_raw = self.v_proj(x_mod, shared)
+            v_raw = _quack_v(shared[0], shared[1], self.v_proj) if raw_ok else None
+            if v_raw is None:
+                v_raw = self.v_proj(x_mod, shared)
             if raw_ok and self.q_proj.out_features == self.k_proj.out_features == self.heads * 128 and freqs.shape[-3:] == (64, 2, 2) and freqs.dtype == torch.float32 and freqs.is_contiguous():
                 q_raw = k_raw = None
-                q = rmsnorm_rope_raw(self.q_proj.forward_raw(shared[0]), shared[1], self.q_proj.weight_scale,
-                                     self.norm.query_norm.scale, freqs, self.heads)
-                k = rmsnorm_rope_raw(self.k_proj.forward_raw(shared[0]), shared[1], self.k_proj.weight_scale,
-                                     self.norm.key_norm.scale, freqs, self.heads)
+                qk = _quack_qk(self, shared[0], shared[1], freqs)
+                if qk is not None:
+                    q, k = qk
+                else:
+                    q = rmsnorm_rope_raw(self.q_proj.forward_raw(shared[0]), shared[1], self.q_proj.weight_scale,
+                                         self.norm.query_norm.scale, freqs, self.heads)
+                    k = rmsnorm_rope_raw(self.k_proj.forward_raw(shared[0]), shared[1], self.k_proj.weight_scale,
+                                         self.norm.key_norm.scale, freqs, self.heads)
             else:
                 q_raw, k_raw = self.q_proj(x_mod, shared), self.k_proj(x_mod, shared)
             pre_hidden = _quack_hidden(shared[0], shared[1], self.mlp_in) if raw_ok and self.mlp_out.in_features == self.mlp_in.out_features // 2 else None
