@@ -480,6 +480,19 @@ def fp32_modulation(mod: tuple[Tensor, Tensor, Tensor]) -> tuple[Tensor, ...]:
     return shift, scale, gate.contiguous(), (1.0 + scale).float(), shift.float()
 
 
+class LazyModulation:
+    """The tuple of fp32_modulation, made when an entry is first read. The blocks of a stream that take the compact
+    form of the same values, one row per segment, never read it: its full-size tensors are then not made."""
+
+    def __init__(self, make) -> None:
+        self._make, self._made = make, None
+
+    def __getitem__(self, item):
+        if self._made is None:
+            self._made = self._make()
+        return self._made[item]
+
+
 def layernorm_modulation(x: Tensor, scale: Tensor, shift: Tensor, fp32: tuple[Tensor, ...] = ()) -> Tensor:
     normed = F.layer_norm(x, (x.shape[-1],), eps=1e-6)
     if fp32 and normed.is_cuda and normed.dtype == torch.float32 and normed.numel() > 0:
@@ -503,15 +516,20 @@ def layernorm_modulation_quantize(x: Tensor, mod: tuple[Tensor, ...], linear: FP
     """The quantized modulated layer norm of x that linear.quantize_input(layernorm_modulation(x, ...)) gives, made by
     one kernel from the bf16 x. None when the separate kernels are to be used. The kernel is compared with them once per
     width, on this input and on random rows."""
-    shift, scale = mod[0], mod[1]
     if (_triton is None or not x.is_cuda or x.dim() != 2 or x.dtype != torch.bfloat16 or not x.is_contiguous()
-            or shift.dtype != torch.bfloat16 or scale.dtype != torch.bfloat16 or shift.shape != x.shape
-            or scale.shape != x.shape or shift.stride(1) != 1 or scale.stride(1) != 1 or x.shape[0] % ROW_ALIGNMENT
-            or x.shape[1] % 512 or x.shape[1] != linear.in_features or x.shape[1] % 256):
+            or x.shape[0] % ROW_ALIGNMENT or x.shape[1] % 512 or x.shape[1] != linear.in_features or x.shape[1] % 256):
         return None
     k = x.shape[1]
     known = _layernorm_checked.get(k)
     if known is False or (known is None and torch.cuda.is_current_stream_capturing()):
+        return None
+    if (known and compact is not None and not _glue_off and compact[0].dtype == compact[1].dtype == torch.bfloat16
+            and compact[0].shape[1] == compact[1].shape[1] == k and compact[0].stride(1) == compact[1].stride(1) == 1):
+        # the kernel reads the rows of the segments alone: a lazy per-row modulation is not made
+        return layernorm_quantize(x, compact[0], compact[1], segments=compact[3], gain=compact[4] if len(compact) > 4 else None)
+    shift, scale = mod[0], mod[1]
+    if (shift.dtype != torch.bfloat16 or scale.dtype != torch.bfloat16 or shift.shape != x.shape
+            or scale.shape != x.shape or shift.stride(1) != 1 or scale.stride(1) != 1):
         return None
     fast = (layernorm_quantize(x, compact[0], compact[1], segments=compact[3], gain=compact[4] if len(compact) > 4 else None)
             if compact is not None else None)
@@ -610,9 +628,12 @@ class LastLayer(nn.Module):
 
     def forward(self, x: Tensor, vec: Tensor) -> Tensor:
         shift, scale = self.adaLN_modulation(vec).chunk(2, dim=-1)
+        fp32 = ()
         if shift.shape[0] != x.shape[0]:  # one modulation for all rows
+            if not _glue_off:  # its fp32 form, made on one row, for the fused kernel of layernorm_modulation
+                fp32 = tuple(t.expand(x.shape[0], -1) for t in ((1.0 + scale[:1]).float(), shift[:1].float()))
             shift, scale = shift[:1].expand(x.shape[0], -1), scale[:1].expand(x.shape[0], -1)
-        return self.linear(layernorm_modulation(x, scale, shift))
+        return self.linear(layernorm_modulation(x, scale, shift, fp32))
 
 
 if _triton is not None:
@@ -788,7 +809,7 @@ _epi = None  # flux3.epilogues, or False when it cannot be imported
 _qk_checked: dict[tuple[bool, bool], bool] = {}
 _v_checked: bool | None = None
 _rope_tables: list[tuple[Tensor, Tensor]] = []
-_qk_off = _v_off = _pad_off = False
+_qk_off = _v_off = _pad_off = _glue_off = False
 
 
 def _epilogues():
@@ -806,6 +827,9 @@ def _epilogues():
 def _rope_table(freqs: Tensor) -> Tensor:
     """The (L, 128) fp32 table of the (cos, sin) pairs of the rotations freqs (1, 1, L, 64, 2, 2), made once per freqs
     tensor (the last few are kept): every block of a stream gets the same one."""
+    table = getattr(freqs, "table", None)  # DiT.invariants made it with the rotations
+    if table is not None:
+        return table
     for known, table in _rope_tables:
         if known is freqs:
             return table
@@ -974,12 +998,11 @@ class Block(nn.Module):
         self.mlp_interleaved = True
 
     def forward(self, x: Tensor, freqs: Tensor, bounds: list[tuple[int, int]], mod: tuple[Tensor, Tensor, Tensor], compact: tuple | None = None) -> Tensor:
-        shift, scale, gate = mod[:3]
         split = lambda t: t.reshape(1, t.shape[0], self.heads, -1).transpose(1, 2)  # L (H D) -> 1 H L D
         projections = (self.q_proj, self.k_proj, self.v_proj, self.mlp_in)
         if all(isinstance(p, FP8Linear) for p in projections) and x.shape[0] > 0:
             shared = layernorm_modulation_quantize(x, mod, self.q_proj, compact)  # the four projections quantize the same input
-            x_mod = x if shared is not None else layernorm_modulation(x, scale, shift, mod[3:])
+            x_mod = x if shared is not None else layernorm_modulation(x, mod[1], mod[0], mod[3:])
             if shared is None:
                 shared = self.q_proj.quantize_input(x_mod)
             raw_ok = (self.mlp_interleaved and _triton is not None and x.shape[0] % ROW_ALIGNMENT == 0 and shared[0].shape[0] == x.shape[0]
@@ -1006,7 +1029,7 @@ class Block(nn.Module):
                 mlp = self.mlp_in.forward_raw(shared[0]) if raw_ok else self.mlp_in(x_mod, shared)
             mlp_raw = raw_ok
         else:
-            x_mod = layernorm_modulation(x, scale, shift, mod[3:])
+            x_mod = layernorm_modulation(x, mod[1], mod[0], mod[3:])
             q_raw, k_raw, v_raw, mlp = (p(x_mod) for p in projections)
             mlp_raw = False
             pre_hidden = None
@@ -1067,6 +1090,7 @@ class Block(nn.Module):
             hidden = self.mlp_out(mlp, fused_q) if fused_q is not None else self.mlp_out(hidden)
         else:
             attn, hidden = self.attn_out(attn), self.mlp_out(hidden)
+        gate = mod[2]
         bf16 = all(t.dtype == torch.bfloat16 and t.shape == x.shape and t.is_contiguous() for t in (x, gate, attn, hidden))
         if fused and bf16:
             if compact is not None:
@@ -1162,11 +1186,61 @@ class DiT(nn.Module):
             cache[key] = all(torch.equal(t, t[:1].expand_as(t)) for t in mod)
         return cache[key]
 
-    def forward(self, packed: Packed, timesteps_ref: Tensor | None = None) -> Tensor:
+    def _zero_rows(self, packed: Packed, m: str) -> int:
+        """The zero rows that the stream of mode m may get after its tokens for the blocks of its mode (see forward)."""
+        one_sample = (packed.num_samples == 1 and _triton is not None and not _pad_off
+                      and isinstance(self.single_blocks[0].q_proj, FP8Linear))
+        rows = packed.data[m].shape[0]
+        return -rows % ROW_ALIGNMENT if one_sample and packed.data[m].is_cuda and rows >= 1024 else 0
+
+    def _single_ids(self, packed: Packed, ids: dict[str, Tensor], active: tuple[str, ...]) -> Tensor:
+        """The ids of the rows of the single stream: the modes of each sample in MODES order, then the zero rows."""
+        chunks = [ids[m][a:b] for s in range(packed.num_samples) for m in MODES
+                  for a, b in (packed.mode_indices[m][s],) if b > a and m in active]
+        pad = -sum(c.shape[0] for c in chunks) % ROW_ALIGNMENT if isinstance(self.single_blocks[0].q_proj, FP8Linear) else 0
+        if pad:
+            chunks.append(chunks[0].new_zeros(pad, 4))
+        return torch.cat(chunks)
+
+    def invariants(self, packed: Packed) -> dict:
+        """What forward makes from the ids, the text and the times of the modes other than the image: the rotations of
+        each stream (with their table for the q/k epilogue), the embedded text and the time embedding of these modes.
+        A sampling call changes none of these inputs between its steps, so it makes them once and every step gets them
+        as forward(static=...). The choices that forward caches in an eager call are read, not made: forward makes
+        itself any entry that is missing or has another row count than it needs."""
+        static = {}
+        active = tuple(m for m in MODES if packed.data[m].shape[0] > 0)
+        if not active or _glue_off:
+            return static
+        reduced, uniform = self.__dict__.get("_reduced", {}), self.__dict__.get("_uniform", {})
+
+        def rotations(ids: Tensor) -> Tensor:
+            freqs = rope_embed(ids[None])
+            if ids.shape[0] % ROW_ALIGNMENT == 0 and ids.shape[0] > 0:
+                f = freqs[0, 0]
+                freqs.table = torch.stack((f[..., 0, 0], f[..., 1, 0]), dim=-1).reshape(f.shape[0], -1).contiguous()
+            return freqs
+        for m in active:
+            total = packed.data[m].shape[0]
+            ids = packed.ids[m]
+            if reduced.get((m, total)) or uniform.get((m, total)):
+                grow = self._zero_rows(packed, m)
+                ids = F.pad(ids, (0, 0, 0, grow)) if grow else ids
+            static["rope", m] = rotations(ids)
+            if m == "text":
+                static["in", m] = self.txt_in(packed.data[m])
+            if m != "image" and not reduced.get((m, total)):
+                static["time", m] = self.time_in(timestep_embedding(packed.timesteps[m]))
+        static["rope", "single"] = rotations(self._single_ids(packed, packed.ids, active))
+        return static
+
+    def forward(self, packed: Packed, timesteps_ref: Tensor | None = None, static: dict | None = None) -> Tensor:
         """Velocity prediction for the image tokens, in packed.data["image"] order.
-        timesteps_ref: flow map only, the time each sample jumps to."""
+        timesteps_ref: flow map only, the time each sample jumps to.
+        static: the result of invariants(packed), while the inputs it was made from keep their values."""
         if (timesteps_ref is not None) != self.flow_map:
             raise ValueError("timesteps_ref is required by, and only by, a flow-map DiT")
+        static = static or {}
         data, ids, timesteps = dict(packed.data), dict(packed.ids), dict(packed.timesteps)
         # an empty mode has no token in the single stream and nothing reads its blocks: it is not run
         active = tuple(m for m in MODES if data[m].shape[0] > 0)
@@ -1180,10 +1254,7 @@ class DiT(nn.Module):
         # tokens for the blocks of its mode, which then take the path of whole row blocks (no padded copy inside each
         # linear, tensor-wise GEMMs with fused scales). No token attends to the added rows and they do not reach the
         # single stream. A shorter stream (the text) is as fast on the row-wise path.
-        one_sample = (packed.num_samples == 1 and _triton is not None and not _pad_off
-                      and isinstance(self.single_blocks[0].q_proj, FP8Linear))
-        grow = {m: -data[m].shape[0] % ROW_ALIGNMENT if one_sample and data[m].is_cuda and data[m].shape[0] >= 1024 else 0
-                for m in active}
+        grow = {m: self._zero_rows(packed, m) if data[m] is packed.data[m] else 0 for m in active}
         for m in active:
             total = data[m].shape[0]
             rows = self._reduced_rows(m, total, timesteps[m], ref, packed.num_samples)
@@ -1195,7 +1266,9 @@ class DiT(nn.Module):
                 early_compact[m] = (one[0], one[1], one[2], (1 << 30,) * 3) + _gain(one[1], total + grow[m])
                 single[m] = tuple(t[:1].expand(total, -1) for t in sg)
                 continue
-            vec[m] = self.time_in(timestep_embedding(timesteps[m]))
+            vec[m] = static.get(("time", m))
+            if vec[m] is None or vec[m].shape[0] != total:
+                vec[m] = self.time_in(timestep_embedding(timesteps[m]))
             if ref is not None:
                 parts = [ref[s].expand(b - a, -1) for s, (a, b) in enumerate(packed.mode_indices[m]) if b > a]
                 if parts:
@@ -1209,13 +1282,16 @@ class DiT(nn.Module):
                 grow[m] = 0
                 early[m] = fp32_modulation(e)
             single[m] = self.single_stream_modulations[mod_key(m)](vec[m])
-        x = {m: (self.txt_in if m == "text" else self.emb_in[m])(data[m]) for m in active}
-        early_ids = dict(ids)
+        x, freqs = {}, {}
         for m in active:
+            x[m] = static.get(("in", m))
+            if x[m] is None or x[m].shape[0] != data[m].shape[0]:
+                x[m] = (self.txt_in if m == "text" else self.emb_in[m])(data[m])
             if grow[m]:
                 x[m] = F.pad(x[m], (0, 0, 0, grow[m]))
-                early_ids[m] = F.pad(ids[m], (0, 0, 0, grow[m]))
-        freqs = {m: rope_embed(early_ids[m][None]) for m in active}
+            freqs[m] = static.get(("rope", m))
+            if freqs[m] is None or freqs[m].shape[2] != x[m].shape[0]:
+                freqs[m] = rope_embed((F.pad(ids[m], (0, 0, 0, grow[m])) if grow[m] else ids[m])[None])
         for d in range(DEPTH):
             for m in ("image", "image_cond"):
                 if m not in active:
@@ -1225,14 +1301,13 @@ class DiT(nn.Module):
                 x["text"] = self.txt_mode_blocks[d](x["text"], freqs["text"], packed.mode_indices["text"], early["text"],
                                                     early_compact.get("text"))
 
-        chunks, id_chunks, mods, bounds, placement, offset = [], [], ([], [], []), [], [], 0
+        chunks, mods, bounds, placement, offset = [], ([], [], []), [], [], 0
         for s in range(packed.num_samples):
             start = offset
             for m in MODES:
                 a, b = packed.mode_indices[m][s]
                 if b > a and m in active:
                     chunks.append(x[m][a:b])
-                    id_chunks.append(ids[m][a:b])
                     for i in range(3):
                         mods[i].append(single[m][i][a:b])
                     placement.append((m, a, b, offset))
@@ -1241,11 +1316,12 @@ class DiT(nn.Module):
         pad = -offset % ROW_ALIGNMENT if isinstance(self.single_blocks[0].q_proj, FP8Linear) else 0
         if pad:  # zero rows that no sample attends to: the FP8 linears then get whole row blocks and pad nothing
             chunks.append(chunks[0].new_zeros(pad, HIDDEN))
-            id_chunks.append(id_chunks[0].new_zeros(pad, 4))
             for i in range(3):
                 mods[i].append(mods[i][0].new_zeros(pad, HIDDEN))
         h = torch.cat(chunks)
-        freqs_sm = rope_embed(torch.cat(id_chunks)[None])
+        freqs_sm = static.get(("rope", "single"))
+        if freqs_sm is None or freqs_sm.shape[2] != h.shape[0]:
+            freqs_sm = rope_embed(self._single_ids(packed, ids, active)[None])
         # every row of a mode of a sample has the same modulation (one time per sample): one row per segment is kept
         starts = [p[3] for p in placement] + ([offset] if pad else [])
         compact = None
@@ -1254,7 +1330,8 @@ class DiT(nn.Module):
             big = 1 << 30
             segs = tuple((starts[1:] + [big] * 3)[:3])
             compact = (comp[0], comp[1], comp[2], segs) + _gain(comp[1], h.shape[0])
-        mods = fp32_modulation(tuple(torch.cat(c) for c in mods))
+        full = lambda parts=mods: fp32_modulation(tuple(torch.cat(c) for c in parts))
+        mods = full() if compact is None or _glue_off else LazyModulation(full)
         for block in self.single_blocks:
             h = block(h, freqs_sm, bounds, mods, compact)
 
