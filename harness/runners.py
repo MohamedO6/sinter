@@ -46,7 +46,7 @@ def tool_commands(tools: dict) -> list[str]:
 
     Every package that is installed already is a constraint, so pip installs only packages that are new. The CUDA
     toolkit of the pip wheels (``nvidia/<cuda>``, for example ``nvidia/cu13``) becomes ``/usr/local/cuda``, where ``torch.utils.cpp_extension``
-    looks for ``nvcc`` and the headers.
+    looks for ``nvcc`` and the headers. The runtime's own ``commands`` run last, for tools that pip does not have.
     """
     packages = " ".join(shlex.quote(package) for package in tools["pip"])
     cuda = f"$(python -c 'import nvidia, os; print(os.path.join(nvidia.__path__[0], \"{tools['cuda']}\"))')"
@@ -55,7 +55,8 @@ def tool_commands(tools: dict) -> list[str]:
             "pip freeze --all > /opt/tools.txt",
             f"python -c {shlex.quote(SAME_PACKAGES)} /opt/pinned.txt /opt/tools.txt",
             f"ln -s {cuda} /usr/local/cuda",
-            "ln -s lib /usr/local/cuda/lib64 && ln -s libcudart.so.13 /usr/local/cuda/lib/libcudart.so"]
+            "ln -s lib /usr/local/cuda/lib64 && ln -s libcudart.so.13 /usr/local/cuda/lib/libcudart.so",
+            *tools.get("commands", [])]
 
 
 class LocalRunner:
