@@ -71,3 +71,12 @@ def test_the_local_runner_runs_a_script_and_prices_its_time(tmp_path, monkeypatc
                                    "seconds": 30})
     assert result["stdout"] == "hello\n" and paid.dollars == pytest.approx(2 * paid.seconds) and paid.seconds > 0
     assert runner.close_scratch() is None
+
+
+def test_the_compile_caches_of_the_kernel_tools_are_in_the_home_folder(tmp_path):
+    code, home = shutil.copytree(starting_code("fake"), tmp_path / "code"), tmp_path / "home"
+    (code / "try.py").write_text("import os\nfor key in ('CUTE_DSL_CACHE_DIR', 'QUACK_CACHE_DIR', "
+                                 "'FLASH_ATTENTION_CUTE_DSL_CACHE_DIR'):\n    print(os.environ[key])\n")
+    made = run({"target": "fake", "code": str(code), "script": "try.py", "arguments": [], "seconds": 30,
+                "home": str(home)})
+    assert made["stdout"].split() == [str(home / ".cache" / name) for name in ("cute_dsl", "quack", "flash_attn_cute")]

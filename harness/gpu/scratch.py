@@ -28,7 +28,7 @@ import time
 from pathlib import Path
 
 from harness.adapter import load_target
-from harness.gpu.arm import HARNESS_ROOT, SECRET_PREFIXES, UNPRIVILEGED
+from harness.gpu.arm import HARNESS_ROOT, SECRET_PREFIXES, UNPRIVILEGED, cache_env
 
 STDOUT_CHARS = 8000  # the tail of stdout that comes back
 STDERR_CHARS = 4000
@@ -65,6 +65,7 @@ def run(request: dict) -> dict:
         env = {key: value for key, value in os.environ.items() if not key.startswith(SECRET_PREFIXES)}
         env |= {"PYTHONPATH": os.pathsep.join(paths), "HOME": str(home), "TMPDIR": str(home),
                 "SCRATCH_OUT": str(out), "PYTHONUNBUFFERED": "1", "PYTHONDONTWRITEBYTECODE": "1"}
+        env |= cache_env(home)
         identity = {}
         if os.geteuid() == 0:  # as root, the script runs as a user that cannot read the harness's files
             for folder in (out, home):
