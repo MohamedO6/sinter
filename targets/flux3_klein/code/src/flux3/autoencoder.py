@@ -108,6 +108,71 @@ if triton is not None:
             off = base + ((k // 2) * 2 * W + (k % 2)) * C
             tl.store(y_ptr + off[:, None] + cols[None, :], x, mask=valid[:, None])
 
+if triton is not None:
+    from triton.language.extra import libdevice as _ld
+
+    # Elementwise passes over channels_last (P, C) fp32 maps with per-channel vectors: same operations and roundings as the
+    # jiterator kernels above (libdevice expf and the IEEE division are the ones the CUDA kernels use).
+    @triton.jit
+    def _affine_kernel(x_ptr, bias_ptr, a_ptr, b_ptr, y_ptr, P, C: tl.constexpr, BP: tl.constexpr,
+                       HAS_BIAS: tl.constexpr, SWISH: tl.constexpr):
+        rows = tl.program_id(0).to(tl.int64) * BP + tl.arange(0, BP)
+        cols = tl.arange(0, C)
+        offs = rows[:, None] * C + cols[None, :]
+        m = rows[:, None] < P
+        x = tl.load(x_ptr + offs, mask=m, other=0.0)
+        a = tl.load(a_ptr + cols)[None, :]
+        b = tl.load(b_ptr + cols)[None, :]
+        if HAS_BIAS:
+            x = x + tl.load(bias_ptr + cols)[None, :]
+        y = a * x + b
+        if SWISH:
+            y = y * _ld.div_rn(1.0, 1.0 + _ld.exp(-y))
+        tl.store(y_ptr + offs, y, mask=m)
+
+    @triton.jit
+    def _residual_kernel(x_ptr, bx_ptr, h_ptr, bh_ptr, y_ptr, P, C: tl.constexpr, BP: tl.constexpr, HAS_BX: tl.constexpr):
+        rows = tl.program_id(0).to(tl.int64) * BP + tl.arange(0, BP)
+        cols = tl.arange(0, C)
+        offs = rows[:, None] * C + cols[None, :]
+        m = rows[:, None] < P
+        x = tl.load(x_ptr + offs, mask=m, other=0.0)
+        h = tl.load(h_ptr + offs, mask=m, other=0.0)
+        if HAS_BX:
+            x = x + tl.load(bx_ptr + cols)[None, :]
+        tl.store(y_ptr + offs, x + (h + tl.load(bh_ptr + cols)[None, :]), mask=m)
+
+
+_nhwc_off = False  # True: the jiterator kernels, for a comparison
+
+
+def _nhwc_ok(*ts: Tensor) -> bool:
+    t = ts[0]
+    return (triton is not None and not _nhwc_off and t.dim() == 4 and t.shape[0] == 1 and t.shape[1] <= 512 and not (t.shape[1] & (t.shape[1] - 1))
+            and all(u.shape == t.shape and u.permute(0, 2, 3, 1).is_contiguous() for u in ts))
+
+
+def _affine_nhwc(x: Tensor, a: Tensor, b: Tensor, swish_after: bool, bias: Tensor | None) -> Tensor | None:
+    if not _nhwc_ok(x):
+        return None
+    _, c, h, w = x.shape
+    y = torch.empty_like(x)
+    bp = max(1, 4096 // c)
+    _affine_kernel[(-(-h * w // bp),)](x, bias if bias is not None else a, a, b, y, h * w, C=c, BP=bp,
+                                       HAS_BIAS=bias is not None, SWISH=swish_after, num_warps=8)
+    return y
+
+
+def _residual_nhwc(x: Tensor, bx: Tensor | None, h: Tensor, bh: Tensor) -> Tensor | None:
+    if not _nhwc_ok(x, h):
+        return None
+    _, c, hh, w = x.shape
+    y = torch.empty_like(x)
+    bp = max(1, 4096 // c)
+    _residual_kernel[(-(-hh * w // bp),)](x, bx if bx is not None else bh, h, bh, y, hh * w, C=c, BP=bp,
+                                          HAS_BX=bx is not None, num_warps=8)
+    return y
+
 
 def _upsample_nhwc(x: Tensor) -> Tensor | None:
     """F.interpolate(x, scale_factor=2.0, mode="nearest") of a batch-1 channels_last fp32 map, or None when the kernel
@@ -173,6 +238,10 @@ class GroupNorm(nn.GroupNorm):
         per_channel = lambda t: t.expand(n, self.num_groups, c // self.num_groups).reshape(n, c)
         a = per_channel((var + self.eps).rsqrt()) * self.weight
         b = self.bias - per_channel(mean) * a
+        y = _affine_nhwc(x, a.reshape(-1).contiguous(), b.reshape(-1).contiguous(), swish_after, bias.reshape(-1) if bias is not None else None) \
+            if x.dim() == 4 and n == 1 else None
+        if y is not None:
+            return y
         if bias is not None:
             return _affine_swish_bias(x, bias.view(shape), a.view(shape), b.view(shape))
         return (_affine_swish if swish_after else _affine)(x, a.view(shape), b.view(shape))
@@ -221,7 +290,11 @@ class ResnetBlock(nn.Module):
             bias = lambda conv: conv.bias.view(1, -1, 1, 1)
             if self.in_channels != self.out_channels:
                 x = self.nin_shortcut._conv_forward(x, self.nin_shortcut.weight, None)
-                return _residual_bias2(x, bias(self.nin_shortcut), h, bias(self.conv2))
+                y = _residual_nhwc(x, self.nin_shortcut.bias, h, self.conv2.bias)
+                return y if y is not None else _residual_bias2(x, bias(self.nin_shortcut), h, bias(self.conv2))
+            y = _residual_nhwc(x, None, h, self.conv2.bias)
+            if y is not None:
+                return y
             return _residual_bias(x, h, bias(self.conv2))
         h = self.conv1(self.norm1(x, True))
         h = self.conv2(self.norm2(h, True))
