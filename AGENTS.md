@@ -15,6 +15,7 @@ The goal is a harness that works for any model, with an agent that finds new str
 - Add a feature only when a run shows a need that the agent cannot meet with what it has. Name the run and what it showed in the commit message or the issue.
 - Before you add something, look for something to remove or loosen that has the same effect.
 - Remove a feature that the runs since it was added have not used or that has not helped.
+- The agent runs on the most capable model available, at high effort. `AGENT_MODEL` and `AGENT_EFFORT` in `harness/config.py` hold the default: change them when a more capable model exists. Do not start a campaign on a weaker model unless the owner asks for it. A better model is the cheapest capability there is.
 
 ## Writing
 
