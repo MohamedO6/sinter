@@ -8,6 +8,7 @@ the caller records the spend. On Modal, one sandbox serves the scripts until ``c
 import io
 import json
 import os
+import shlex
 import subprocess
 import sys
 import tarfile
@@ -33,6 +34,28 @@ class Run:
 
 def runtime(target: str) -> dict:
     return json.loads((TARGETS / target / "runtime.json").read_text())
+
+
+# Fails the image build when installing the kernel tools changed the version of any package that was there before.
+SAME_PACKAGES = ("import sys; before, after = (set(open(name).read().split()) for name in sys.argv[1:]); "
+                 "sys.exit(f'the kernel tools changed {sorted(before - after)}' if before - after else 0)")
+
+
+def tool_commands(tools: dict) -> list[str]:
+    """The commands that install the kernel tools of a runtime next to its pinned packages.
+
+    Every package that is installed already is a constraint, so pip installs only packages that are new. The CUDA
+    toolkit of the pip wheels (``nvidia/<cuda>``, for example ``nvidia/cu13``) becomes ``/usr/local/cuda``, where ``torch.utils.cpp_extension``
+    looks for ``nvcc`` and the headers.
+    """
+    packages = " ".join(shlex.quote(package) for package in tools["pip"])
+    cuda = f"$(python -c 'import nvidia, os; print(os.path.join(nvidia.__path__[0], \"{tools['cuda']}\"))')"
+    return ["pip freeze --all > /opt/pinned.txt",
+            f"pip install --no-cache-dir -c /opt/pinned.txt {packages}",
+            "pip freeze --all > /opt/tools.txt",
+            f"python -c {shlex.quote(SAME_PACKAGES)} /opt/pinned.txt /opt/tools.txt",
+            f"ln -s {cuda} /usr/local/cuda",
+            "ln -s lib /usr/local/cuda/lib64 && ln -s libcudart.so.13 /usr/local/cuda/lib/libcudart.so"]
 
 
 class LocalRunner:
@@ -87,8 +110,11 @@ class ModalRunner:
         import modal
 
         settings = runtime(self.target)
-        return modal.Image.debian_slim(python_version=settings["python"]).pip_install(
+        image = modal.Image.debian_slim(python_version=settings["python"]).pip_install(
             *settings["pip"], extra_index_url=settings.get("extra_index_url"))
+        if tools := settings.get("kernel_tools"):  # layers on top, so the layer of the pinned packages stays as it is
+            image = image.apt_install(*tools["apt"]).run_commands(*tool_commands(tools))
+        return image
 
     def download_weights(self) -> None:
         """Puts the weight files of the target on the weights volume. It runs on a CPU."""
