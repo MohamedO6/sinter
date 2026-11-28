@@ -13,15 +13,20 @@ SECRET_PREFIXES = ("AWS_", "MODAL_", "HF_", "BENCH_", "HARNESS_")  # never passe
 UNPRIVILEGED = 65534  # the "nobody" user and group
 
 
-def cache_env(home: Path) -> dict[str, str]:
-    """Puts the compile caches of the kernel tools under ``home/.cache``, which ``harness.gpu.evaluate`` stores.
+CUDA_BIN = Path("/usr/local/cuda/bin")  # nvcc, cuobjdump and nvdisasm, where the image has the kernel tools
+
+
+def tool_env(home: Path) -> dict[str, str]:
+    """Puts the CUDA tools on the path, and the compile caches of the kernel tools under ``home/.cache``, which
+    ``harness.gpu.evaluate`` stores.
 
     Triton uses ``home/.triton`` and ``torch.utils.cpp_extension`` uses ``home/.cache/torch_extensions`` on their own.
     The CuTe DSL, FlashAttention 4 and quack default to folders under the temporary folder, and FlashAttention 4
     keeps its compiled kernels in memory only unless its cache is turned on.
     """
     cache = home / ".cache"
-    return {"TORCHINDUCTOR_CACHE_DIR": str(home / "inductor"), "CUTE_DSL_CACHE_DIR": str(cache / "cute_dsl"),
+    path = os.environ.get("PATH", os.defpath) + (os.pathsep + str(CUDA_BIN) if CUDA_BIN.is_dir() else "")
+    return {"PATH": path, "TORCHINDUCTOR_CACHE_DIR": str(home / "inductor"), "CUTE_DSL_CACHE_DIR": str(cache / "cute_dsl"),
             "FLASH_ATTENTION_CUTE_DSL_CACHE_ENABLED": "1",
             "FLASH_ATTENTION_CUTE_DSL_CACHE_DIR": str(cache / "flash_attn_cute"),
             "QUACK_CACHE_DIR": str(cache / "quack")}
@@ -37,7 +42,7 @@ class Arm:
         env = {key: value for key, value in os.environ.items() if not key.startswith(SECRET_PREFIXES)}
         # Each arm has its own home and cache folders, so that no compile cache is shared between arms.
         env |= {"PYTHONPATH": str(HARNESS_ROOT), "HOME": str(self.out / "home"), "TMPDIR": str(self.out / "home")}
-        env |= cache_env(self.out / "home")
+        env |= tool_env(self.out / "home")
         identity = {}
         if os.geteuid() == 0:  # as root, the code under test runs as a user that cannot read the evaluator's files
             for folder in (self.out, self.out / "home"):
