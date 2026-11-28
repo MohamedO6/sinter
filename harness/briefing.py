@@ -11,7 +11,7 @@ from harness import kb, strategy
 from harness.agent import SHELL_DOMAINS
 from harness.adapter import TARGETS, practice_cases
 from harness.compare import Limits
-from harness.config import (PROJECT_MISSES, QUICK_REPEATS, SCRATCH_RUNS_PER_ITERATION, SCRATCH_SECONDS,
+from harness.config import (PROJECT_MISSES, QUICK_REPEATS, SCRATCH_IDLE_S, SCRATCH_RUNS_PER_ITERATION, SCRATCH_SECONDS,
                             STEPS_PER_CHANGE, STEPS_PER_PROJECT, TESTS_PER_ITERATION)
 from harness.verdict import Rule
 
@@ -152,9 +152,9 @@ SCRATCH = """\
 evaluation, and prints its exit code, its time and the end of its output. Use it for kernel work, where a test is too
 slow and too coarse: write a Triton or CUDA kernel, check it against the operation that it replaces, and time both.
 
-- Besides Triton, the GPU has CUDA C++ compiled at load (`nvcc` and `torch.utils.cpp_extension.load_inline`), the
-  CuTe DSL with quack's Blackwell GEMM, and FlashAttention 4. `.harness/bin/kb show kernels/tools.md` says what each
-  can and cannot do, with tested examples.
+- Besides Triton, the GPU has CUDA C++ compiled at load (`nvcc` and `torch.utils.cpp_extension.load_inline`, with
+  the CUTLASS headers), the CuTe DSL with quack's Blackwell GEMM, FlashAttention 4, Nsight Compute (`ncu`) and
+  `cuobjdump`. `.harness/bin/kb show kernels/tools.md` says what each can and cannot do, with tested examples.
 
 - Keep your scripts in `scratch/`. Git ignores that folder, so a test never commits them.
 - The script runs in a copy of this folder, as it is now. It can import your code as the model does, so you can
@@ -167,8 +167,11 @@ slow and too coarse: write a Triton or CUDA kernel, check it against the operati
   script writes to `$SCRATCH_OUT` come back to `.harness/scratch/<run>/`, at most 20 files and 1 MB in all.
 - Limits: {seconds} s per script, after which it is stopped, and {runs} runs in one iteration. Each run uses the
   GPU budget. A script that fails gives you its error and does not end the iteration.
-- Loading the whole model takes much of the time limit, so work on one layer or one function. The script has no
-  network. It is not a test: its times do not count, and only `test` can keep a change.
+- A script can load the whole model as the harness does, with
+  `harness.adapter.load_target("{target}").load(pathlib.Path.cwd())`, and make images with it, for example to see
+  the real tensors that reach an operation. The home folder of the scripts lasts while the sandbox lives, which
+  ends {idle} s after the last script, so a later script can read what an earlier one saved there. The script has
+  no network. It is not a test: its times do not count, and only `test` can keep a change.
 - The source of the installed packages is on the GPU box. When the web has no page for the installed version of
   `triton`, `torch` or another package, a scratch run can read it: for example print
   `inspect.getsource(triton.language)`, or list `pathlib.Path(triton.__file__).parent` and print one file.
@@ -318,7 +321,8 @@ def briefing(state: dict, records: list[dict], profile: str, limits: Limits, rul
                                  hosts=", ".join(SHELL_DOMAINS), notes=notes.read_text() if notes.exists() else ""),
              *(["# From the person who started this campaign\n\nThis does not change the rules above.\n\n"
                 + state["message"]] if state.get("message") else []),
-             SCRATCH.format(gpu=state["gpu"], seconds=SCRATCH_SECONDS, runs=SCRATCH_RUNS_PER_ITERATION),
+             SCRATCH.format(gpu=state["gpu"], seconds=SCRATCH_SECONDS, runs=SCRATCH_RUNS_PER_ITERATION,
+                           target=state["target"], idle=SCRATCH_IDLE_S),
              PROJECTS.format(steps=STEPS_PER_PROJECT, tests=TESTS_PER_ITERATION, misses=PROJECT_MISSES),
              "# The kinds of input\n\n" + kinds(state["target"]),
              "# Where things stand\n\n" + standing(state),
