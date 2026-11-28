@@ -778,7 +778,7 @@ _epi = None  # flux3.epilogues, or False when it cannot be imported
 _qk_checked: dict[tuple[bool, bool], bool] = {}
 _v_checked: bool | None = None
 _rope_tables: list[tuple[Tensor, Tensor]] = []
-_qk_off = _v_off = False
+_qk_off = _v_off = _pad_off = False
 
 
 def _epilogues():
@@ -1141,6 +1141,17 @@ class DiT(nn.Module):
         cache[key] = found
         return found
 
+    def _uniform_rows(self, m: str, rows: int, mod: tuple[Tensor, ...]) -> bool:
+        """Whether every row of the modulation of mode m equals its first row (one sample has one time per mode).
+        Decided once per row count, in an eager call."""
+        cache = self.__dict__.setdefault("_uniform", {})
+        key = (m, rows)
+        if key not in cache:
+            if torch.cuda.is_current_stream_capturing():
+                return False
+            cache[key] = all(torch.equal(t, t[:1].expand_as(t)) for t in mod)
+        return cache[key]
+
     def forward(self, packed: Packed, timesteps_ref: Tensor | None = None) -> Tensor:
         """Velocity prediction for the image tokens, in packed.data["image"] order.
         timesteps_ref: flow map only, the time each sample jumps to."""
@@ -1155,14 +1166,22 @@ class DiT(nn.Module):
         mod_key = lambda m: "txt" if m == "text" else m
         ref = self.ref_time_in(timestep_embedding(timesteps_ref.to(timesteps["image"].dtype))) if timesteps_ref is not None else None
         vec, early, single, early_compact = {}, {}, {}, {}
+        # One sample on FP8 blocks: a stream of 1024 or more rows that are not whole row blocks gets zero rows after its
+        # tokens for the blocks of its mode, which then take the path of whole row blocks (no padded copy inside each
+        # linear, tensor-wise GEMMs with fused scales). No token attends to the added rows and they do not reach the
+        # single stream. A shorter stream (the text) is as fast on the row-wise path.
+        one_sample = (packed.num_samples == 1 and _triton is not None and not _pad_off
+                      and isinstance(self.single_blocks[0].q_proj, FP8Linear))
+        grow = {m: -data[m].shape[0] % ROW_ALIGNMENT if one_sample and data[m].is_cuda and data[m].shape[0] >= 1024 else 0
+                for m in active}
         for m in active:
-            rows = self._reduced_rows(m, data[m].shape[0], timesteps[m], ref, packed.num_samples)
+            total = data[m].shape[0]
+            rows = self._reduced_rows(m, total, timesteps[m], ref, packed.num_samples)
             if rows:  # one sample: every row of the mode has this modulation, computed on a few rows and broadcast
                 v, e, sg = self._modulation_chain(m, timesteps[m][:rows], ref)
-                total = data[m].shape[0]
                 vec[m] = v
                 one = fp32_modulation(tuple(t[:1] for t in e))  # the fp32 variants made on one row, never materialized
-                early[m] = tuple(t.expand(total, -1) for t in one)
+                early[m] = tuple(t.expand(total + grow[m], -1) for t in one)
                 early_compact[m] = (one[0], one[1], one[2], (1 << 30,) * 3)
                 single[m] = tuple(t[:1].expand(total, -1) for t in sg)
                 continue
@@ -1171,17 +1190,30 @@ class DiT(nn.Module):
                 parts = [ref[s].expand(b - a, -1) for s, (a, b) in enumerate(packed.mode_indices[m]) if b > a]
                 if parts:
                     vec[m] = vec[m] + torch.cat(parts)
-            early[m] = fp32_modulation(self.early_stream_modulations[mod_key(m)](vec[m]))
+            e = self.early_stream_modulations[mod_key(m)](vec[m])
+            if grow[m] and self._uniform_rows(m, total, e):  # the first row stands for all
+                one = fp32_modulation(tuple(t[:1] for t in e))
+                early[m] = tuple(t.expand(total + grow[m], -1) for t in one)
+                early_compact[m] = (one[0], one[1], one[2], (1 << 30,) * 3)
+            else:
+                grow[m] = 0
+                early[m] = fp32_modulation(e)
             single[m] = self.single_stream_modulations[mod_key(m)](vec[m])
         x = {m: (self.txt_in if m == "text" else self.emb_in[m])(data[m]) for m in active}
-        freqs = {m: rope_embed(ids[m][None]) for m in active}
+        early_ids = dict(ids)
+        for m in active:
+            if grow[m]:
+                x[m] = F.pad(x[m], (0, 0, 0, grow[m]))
+                early_ids[m] = F.pad(ids[m], (0, 0, 0, grow[m]))
+        freqs = {m: rope_embed(early_ids[m][None]) for m in active}
         for d in range(DEPTH):
             for m in ("image", "image_cond"):
                 if m not in active:
                     continue
                 x[m] = self.content_mode_blocks[m][d](x[m], freqs[m], packed.mode_indices[m], early[m], early_compact.get(m))
             if "text" in active:
-                x["text"] = self.txt_mode_blocks[d](x["text"], freqs["text"], packed.mode_indices["text"], early["text"])
+                x["text"] = self.txt_mode_blocks[d](x["text"], freqs["text"], packed.mode_indices["text"], early["text"],
+                                                    early_compact.get("text"))
 
         chunks, id_chunks, mods, bounds, placement, offset = [], [], ([], [], []), [], [], 0
         for s in range(packed.num_samples):
@@ -1216,7 +1248,7 @@ class DiT(nn.Module):
         for block in self.single_blocks:
             h = block(h, freqs_sm, bounds, mods, compact)
 
-        image = torch.empty_like(x["image"])
+        image = torch.empty_like(x["image"][:data["image"].shape[0]])
         for m, a, b, start in placement:
             if m == "image":
                 image[a:b] = h[start : start + b - a]
