@@ -16,7 +16,7 @@ import shutil
 import subprocess
 from pathlib import Path
 
-from harness.config import ROOT
+from harness.config import AGENT_EFFORT, AGENT_MODEL, ROOT
 from harness.workspace import PRIVATE
 
 COMMANDS = ("test", "continue", "profile", "kb", "note", "scratch", "directions", "direction",
@@ -83,7 +83,7 @@ def command(prompt: str, settings_file: Path, model: str | None, max_turns: int,
                  "--settings", str(settings_file), "--permission-mode", "dontAsk", "--permission-prompts", "none",
                  # The whole stream of the session: what the agent wrote, its tool calls and their results.
                  "--output-format", "stream-json", "--verbose", "--max-turns", str(max_turns), "--max-budget-usd", str(max_dollars)]
-    return arguments + (["--model", model] if model else [])
+    return arguments + ["--model", model or AGENT_MODEL, "--effort", AGENT_EFFORT]
 
 
 def other_user() -> pwd.struct_passwd | None:

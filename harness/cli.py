@@ -342,7 +342,7 @@ def main(argv: list[str] | None = None) -> None:
                      help="stop after this many evaluations in a row with no kept change")
     sub.add_argument("--message", help="your own instructions to the agent, shown in every briefing; with --folder "
                                        "or --resume, it replaces the message of the campaign")
-    sub.add_argument("--model", help="the model of the agent; the default is Claude Code's own default")
+    sub.add_argument("--model", help="the model of the agent; the default is AGENT_MODEL in harness/config.py")
     sub.add_argument("--max-iterations", type=int, help="stop after this many iterations, with no final measurement")
     command("status", status, target=False).add_argument("--campaign", metavar="ID", required=True)
     sub = command("report", report_command, target=False)
@@ -350,7 +350,7 @@ def main(argv: list[str] | None = None) -> None:
     sub.add_argument("--compare", metavar="ID", help="a second campaign, to compare the final bests")
     sub = command("smoke", smoke_command, target=False)
     sub.add_argument("--host", choices=list(hosts.HOSTS), default="laptop", help="where the loop and the agent run")
-    sub.add_argument("--model", help="the model of the agent; the default is Claude Code's own default")
+    sub.add_argument("--model", help="the model of the agent; the default is AGENT_MODEL in harness/config.py")
     command("stop", stop, target=False).add_argument("--campaign", metavar="ID", required=True)
     sub = command("export", export, target=False)
     sub.add_argument("--campaign", metavar="ID", help="the campaign, read from the store")

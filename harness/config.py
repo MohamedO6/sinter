@@ -11,6 +11,8 @@ MODAL_APP = "inference-testing"
 # tools such as git and Python fail in a folder whose parents they cannot read.
 CAMPAIGNS = Path(os.environ.get("HARNESS_CAMPAIGNS", "/Users/Shared/inference-campaigns"))
 WEIGHTS_VOLUME = "hf-cache"
+AGENT_MODEL = "claude-fable-5-2"  # the agent's model, unless a command names another with --model
+AGENT_EFFORT = "high"  # the agent's effort level
 TESTS_PER_ITERATION = 4  # each test is a paid GPU run
 QUICK_REPEATS = 3  # how many times a practice case runs in the quick stage of a test
 STEPS_PER_CHANGE = 4  # how many attempts one change may take; together they count as one failure

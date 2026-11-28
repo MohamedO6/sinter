@@ -1,6 +1,7 @@
 import pwd
 
 from harness import agent
+from harness.config import AGENT_EFFORT, AGENT_MODEL
 
 
 def test_the_result_is_the_last_json_line_of_the_log(tmp_path):
@@ -61,3 +62,10 @@ def test_the_log_of_a_session_holds_its_results_and_the_transcript_holds_its_str
     assert agent.finish(log)[0]["is_error"] and "could not start" in log.read_text()
     line = agent.command("prompt", tmp_path / "s.json", None, 10, 1.0)
     assert line[line.index("--output-format") + 1] == "stream-json" and "--verbose" in line
+
+
+def test_the_agent_runs_on_the_default_model_at_the_default_effort_unless_a_model_is_named(tmp_path):
+    line = agent.command("prompt", tmp_path / "s.json", None, 10, 1.0)
+    assert line[line.index("--model") + 1] == AGENT_MODEL and line[line.index("--effort") + 1] == AGENT_EFFORT
+    named = agent.command("prompt", tmp_path / "s.json", "another-model", 10, 1.0)
+    assert named[named.index("--model") + 1] == "another-model" and named[named.index("--effort") + 1] == AGENT_EFFORT
