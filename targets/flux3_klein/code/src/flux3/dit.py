@@ -401,6 +401,13 @@ def _scale_bits(scale: Tensor, d: int) -> Tensor:
     return bits
 
 
+try:
+    from . import norm_rope_cuda as _nrc
+    _cuda_norm_rope = _nrc.get()
+except Exception:  # no compiler: the Triton kernel
+    _cuda_norm_rope = None
+
+
 def rmsnorm_rope_raw(raw: Tensor, row_scale: Tensor, col_scale: Tensor, scale: Tensor, freqs: Tensor, heads: int) -> Tensor:
     """rmsnorm_rope of the scaled product, from the raw (L, heads * 128) bf16 GEMM output; returns (1, heads, L, 128)."""
     l = raw.shape[0]
@@ -408,6 +415,9 @@ def rmsnorm_rope_raw(raw: Tensor, row_scale: Tensor, col_scale: Tensor, scale: T
     i32 = torch.int32
     s = _scale_bits(scale, 128).view(torch.float32)
     out = torch.empty(1, l, heads, 64, dtype=i32, device=raw.device)
+    if _cuda_norm_rope is not None and l >= 2048 and raw.is_contiguous() and row_scale.dtype == torch.float32 and col_scale.dtype == torch.float32:
+        _cuda_norm_rope.norm_rope(raw.view(i32), row_scale.contiguous(), col_scale.contiguous(), s, freqs.view(torch.float32)[0, 0], out, l, heads)
+        return out.view(torch.bfloat16).transpose(1, 2)
     block = 4 if heads % 4 == 0 else _triton.next_power_of_2(heads)
     _norm_rope_raw_kernel[(l, -(-heads // block))](raw.view(i32), row_scale, col_scale, s, freqs.view(torch.float32)[0, 0], out, heads,
                                                   HP=block, P=64, num_warps=1, enable_fp_fusion=False)
