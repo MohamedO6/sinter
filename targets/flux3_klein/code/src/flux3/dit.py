@@ -487,9 +487,16 @@ class LazyModulation:
 
     def __init__(self, make, raw: tuple | None = None) -> None:
         self._make, self._made, self.raw = make, None, raw  # raw: (shift, scale, gate) as the modulation made them
+        self._gate = None
 
     def __getitem__(self, item):
         if self._made is None:
+            if self.raw is not None and not _mod_off and isinstance(item, int) and 0 <= item <= 2:
+                if item < 2:  # the shift and the scale of the tuple are the raw ones
+                    return self.raw[item]
+                if self._gate is None:
+                    self._gate = self.raw[2].contiguous()
+                return self._gate
             self._made = self._make()
         return self._made[item]
 
@@ -559,6 +566,120 @@ def _gain(scale: Tensor, rows: int) -> tuple[Tensor, ...]:
     if _fp8._cuda is None or rows < _fp8.CUDA_ROWS or scale.dtype != torch.bfloat16:
         return ()
     return ((1.0 + scale).contiguous(),)
+
+
+_mod_off = False  # True: the modulation chain of a step as separate torch kernels
+_chain_ok: dict[str, bool] = {}  # kernel of the chain -> it gave the bits of the torch operations, on its first input and on probes
+_embed_freqs: dict = {}  # device -> the frequencies of timestep_embedding, made as it makes them
+
+
+def _chain_kernel(name: str, t: Tensor, run, reference, probes) -> Tensor | None:
+    """run() of a CUDA kernel of the chain, or None when the torch operations are to be used. The first call, outside
+    a graph capture, compares the kernel with reference() on its input and with the (kernel, torch) pairs of probes()."""
+    known = _chain_ok.get(name)
+    if (_mod_off or known is False or _fp8._cuda is None or not t.is_cuda
+            or (known is None and torch.cuda.is_current_stream_capturing())):
+        return None
+    if known is None:
+        _chain_ok[name] = False
+        try:
+            pairs = [(run(), reference())] + list(probes())
+            bits = lambda v: v.contiguous().view(torch.int16)
+            differ = [int((bits(a) != bits(b)).sum()) if a.shape == b.shape and a.dtype == b.dtype else -1 for a, b in pairs]
+            _chain_ok[name] = not any(differ)
+            if any(differ):
+                print(f"{name} kernel not used: values that differ from the torch operations {differ}", flush=True)
+        except Exception as error:
+            print(f"{name} kernel disabled: {error!r}", flush=True)
+        if not _chain_ok[name]:
+            return None
+    return run()
+
+
+def _time_embed(t: Tensor, dtype: torch.dtype) -> Tensor:
+    """timestep_embedding(t.to(dtype)) for a bf16 dtype, by one kernel."""
+    plain = lambda v=t: timestep_embedding(v.to(dtype))
+    if (dtype != torch.bfloat16 or t.dim() != 1 or t.shape[0] == 0 or t.dtype not in (torch.bfloat16, torch.float32)
+            or not t.is_contiguous() or not t.is_cuda):
+        return plain()
+
+    def run(v=t):
+        freqs = _embed_freqs.get(v.device)
+        if freqs is None:  # the expression of timestep_embedding
+            freqs = _embed_freqs[v.device] = torch.exp(-math.log(10000) * torch.arange(128, device=v.device, dtype=torch.float32) / 128)
+        out = torch.empty(v.shape[0], 256, device=v.device, dtype=torch.bfloat16)
+        _fp8._cuda.time_embed(v, freqs, out)
+        return out
+
+    def probes():
+        generator = torch.Generator(device=t.device).manual_seed(256)
+        values = torch.cat((torch.rand(4096, device=t.device, generator=generator), torch.linspace(0, 1, 1025, device=t.device),
+                            _schedule_times(t.device)))
+        return [(run(v), plain(v)) for v in (values, values.to(torch.bfloat16))]
+    out = _chain_kernel("time_embed", t, run, plain, probes)
+    return out if out is not None else plain()
+
+
+def _schedule_times(device) -> Tensor:
+    """The times of the 2- to 64-step schedules of sampling.timesteps with alpha 16."""
+    parts = []
+    for steps in (2, 4, 8, 16, 32, 64):
+        v = torch.linspace(1.0, 0.0, steps + 1)
+        parts.append(16.0 * v / (1.0 + 15.0 * v))
+    return torch.cat(parts).to(device)
+
+
+def _add_silu(a: Tensor, b: Tensor) -> Tensor | None:
+    """F.silu(a + b) for bf16 a (M, K) and the one row b (1, K), by one kernel. None when the torch operations are to
+    be used."""
+    if (a.dim() != 2 or b.dim() != 2 or b.shape[0] != 1 or a.shape[0] == 0 or a.shape[1] != b.shape[1] or a.shape[1] % 8
+            or a.dtype != torch.bfloat16 or b.dtype != torch.bfloat16 or not a.is_contiguous() or not a.is_cuda
+            or a.data_ptr() % 16 or b.data_ptr() % 16):
+        return None
+
+    def run(x=a, y=b):
+        out = torch.empty_like(x)
+        _fp8._cuda.add_silu(x, y, out)
+        return out
+
+    def probes():
+        generator = torch.Generator(device=a.device).manual_seed(a.shape[1])
+        rand = lambda rows, size: (torch.randn(rows, a.shape[1], device=a.device, generator=generator) * size).bfloat16()
+        cases = [(rand(64, 1.0), rand(1, 1.0)), (rand(64, 0.05), rand(1, 0.01)), (rand(64, 8.0), rand(1, 3.0)),
+                 (rand(64, 60.0), rand(1, 20.0)), (rand(3, 300.0), rand(1, 1e4))]
+        return [(run(x, y), F.silu(x + y)) for x, y in cases]
+    return _chain_kernel("add_silu", a, run, lambda: F.silu(a + b), probes)
+
+
+def _mod_compact(rows: list, k: int) -> Tensor | None:
+    """The compact modulation of the segments of a stream by one kernel: rows[j] is the (1, 3 * K) bf16 row
+    (shift | scale | gate) of segment j, or None for a segment of zeros. Returns (4, segments, K) bf16: the rows of
+    shift, of scale, of gate and of the bf16 1 + scale (the entry of _gain). None when the torch operations are to be
+    used."""
+    given = [r for r in rows if r is not None]
+    if (not given or not 1 <= len(rows) <= 4 or k % 8
+            or any(r.dtype != torch.bfloat16 or r.shape != (1, 3 * k) or not r.is_cuda or r.data_ptr() % 16 for r in given)):
+        return None
+
+    def run(rows=rows):
+        some = next(r for r in rows if r is not None)
+        out = torch.empty(4, len(rows), k, device=some.device, dtype=torch.bfloat16)
+        args = [r if r is not None else some for r in rows] + [some] * (4 - len(rows))
+        _fp8._cuda.mod_compact(*args, sum(1 << j for j, r in enumerate(rows) if r is not None), len(rows), out)
+        return out
+
+    def plain(rows=rows):
+        some = next(r for r in rows if r is not None)
+        full = torch.cat([r if r is not None else some.new_zeros(1, 3 * k) for r in rows])
+        shift, scale, gate = full.chunk(3, dim=-1)
+        return torch.stack((shift, scale, gate, 1.0 + scale))
+
+    def probes():
+        generator = torch.Generator(device=given[0].device).manual_seed(k)
+        rand = lambda: torch.randn(1, 3 * k, device=given[0].device, generator=generator).bfloat16()
+        cases = [[rand(), rand(), rand(), rand()], [rand(), None, rand()], [rand()], [None, rand() * 100]]
+        return [(run(c), plain(c)) for c in cases]
+    return _chain_kernel("mod_compact", given[0], run, plain, probes)
 
 
 _layernorm_checked: dict[int, bool] = {}  # width -> the Triton kernel gave the bytes and scales of the separate kernels
@@ -679,8 +800,9 @@ class LastLayer(nn.Module):
         self.linear = nn.Linear(hidden, out_channels, bias=False)
         self.adaLN_modulation = nn.Sequential(nn.SiLU(), nn.Linear(hidden, 2 * hidden, bias=False))
 
-    def forward(self, x: Tensor, vec: Tensor) -> Tensor:
-        shift, scale = self.adaLN_modulation(vec).chunk(2, dim=-1)
+    def forward(self, x: Tensor, vec: Tensor | None, act: Tensor | None = None) -> Tensor:
+        """act: silu(vec), when the caller has made it."""
+        shift, scale = (self.adaLN_modulation(vec) if act is None else self.adaLN_modulation[1](act)).chunk(2, dim=-1)
         fp32 = ()
         one = shift.shape[0] != x.shape[0]  # one modulation for all rows
         modulated = layernorm_modulate(x, shift[:1] if one else shift, scale[:1] if one else scale)
@@ -1524,8 +1646,11 @@ class DiT(nn.Module):
             active = ("image",)
             data["image"], ids["image"], timesteps["image"] = data["image"].new_zeros(1, data["image"].shape[1]), ids["image"].new_zeros(1, 4), timesteps["image"].new_zeros(1)
         mod_key = lambda m: "txt" if m == "text" else m
-        ref = self.ref_time_in(timestep_embedding(timesteps_ref.to(timesteps["image"].dtype))) if timesteps_ref is not None else None
-        vec, early, single, early_compact = {}, {}, {}, {}
+        ref = self.ref_time_in(_time_embed(timesteps_ref, timesteps["image"].dtype)) if timesteps_ref is not None else None
+        # act: silu(vec) where one kernel made it from the time embedding and ref, and the vec is then not made;
+        # single_rows: the (shift | scale | gate) rows of the single-stream modulation as its linear made them
+        vec, act, early, single, single_rows, early_compact = {}, {}, {}, {}, {}, {}
+        one_ref = ref is not None and packed.num_samples == 1 and ref.shape[0] == 1
         # One sample on FP8 blocks: a stream of 1024 or more rows that are not whole row blocks gets zero rows after its
         # tokens for the blocks of its mode, which then take the path of whole row blocks (no padded copy inside each
         # linear, tensor-wise GEMMs with fused scales). No token attends to the added rows and they do not reach the
@@ -1534,22 +1659,35 @@ class DiT(nn.Module):
         for m in active:
             total = data[m].shape[0]
             rows = self._reduced_rows(m, total, timesteps[m], ref, packed.num_samples)
+            timed = None if rows else static.get(("time", m))
+            if timed is None or timed.shape[0] != total:
+                ts = timesteps[m][:rows] if rows else timesteps[m]
+                timed = self.time_in(_time_embed(ts, ts.dtype))
+            s = _add_silu(timed, ref) if one_ref and any(b > a for a, b in packed.mode_indices[m]) else None
+            if s is not None:  # the two modulations and the last layer read silu(vec) alone
+                act[m] = s
+                e = tuple(self.early_stream_modulations[mod_key(m)].lin(s).chunk(3, dim=-1))
+                single_rows[m] = self.single_stream_modulations[mod_key(m)].lin(s)
+                sg = tuple(single_rows[m].chunk(3, dim=-1))
+            else:
+                vec[m] = timed
+                if ref is not None and rows:
+                    vec[m] = vec[m] + ref[0:1].expand(vec[m].shape[0], -1)
+                elif ref is not None:
+                    parts = [ref[s].expand(b - a, -1) for s, (a, b) in enumerate(packed.mode_indices[m]) if b > a]
+                    if parts:
+                        vec[m] = vec[m] + torch.cat(parts)
+                e = self.early_stream_modulations[mod_key(m)](vec[m])
+                sg = self.single_stream_modulations[mod_key(m)](vec[m])
             if rows:  # one sample: every row of the mode has this modulation, computed on a few rows and broadcast
-                v, e, sg = self._modulation_chain(m, timesteps[m][:rows], ref)
-                vec[m] = v
-                one = fp32_modulation(tuple(t[:1] for t in e))  # the fp32 variants made on one row, never materialized
-                early[m] = tuple(t.expand(total + grow[m], -1) for t in one)
-                early_compact[m] = (one[0], one[1], one[2], (1 << 30,) * 3) + _gain(one[1], total + grow[m])
+                n = total + grow[m]
+                first = tuple(t[:1] for t in e)
+                # the fp32 variants made on one row, never materialized, and not made when the blocks read the compact form
+                widen = lambda first=first, n=n: tuple(t.expand(n, -1) for t in fp32_modulation(first))
+                early[m] = widen() if _mod_off else LazyModulation(widen)
+                early_compact[m] = (first[0], first[1], first[2], (1 << 30,) * 3) + _gain(first[1], n)
                 single[m] = tuple(t[:1].expand(total, -1) for t in sg)
                 continue
-            vec[m] = static.get(("time", m))
-            if vec[m] is None or vec[m].shape[0] != total:
-                vec[m] = self.time_in(timestep_embedding(timesteps[m]))
-            if ref is not None:
-                parts = [ref[s].expand(b - a, -1) for s, (a, b) in enumerate(packed.mode_indices[m]) if b > a]
-                if parts:
-                    vec[m] = vec[m] + torch.cat(parts)
-            e = self.early_stream_modulations[mod_key(m)](vec[m])
             if grow[m] and self._uniform_rows(m, total, e):  # the first row stands for all
                 one = fp32_modulation(tuple(t[:1] for t in e))
                 early[m] = tuple(t.expand(total + grow[m], -1) for t in one)
@@ -1557,9 +1695,10 @@ class DiT(nn.Module):
             else:
                 grow[m] = 0
                 # a block of bf16 linears reads the (shift, scale, gate) of e: the fp32 forms are then not made
-                lazy = m == "text" and not _txt_off and self.txt_mode_blocks[0].in_weight is not None
+                # (FP8 blocks read the shift, the scale and the gate, which the lazy tuple gives without the fp32 forms)
+                lazy = not _mod_off or (m == "text" and not _txt_off and self.txt_mode_blocks[0].in_weight is not None)
                 early[m] = LazyModulation(lambda e=e: fp32_modulation(e), e) if lazy else fp32_modulation(e)
-            single[m] = self.single_stream_modulations[mod_key(m)](vec[m])
+            single[m] = sg
         x, freqs = {}, {}
         for m in active:
             x[m] = static.get(("in", m))
@@ -1595,8 +1734,6 @@ class DiT(nn.Module):
         pad = -offset % ROW_ALIGNMENT if isinstance(self.single_blocks[0].q_proj, FP8Linear) else 0
         if pad:  # zero rows that no sample attends to: the FP8 linears then get whole row blocks and pad nothing
             chunks.append(chunks[0].new_zeros(pad, HIDDEN))
-            for i in range(3):
-                mods[i].append(mods[i][0].new_zeros(pad, HIDDEN))
         h = torch.cat(chunks)
         freqs_sm = static.get(("rope", "single"))
         if freqs_sm is None or freqs_sm.shape[2] != h.shape[0]:
@@ -1604,18 +1741,31 @@ class DiT(nn.Module):
         # every row of a mode of a sample has the same modulation (one time per sample): one row per segment is kept
         starts = [p[3] for p in placement] + ([offset] if pad else [])
         compact = None
+
+        def padded(parts=mods):  # the modulation rows of the segments with those of the zero rows
+            return tuple(c + [c[0].new_zeros(pad, HIDDEN)] if pad else c for c in parts)
         if packed.num_samples == 1 and 0 < len(starts) <= 4 and _triton is not None:
-            comp = [torch.cat([mods[i][j][:1] for j in range(len(starts))]).contiguous() for i in range(3)]
             big = 1 << 30
             segs = tuple((starts[1:] + [big] * 3)[:3])
-            compact = (comp[0], comp[1], comp[2], segs) + _gain(comp[1], h.shape[0])
-        full = lambda parts=mods: fp32_modulation(tuple(torch.cat(c) for c in parts))
+            comp = None
+            if all(p[0] in single_rows for p in placement):  # one kernel reads the rows of the modulation linears
+                comp = _mod_compact([single_rows[p[0]][p[1]:p[1] + 1] for p in placement] + [None] * bool(pad), HIDDEN)
+            if comp is not None:
+                compact = (comp[0], comp[1], comp[2], segs) + ((comp[3],) if h.shape[0] >= _fp8.CUDA_ROWS else ())
+            else:
+                lists = padded()
+                comp = [torch.cat([lists[i][j][:1] for j in range(len(starts))]).contiguous() for i in range(3)]
+                compact = (comp[0], comp[1], comp[2], segs) + _gain(comp[1], h.shape[0])
+        full = lambda: fp32_modulation(tuple(torch.cat(c) for c in padded()))
         mods = full() if compact is None or _glue_off else LazyModulation(full)
         for block in self.single_blocks:
             h = block(h, freqs_sm, bounds, mods, compact, True)  # h is the copy that torch.cat made
 
-        image = torch.empty_like(x["image"][:data["image"].shape[0]])
-        for m, a, b, start in placement:
-            if m == "image":
+        spans = [(a, b, start) for m, a, b, start in placement if m == "image"]
+        if not _mod_off and len(spans) == 1 and spans[0][:2] == (0, data["image"].shape[0]):
+            image = h[spans[0][2]:spans[0][2] + spans[0][1]]  # the rows of the image, read in place
+        else:
+            image = torch.empty_like(x["image"][:data["image"].shape[0]])
+            for a, b, start in spans:
                 image[a:b] = h[start : start + b - a]
-        return self.final_layer["image"](image, vec["image"])
+        return self.final_layer["image"](image, vec.get("image"), act.get("image"))

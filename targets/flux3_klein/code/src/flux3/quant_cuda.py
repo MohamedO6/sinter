@@ -234,6 +234,166 @@ __global__ void __launch_bounds__(128) ln_modulate_kernel(const uint4* __restric
     }
 }
 
+// ---- the text encoder (Qwen3-VL layers in bf16): each kernel gives the bits of the torch operations that it replaces ----
+__device__ __forceinline__ float lo16(uint32_t w) { return __uint_as_float(w << 16); }
+__device__ __forceinline__ float hi16(uint32_t w) { return __uint_as_float(w & 0xFFFF0000u); }
+__device__ __forceinline__ uint32_t pack2(float low, float high) { return bf16_bits(low) | (bf16_bits(high) << 16); }
+__device__ __forceinline__ uint32_t add2(uint32_t a, uint32_t b) {  // the bf16 sum of torch
+    return pack2(__fadd_rn(lo16(a), lo16(b)), __fadd_rn(hi16(a), hi16(b)));
+}
+// weight * (x * r).to(bf16), the tail of the RMS norm of transformers
+__device__ __forceinline__ uint32_t rms2(uint32_t x, uint32_t w, float r) {
+    return pack2(__fmul_rn(lo16(w), bf16_round(__fmul_rn(lo16(x), r))), __fmul_rn(hi16(w), bf16_round(__fmul_rn(hi16(x), r))));
+}
+// the sum of torch's mean over the last dimension (Reduce.cuh with a vectorized input): t is the sum of this lane's
+// four accumulators, ((a0 + a1) + a2) + a3; the warp adds with the offsets 16, 8, 4, 2, 1 and lane 0 holds the result
+__device__ __forceinline__ float warp_sum(float t) {
+    #pragma unroll
+    for (int o = 16; o > 0; o >>= 1) t = __fadd_rn(t, __shfl_down_sync(0xffffffffu, t, o));
+    return __shfl_sync(0xffffffffu, t, 0);
+}
+// h = a + b (when add) and y = weight * (h * rsqrt(mean(h^2) + eps)).to(bf16) on rows of J * 128 values, one warp per
+// row: lane l sums the squares of the 4-value vectors l, l + 32, ... in the order of torch's mean
+template <int J>
+__global__ void __launch_bounds__(128) te_rms_norm_kernel(const uint2* __restrict__ a, const uint2* __restrict__ b,
+        const uint2* __restrict__ weight, uint2* __restrict__ sum, uint2* __restrict__ out, float factor, float eps,
+        int rows, int add) {
+    int row = blockIdx.x * 4 + (threadIdx.x >> 5), lane = threadIdx.x & 31;
+    if (row >= rows) return;
+    size_t base = (size_t)row * (J * 32) + lane;
+    uint2 v[J];
+    float acc[4] = {0.f, 0.f, 0.f, 0.f};
+    #pragma unroll
+    for (int j = 0; j < J; j++) {
+        uint2 x = a[base + j * 32];
+        if (add) {
+            uint2 y = b[base + j * 32];
+            x = make_uint2(add2(x.x, y.x), add2(x.y, y.y));
+            sum[base + j * 32] = x;
+        }
+        v[j] = x;
+        float f[4] = {lo16(x.x), hi16(x.x), lo16(x.y), hi16(x.y)};
+        #pragma unroll
+        for (int i = 0; i < 4; i++) acc[i] = __fadd_rn(acc[i], __fmul_rn(f[i], f[i]));
+    }
+    float t = warp_sum(__fadd_rn(__fadd_rn(__fadd_rn(acc[0], acc[1]), acc[2]), acc[3]));
+    float r = rsqrtf(__fadd_rn(__fmul_rn(t, factor), eps));
+    #pragma unroll
+    for (int j = 0; j < J; j++) {
+        uint2 w = weight[lane + j * 32];
+        out[base + j * 32] = make_uint2(rms2(v[j].x, w.x, r), rms2(v[j].y, w.y, r));
+    }
+}
+// (q * cos + rotate_half(q) * sin) of two bf16 values; p holds the partners of rotate_half with their signs
+__device__ __forceinline__ uint32_t rope2(uint32_t z, uint32_t p, uint32_t c, uint32_t s) {
+    return pack2(__fadd_rn(bf16_round(__fmul_rn(lo16(z), lo16(c))), bf16_round(__fmul_rn(lo16(p), lo16(s)))),
+                 __fadd_rn(bf16_round(__fmul_rn(hi16(z), hi16(c))), bf16_round(__fmul_rn(hi16(p), hi16(s)))));
+}
+// one warp per position and head of q (HQ heads), k and v (HK heads each; rows of 128 values, row strides in 4-value
+// units): the RMS norm of q and k over the head, their rotation, and the layout of the attention call, (heads, L, 128),
+// with each head of k and v written REP times (repeat_kv)
+template <int HQ, int HK, int REP>
+__global__ void __launch_bounds__(128) te_qkv_kernel(const uint2* __restrict__ q, const uint2* __restrict__ k,
+        const uint2* __restrict__ v, int64_t qs, int64_t ks, int64_t vs, const uint2* __restrict__ qw,
+        const uint2* __restrict__ kw, const uint2* __restrict__ cs, const uint2* __restrict__ sn,
+        uint2* __restrict__ qo, uint2* __restrict__ ko, uint2* __restrict__ vo, float factor, float eps, int L) {
+    int unit = blockIdx.x * 4 + (threadIdx.x >> 5), lane = threadIdx.x & 31;
+    int pos = unit / (HQ + 2 * HK), u = unit % (HQ + 2 * HK);
+    if (pos >= L) return;
+    if (u >= HQ + HK) {
+        int g = u - HQ - HK;
+        uint2 x = v[(size_t)pos * vs + g * 32 + lane];
+        #pragma unroll
+        for (int r = 0; r < REP; r++) vo[((size_t)(g * REP + r) * L + pos) * 32 + lane] = x;
+        return;
+    }
+    bool isq = u < HQ;
+    int h = isq ? u : u - HQ;
+    uint2 x = isq ? q[(size_t)pos * qs + h * 32 + lane] : k[(size_t)pos * ks + h * 32 + lane];
+    uint2 w = isq ? qw[lane] : kw[lane];
+    float f[4] = {lo16(x.x), hi16(x.x), lo16(x.y), hi16(x.y)};
+    float t = __fadd_rn(__fadd_rn(__fadd_rn(__fmul_rn(f[0], f[0]), __fmul_rn(f[1], f[1])), __fmul_rn(f[2], f[2])),
+                        __fmul_rn(f[3], f[3]));
+    float r = rsqrtf(__fadd_rn(__fmul_rn(warp_sum(t), factor), eps));
+    uint2 z = make_uint2(rms2(x.x, w.x, r), rms2(x.y, w.y, r));
+    uint2 p = make_uint2(__shfl_xor_sync(0xffffffffu, z.x, 16), __shfl_xor_sync(0xffffffffu, z.y, 16));
+    if (lane < 16) p = make_uint2(p.x ^ 0x80008000u, p.y ^ 0x80008000u);  // -x2 in the first half
+    uint2 c = cs[(size_t)pos * 32 + lane], s = sn[(size_t)pos * 32 + lane];
+    uint2 e = make_uint2(rope2(z.x, p.x, c.x, s.x), rope2(z.y, p.y, c.y, s.y));
+    if (isq) {
+        qo[((size_t)h * L + pos) * 32 + lane] = e;
+    } else {
+        #pragma unroll
+        for (int r = 0; r < REP; r++) ko[((size_t)(h * REP + r) * L + pos) * 32 + lane] = e;
+    }
+}
+// silu(gate).to(bf16) * up with torch's SiLU, x / (1 + exp(-x)) in fp32
+__device__ __forceinline__ float silu_mul(float x, float y) {
+    return __fmul_rn(bf16_round(__fdiv_rn(x, __fadd_rn(1.0f, expf(-x)))), y);
+}
+__device__ __forceinline__ uint32_t silu_mul2(uint32_t g, uint32_t u) {
+    return pack2(silu_mul(lo16(g), lo16(u)), silu_mul(hi16(g), hi16(u)));
+}
+// 8 values per thread; row strides in 8-value units
+__global__ void te_silu_mul_kernel(const uint4* __restrict__ gate, const uint4* __restrict__ up, uint4* __restrict__ out,
+                                   int64_t gs, int64_t us, int cols, int rows) {
+    size_t i = (size_t)blockIdx.x * blockDim.x + threadIdx.x;
+    size_t row = i / cols;
+    int c = (int)(i % cols);
+    if (row >= (size_t)rows) return;
+    uint4 g = gate[row * gs + c], u = up[row * us + c];
+    out[i] = make_uint4(silu_mul2(g.x, u.x), silu_mul2(g.y, u.y), silu_mul2(g.z, u.z), silu_mul2(g.w, u.w));
+}
+
+// ---- the modulation chain of a step (dit.py): each kernel gives the bits of the torch operations that it replaces ----
+// timestep_embedding: t (rows) bf16, or fp32 that is first cast to bf16 -> out (rows, 2 * half) bf16, cos | sin
+__global__ void time_embed_kernel(const void* __restrict__ t, const float* __restrict__ freqs, uint16_t* __restrict__ out,
+                                  int rows, int half, int f32) {
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    int row = i / half, j = i % half;
+    if (row >= rows) return;
+    float v = f32 ? bf16_round(((const float*)t)[row]) : __uint_as_float((uint32_t)((const uint16_t*)t)[row] << 16);
+    float arg = __fmul_rn(bf16_round(__fmul_rn(1000.0f, v)), freqs[j]);
+    out[(size_t)row * (2 * half) + j] = (uint16_t)bf16_bits(cosf(arg));
+    out[(size_t)row * (2 * half) + half + j] = (uint16_t)bf16_bits(sinf(arg));
+}
+// silu(a + b) on bf16 values: the bf16 sum, then torch's SiLU, x / (1 + exp(-x)) in fp32
+__device__ __forceinline__ float silu_sum(float a, float b) {
+    float x = bf16_round(__fadd_rn(a, b));
+    return __fdiv_rn(x, __fadd_rn(1.0f, expf(-x)));
+}
+__device__ __forceinline__ uint32_t silu_sum2(uint32_t a, uint32_t b) {
+    return pack2(silu_sum(lo16(a), lo16(b)), silu_sum(hi16(a), hi16(b)));
+}
+// a (rows, 8 * cols) and the one row b; 8 values per thread
+__global__ void add_silu_kernel(const uint4* __restrict__ a, const uint4* __restrict__ b, uint4* __restrict__ out,
+                                int cols, int rows) {
+    size_t i = (size_t)blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= (size_t)rows * cols) return;
+    uint4 x = a[i], y = b[i % cols];
+    out[i] = make_uint4(silu_sum2(x.x, y.x), silu_sum2(x.y, y.y), silu_sum2(x.z, y.z), silu_sum2(x.w, y.w));
+}
+// the rows (shift | scale | gate) of the segments, 3 * 8 * k8 values each (a null row is zeros) -> out (4, count, 8 * k8):
+// the rows of shift, of scale, of gate and of the bf16 1 + scale
+__global__ void mod_compact_kernel(const uint4* __restrict__ r0, const uint4* __restrict__ r1, const uint4* __restrict__ r2,
+                                   const uint4* __restrict__ r3, uint4* __restrict__ out, int count, int k8) {
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    int s = i / k8, c = i % k8;
+    if (s >= count) return;
+    const uint4* r = s == 0 ? r0 : s == 1 ? r1 : s == 2 ? r2 : r3;
+    uint4 sh = make_uint4(0u, 0u, 0u, 0u), sc = sh, g = sh;
+    if (r != nullptr) {
+        sh = r[c];
+        sc = r[k8 + c];
+        g = r[2 * k8 + c];
+    }
+    size_t plane = (size_t)count * k8;
+    out[i] = sh;
+    out[plane + i] = sc;
+    out[2 * plane + i] = g;
+    out[3 * plane + i] = make_uint4(gain2(sc.x), gain2(sc.y), gain2(sc.z), gain2(sc.w));
+}
+
 static bool aligned(const torch::Tensor& t) { return ((uintptr_t)t.data_ptr() & 15) == 0; }
 #define STREAM c10::cuda::getCurrentCUDAStream().stream()
 
@@ -274,6 +434,85 @@ void ln_modulate(torch::Tensor x, torch::Tensor shift, torch::Tensor scale, torc
         (const uint4*)scale.data_ptr(), (uint4*)out.data_ptr(), shift_stride, scale_stride, (float)eps, (int)rows);
 }
 
+static bool aligned8(const torch::Tensor& t) { return ((uintptr_t)t.data_ptr() & 7) == 0; }
+
+// a, b (rows, 2560) bf16 contiguous, weight (2560): sum = a + b when add (else a is the input and sum is not written),
+// out = the RMS norm of transformers of the sum
+void te_rms_norm(torch::Tensor a, torch::Tensor b, torch::Tensor weight, torch::Tensor sum, torch::Tensor out,
+                 int64_t rows, int64_t add, double eps) {
+    TORCH_CHECK(a.numel() == rows * 2560 && b.numel() == rows * 2560 && sum.numel() == rows * 2560
+                && out.numel() == rows * 2560 && weight.numel() == 2560 && aligned8(a) && aligned8(b)
+                && aligned8(weight) && aligned8(sum) && aligned8(out));
+    float factor = (float)rows / (float)(rows * 2560);  // as torch's mean makes it
+    te_rms_norm_kernel<20><<<(rows + 3) / 4, 128, 0, STREAM>>>((const uint2*)a.data_ptr(), (const uint2*)b.data_ptr(),
+        (const uint2*)weight.data_ptr(), (uint2*)sum.data_ptr(), (uint2*)out.data_ptr(), factor, (float)eps, (int)rows,
+        (int)add);
+}
+
+// q (L, 32 * 128), k and v (L, 8 * 128) bf16 with row strides in values; qw, kw (128); cs, sn (L, 128) bf16 ->
+// qo, ko, vo (32, L, 128) bf16
+void te_qkv(torch::Tensor q, torch::Tensor k, torch::Tensor v, int64_t qs, int64_t ks, int64_t vs, torch::Tensor qw,
+            torch::Tensor kw, torch::Tensor cs, torch::Tensor sn, torch::Tensor qo, torch::Tensor ko, torch::Tensor vo,
+            int64_t L, double eps) {
+    TORCH_CHECK(qs % 4 == 0 && ks % 4 == 0 && vs % 4 == 0 && aligned8(q) && aligned8(k) && aligned8(v) && aligned8(qw)
+                && aligned8(kw) && aligned8(cs) && aligned8(sn) && aligned8(qo) && aligned8(ko) && aligned8(vo)
+                && qw.numel() == 128 && kw.numel() == 128 && cs.numel() == L * 128 && sn.numel() == L * 128
+                && qo.numel() == L * 4096 && ko.numel() == L * 4096 && vo.numel() == L * 4096);
+    float factor = (float)(L * 32) / (float)(L * 4096);
+    te_qkv_kernel<32, 8, 4><<<(L * 48 + 3) / 4, 128, 0, STREAM>>>((const uint2*)q.data_ptr(), (const uint2*)k.data_ptr(),
+        (const uint2*)v.data_ptr(), qs / 4, ks / 4, vs / 4, (const uint2*)qw.data_ptr(), (const uint2*)kw.data_ptr(),
+        (const uint2*)cs.data_ptr(), (const uint2*)sn.data_ptr(), (uint2*)qo.data_ptr(), (uint2*)ko.data_ptr(),
+        (uint2*)vo.data_ptr(), factor, (float)eps, (int)L);
+}
+
+// gate, up (rows, cols) bf16 with row strides in values -> out (rows, cols) bf16 contiguous
+void te_silu_mul(torch::Tensor gate, torch::Tensor up, torch::Tensor out, int64_t gs, int64_t us, int64_t rows,
+                 int64_t cols) {
+    TORCH_CHECK(cols % 8 == 0 && gs % 8 == 0 && us % 8 == 0 && aligned(gate) && aligned(up) && aligned(out)
+                && out.numel() == rows * cols);
+    int64_t n = rows * (cols / 8);
+    te_silu_mul_kernel<<<(n + 255) / 256, 256, 0, STREAM>>>((const uint4*)gate.data_ptr(), (const uint4*)up.data_ptr(),
+        (uint4*)out.data_ptr(), gs / 8, us / 8, (int)(cols / 8), (int)rows);
+}
+
+// t (rows) bf16 or fp32, contiguous; freqs (half) fp32 -> out (rows, 2 * half) bf16
+void time_embed(torch::Tensor t, torch::Tensor freqs, torch::Tensor out) {
+    int64_t rows = t.numel(), half = freqs.numel();
+    bool f32 = t.scalar_type() == torch::kFloat32;
+    TORCH_CHECK(rows > 0 && half > 0 && out.numel() == rows * 2 * half && (f32 || t.scalar_type() == torch::kBFloat16)
+                && freqs.scalar_type() == torch::kFloat32 && out.scalar_type() == torch::kBFloat16);
+    time_embed_kernel<<<(rows * half + 255) / 256, 256, 0, STREAM>>>(t.data_ptr(), freqs.data_ptr<float>(),
+        (uint16_t*)out.data_ptr(), (int)rows, (int)half, (int)f32);
+}
+
+// a (rows, cols) bf16 contiguous, b (cols) bf16 -> out (rows, cols) bf16 contiguous
+void add_silu(torch::Tensor a, torch::Tensor b, torch::Tensor out) {
+    int64_t rows = a.size(0), cols = a.size(1);
+    TORCH_CHECK(rows > 0 && cols % 8 == 0 && b.numel() == cols && out.numel() == rows * cols && aligned(a) && aligned(b)
+                && aligned(out));
+    int64_t n = rows * (cols / 8);
+    add_silu_kernel<<<(n + 255) / 256, 256, 0, STREAM>>>((const uint4*)a.data_ptr(), (const uint4*)b.data_ptr(),
+        (uint4*)out.data_ptr(), (int)(cols / 8), (int)rows);
+}
+
+// r0..r3: the row (3 * K bf16 values: shift | scale | gate) of each of the first `count` segments whose bit of mask is
+// set (the others are zero rows and their tensor is not read) -> out (4, count, K) bf16
+void mod_compact(torch::Tensor r0, torch::Tensor r1, torch::Tensor r2, torch::Tensor r3, int64_t mask, int64_t count,
+                 torch::Tensor out) {
+    TORCH_CHECK(out.dim() == 3 && count >= 1 && count <= 4 && out.size(0) == 4 && out.size(1) == count
+                && out.size(2) % 8 == 0 && aligned(out));
+    int64_t k = out.size(2);
+    const torch::Tensor* rows[4] = {&r0, &r1, &r2, &r3};
+    const uint4* p[4];
+    for (int j = 0; j < 4; j++) {
+        bool has = j < count && ((mask >> j) & 1);
+        TORCH_CHECK(!has || (rows[j]->numel() == 3 * k && aligned(*rows[j])));
+        p[j] = has ? (const uint4*)rows[j]->data_ptr() : nullptr;
+    }
+    mod_compact_kernel<<<(count * (k / 8) + 255) / 256, 256, 0, STREAM>>>(p[0], p[1], p[2], p[3], (uint4*)out.data_ptr(),
+        (int)count, (int)(k / 8));
+}
+
 """
 _PROTOTYPES = """
 void quantize_rows(torch::Tensor x, torch::Tensor q, torch::Tensor qs);
@@ -282,6 +521,17 @@ void ln_quantize(torch::Tensor x, torch::Tensor shift, torch::Tensor gain, torch
                  int64_t shift_stride, int64_t gain_stride, double eps, int64_t b1, int64_t b2, int64_t b3);
 void ln_modulate(torch::Tensor x, torch::Tensor shift, torch::Tensor scale, torch::Tensor out, int64_t shift_stride,
                  int64_t scale_stride, double eps);
+void te_rms_norm(torch::Tensor a, torch::Tensor b, torch::Tensor weight, torch::Tensor sum, torch::Tensor out,
+                 int64_t rows, int64_t add, double eps);
+void te_qkv(torch::Tensor q, torch::Tensor k, torch::Tensor v, int64_t qs, int64_t ks, int64_t vs, torch::Tensor qw,
+            torch::Tensor kw, torch::Tensor cs, torch::Tensor sn, torch::Tensor qo, torch::Tensor ko, torch::Tensor vo,
+            int64_t L, double eps);
+void te_silu_mul(torch::Tensor gate, torch::Tensor up, torch::Tensor out, int64_t gs, int64_t us, int64_t rows,
+                 int64_t cols);
+void time_embed(torch::Tensor t, torch::Tensor freqs, torch::Tensor out);
+void add_silu(torch::Tensor a, torch::Tensor b, torch::Tensor out);
+void mod_compact(torch::Tensor r0, torch::Tensor r1, torch::Tensor r2, torch::Tensor r3, int64_t mask, int64_t count,
+                 torch::Tensor out);
 """
 _mod = None
 
@@ -291,6 +541,7 @@ def get():
     if _mod is None:
         from torch.utils.cpp_extension import load_inline
         _mod = load_inline("quant_cuda", cpp_sources=_PROTOTYPES, cuda_sources=_SRC,
-                           functions=["quantize_rows", "quantize_heads", "ln_quantize", "ln_modulate"],
+                           functions=["quantize_rows", "quantize_heads", "ln_quantize", "ln_modulate", "te_rms_norm",
+                                      "te_qkv", "te_silu_mul", "time_embed", "add_silu", "mod_compact"],
                            extra_cuda_cflags=["-O3", "-fmad=false"], extra_include_paths=[], verbose=False)
     return _mod
