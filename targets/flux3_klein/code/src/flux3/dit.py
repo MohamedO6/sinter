@@ -482,10 +482,11 @@ def fp32_modulation(mod: tuple[Tensor, Tensor, Tensor]) -> tuple[Tensor, ...]:
 
 class LazyModulation:
     """The tuple of fp32_modulation, made when an entry is first read. The blocks of a stream that take the compact
-    form of the same values, one row per segment, never read it: its full-size tensors are then not made."""
+    form of the same values, one row per segment, or the raw (shift, scale, gate), never read it: its full-size
+    tensors are then not made."""
 
-    def __init__(self, make) -> None:
-        self._make, self._made = make, None
+    def __init__(self, make, raw: tuple | None = None) -> None:
+        self._make, self._made, self.raw = make, None, raw  # raw: (shift, scale, gate) as the modulation made them
 
     def __getitem__(self, item):
         if self._made is None:
@@ -498,6 +499,58 @@ def layernorm_modulation(x: Tensor, scale: Tensor, shift: Tensor, fp32: tuple[Te
     if fp32 and normed.is_cuda and normed.dtype == torch.float32 and normed.numel() > 0:
         return _scale_shift(fp32[0], normed, fp32[1])
     return (1.0 + scale) * normed + shift
+
+
+_txt_off = False
+_modulate_ok: dict[int, bool] = {}  # width -> the kernel gave the bits of the separate kernels
+
+
+def _modulate_run(x: Tensor, shift: Tensor, scale: Tensor) -> Tensor:
+    out = torch.empty_like(x)
+    stride = lambda t: t.stride(0) if t.shape[0] == x.shape[0] else 0
+    _fp8._cuda.ln_modulate(x, shift, scale, out, stride(shift), stride(scale), 1e-6)
+    return out
+
+
+def layernorm_modulate(x: Tensor, shift: Tensor, scale: Tensor) -> Tensor | None:
+    """The bf16 cast of layernorm_modulation(x.float(), scale, shift), which a bf16 linear makes of it, by one kernel
+    from the bf16 x (M, 3072). shift and scale are bf16 with unit column stride and hold a row for every row of x, or
+    one row for all. None when the separate kernels are to be used. The kernel is compared with them once, outside a
+    graph capture, on this input and on random rows."""
+    if (_fp8._cuda is None or _txt_off or not x.is_cuda or x.dim() != 2 or x.dtype != torch.bfloat16 or not x.is_contiguous()
+            or x.shape[0] == 0 or x.shape[1] != 3072 or x.data_ptr() % 16):
+        return None
+    m, k = x.shape
+    for t in (shift, scale):
+        if (t.dtype != torch.bfloat16 or t.dim() != 2 or t.shape[1] != k or t.stride(1) != 1 or t.shape[0] not in (1, m)
+                or t.stride(0) % 8 or t.data_ptr() % 16):
+            return None
+    known = _modulate_ok.get(k)
+    if known is False or (known is None and torch.cuda.is_current_stream_capturing()):
+        return None
+    if known is None:
+        _modulate_ok[k] = False
+        try:
+            generator = torch.Generator(device=x.device).manual_seed(k)
+            rand = lambda *shape: torch.randn(*shape, device=x.device, generator=generator)
+            probes = [(x, shift, scale),
+                      ((rand(4096, k) * 3 + 5).bfloat16(), rand(4096, k).bfloat16(), rand(4096, k).bfloat16()),
+                      ((rand(4096, k) * 0.05 - 2).bfloat16(), (rand(1, k) * 4).bfloat16(), (rand(1, k) * 0.5).bfloat16()),
+                      ((rand(4099, k) * torch.pow(10.0, 4.0 * rand(4099, 1).clamp(-1, 1))).bfloat16(), rand(4099, k).bfloat16(),
+                       (rand(4099, k) * 0.3).bfloat16())]
+            differ = []
+            for px, psh, psc in probes:
+                normed = F.layer_norm(px.float(), (k,), eps=1e-6)
+                want = _scale_shift((1.0 + psc).float().expand_as(normed), normed, psh.float().expand_as(normed)).to(torch.bfloat16)
+                differ.append(int((want.view(torch.int16) != _modulate_run(px, psh, psc).view(torch.int16)).sum()))
+            _modulate_ok[k] = not any(differ)
+            if any(differ):
+                print(f"layer-norm modulation kernel not used: values that differ from the separate kernels {differ}", flush=True)
+        except Exception as error:
+            print(f"layer-norm modulation kernel disabled: {error!r}", flush=True)
+        if not _modulate_ok[k]:
+            return None
+    return _modulate_run(x, shift, scale)
 
 
 def _gain(scale: Tensor, rows: int) -> tuple[Tensor, ...]:
@@ -629,7 +682,11 @@ class LastLayer(nn.Module):
     def forward(self, x: Tensor, vec: Tensor) -> Tensor:
         shift, scale = self.adaLN_modulation(vec).chunk(2, dim=-1)
         fp32 = ()
-        if shift.shape[0] != x.shape[0]:  # one modulation for all rows
+        one = shift.shape[0] != x.shape[0]  # one modulation for all rows
+        modulated = layernorm_modulate(x, shift[:1] if one else shift, scale[:1] if one else scale)
+        if modulated is not None:
+            return self.linear(modulated)
+        if one:
             if not _glue_off:  # its fp32 form, made on one row, for the fused kernel of layernorm_modulation
                 fp32 = tuple(t.expand(x.shape[0], -1) for t in ((1.0 + scale[:1]).float(), shift[:1].float()))
             shift, scale = shift[:1].expand(x.shape[0], -1), scale[:1].expand(x.shape[0], -1)
@@ -809,7 +866,12 @@ _epi = None  # flux3.epilogues, or False when it cannot be imported
 _qk_checked: dict[tuple[bool, bool], bool] = {}
 _v_checked: bool | None = None
 _rope_tables: list[tuple[Tensor, Tensor]] = []
-_qk_off = _v_off = _pad_off = _glue_off = False
+# From this many rows the gated residual is faster inside the attn_out and mlp_out GEMMs than as a kernel after them.
+RES_QUACK_ROWS = 2048
+_res_checked: dict[tuple[int, int], bool] = {}  # by the count of segments and the tile width
+_res_masks: dict[tuple, tuple[Tensor, ...]] = {}
+_res_gates: list[tuple[Tensor, Tensor]] = []
+_qk_off = _v_off = _pad_off = _glue_off = _res_off = False
 
 
 def _epilogues():
@@ -919,6 +981,65 @@ def _quack_v(q: Tensor, row_scale: Tensor, linear: FP8Linear) -> Tensor | None:
     return run()
 
 
+def _quack_residual(x: Tensor, compact: tuple, attn: tuple[Tensor, Tensor], hidden: tuple[Tensor, Tensor],
+                    attn_out: FP8Linear, mlp_out: FP8Linear) -> bool:
+    """x + gate * (attn_out + mlp_out) written into x: each of the two CuTe-DSL GEMMs on the quantized pairs attn and
+    hidden applies the row and column scales and the gate of compact to its fp32 accumulator and adds the bf16 result
+    to x in its store. x is rounded after each of the two terms, where the kernel after two raw GEMMs rounds their sum:
+    the first use of each kernel must be as close to the fp32 sum as that kernel is. False when not run."""
+    gate, segs = compact[2], compact[3]
+    m, terms = x.shape[0], gate.shape[0]
+    epi = _epilogues()
+    if _res_off or not epi or m < RES_QUACK_ROWS or not 1 <= terms <= 3:
+        return False
+    config = epi.gated_config(m, x.shape[1], torch.cuda.get_device_properties(x.device).multi_processor_count)
+    checked = (terms, config.tile_n)
+    known = _res_checked.get(checked)
+    key = (m, segs, x.device)
+    masks = _res_masks.get(key)
+    if known is False or ((known is None or masks is None) and torch.cuda.is_current_stream_capturing()):
+        return False
+    if masks is None:  # the 0/1 column of each segment, made in an eager call
+        r = torch.arange(m, device=x.device)
+        index = (r >= segs[0]).long() + (r >= segs[1]).long() + (r >= segs[2]).long()
+        masks = _res_masks[key] = tuple((index == j).float() for j in range(terms))
+    rows = next((made for seen, made in _res_gates if seen is gate), None)
+    if rows is None:  # every block of a stream gets the same gate: its fp32 rows are made once
+        rows = gate.float().contiguous()
+        _res_gates.append((gate, rows))
+        del _res_gates[:-2]
+    ops = {f"g{j + 1}": rows[j] for j in range(terms)}
+    if terms > 1:
+        ops.update({f"m{j + 1}": masks[j] for j in range(terms)})
+
+    def run():
+        for (q, scale), linear in ((attn, attn_out), (hidden, mlp_out)):
+            epi.GATED[terms](q, linear.weight.T, None, out={"D": x}, add_to_output=True, config=config, tuned=False,
+                             dynamic_scheduler=False, rs=scale.view(-1), sw=linear.weight_scale, **ops)
+    if known is None:
+        before = x.clone()
+        try:
+            a_raw, b_raw = attn_out.forward_raw(attn[0]), mlp_out.forward_raw(hidden[0])
+            want = torch.empty_like(x)
+            _gated_residual_raw_kernel[(m, x.shape[1] // 1024)](
+                x, gate, a_raw, b_raw, attn[1], hidden[1], attn_out.weight_scale, mlp_out.weight_scale, want,
+                gate.stride(0), *segs, K=x.shape[1], BLOCK=1024, num_warps=4, enable_fp_fusion=False)
+            full = sum(k[:, None] * g[None, :] for k, g in zip(masks, rows))
+            exact = x.float() + full * (a_raw.float() * attn[1] * attn_out.weight_scale
+                                        + b_raw.float() * hidden[1] * mlp_out.weight_scale)
+            run()
+            ok = bool(((x.float() - exact).abs().mean() <= 2.0 * (want.float() - exact).abs().mean()).item())
+        except Exception as error:
+            ok = False
+            print(f"quack gated residual disabled: {error!r}", flush=True)
+        _res_checked[checked] = ok
+        if not ok:
+            x.copy_(before)
+        return ok
+    run()
+    return True
+
+
 def triton_pow2(n: int) -> int:
     return 1 << (n - 1).bit_length()
 
@@ -955,6 +1076,70 @@ def _silu_mul_bf16(mlp: Tensor) -> Tensor | None:
     return run(mlp)
 
 
+if _triton is not None:
+    # _norm_rope_fused_kernel for q and k at once, read where one GEMM on the stacked weights of a bf16 block wrote
+    # them: row pos of a bf16 buffer with `stride` int32 per row holds the H heads of q, then the H heads of k. s holds
+    # the QK-norm weight of q, then that of k. The result is (rows, 2 H, P) int32: q and k of a row side by side.
+    @_triton.jit
+    def _qk_norm_rope_kernel(w_ptr, s_ptr, f_ptr, out_ptr, stride, H, HP: tl.constexpr, P: tl.constexpr):
+        pos = tl.program_id(0)
+        first = tl.program_id(1) * HP
+        hh = (first + tl.arange(0, HP))[:, None]
+        pp = tl.arange(0, P)[None, :]
+        w = tl.load(w_ptr + pos * stride + hh * P + pp).to(tl.uint32, bitcast=True)
+        sb = s_ptr + (first // H) * (2 * P)
+        s0 = tl.load(sb + pp * 2)
+        s1 = tl.load(sb + pp * 2 + 1)
+        fb = f_ptr + pos * P * 4 + pp * 4
+        f00, f01, f10, f11 = tl.load(fb), tl.load(fb + 1), tl.load(fb + 2), tl.load(fb + 3)
+        x0 = (w << 16).to(tl.float32, bitcast=True)
+        x1 = (w & 0xFFFF0000).to(tl.float32, bitcast=True)
+        q0 = tl.reshape(x0 * x0, [HP, P // 2, 2])
+        q1 = tl.reshape(x1 * x1, [HP, P // 2, 2])
+        a, c = tl.split(q0)
+        b, d = tl.split(q1)
+        t = ((a + b) + c) + d  # (HP, 32): lane l holds elements 4l .. 4l + 3
+        t = tl.reshape(t, [HP, 2, 16])
+        t = tl.permute(t, (0, 2, 1))
+        lo, hi = tl.split(t)
+        t = lo + hi
+        t = tl.reshape(t, [HP, 2, 8])
+        t = tl.permute(t, (0, 2, 1))
+        lo, hi = tl.split(t)
+        t = lo + hi
+        t = tl.reshape(t, [HP, 2, 4])
+        t = tl.permute(t, (0, 2, 1))
+        lo, hi = tl.split(t)
+        t = lo + hi
+        t = tl.reshape(t, [HP, 2, 2])
+        t = tl.permute(t, (0, 2, 1))
+        lo, hi = tl.split(t)
+        t = lo + hi
+        t = tl.reshape(t, [HP, 2, 1])
+        t = tl.permute(t, (0, 2, 1))
+        lo, hi = tl.split(t)
+        t = lo + hi  # (HP, 1)
+        r = tl.math.rsqrt(t * 0.0078125 + 1e-6)
+        a = (x0 * r) * s0
+        b = (x1 * r) * s1
+        o0 = f00 * a + f01 * b
+        o1 = f10 * a + f11 * b
+        lo = o0.to(tl.bfloat16).to(tl.uint16, bitcast=True).to(tl.uint32)
+        hi = o1.to(tl.bfloat16).to(tl.uint16, bitcast=True).to(tl.uint32)
+        tl.store(out_ptr + pos * (2 * H * P) + hh * P + pp, (lo | (hi << 16)).to(tl.int32, bitcast=True))
+
+    # silu(gate_in) * up as the bf16 kernels of aten::silu and aten::mul give it (the silu rounded to bf16, then the
+    # product), for gate_in and up at two places of a bf16 buffer whose rows are g_stride and u_stride apart.
+    @_triton.jit
+    def _silu_mul_rows_kernel(g_ptr, u_ptr, out_ptr, g_stride, u_stride, K: tl.constexpr, BLOCK: tl.constexpr):
+        row = tl.program_id(0).to(tl.int64)
+        cols = tl.program_id(1) * BLOCK + tl.arange(0, BLOCK)
+        x = tl.load(g_ptr + row * g_stride + cols).to(tl.float32)
+        y = tl.load(u_ptr + row * u_stride + cols).to(tl.float32)
+        s = tl.fdiv(x, 1.0 + tl.exp(-x)).to(tl.bfloat16).to(tl.float32)
+        tl.store(out_ptr + row * K + cols, (s * y).to(tl.bfloat16))
+
+
 class Block(nn.Module):
     def __init__(self, hidden: int, heads: int, mlp_ratio: float):
         super().__init__()
@@ -968,7 +1153,7 @@ class Block(nn.Module):
         self.mlp_out = nn.Linear(mlp_hidden, hidden, bias=False)
         self.norm = QKNorm(hidden // heads)
         self.mlp_interleaved = False  # mlp_in rows reordered to (gate_in[0], up[0], gate_in[1], up[1], ...)
-        for name in ("qk_weight", "qk_scale", "qk_norm"):  # see merge_qk
+        for name in ("qk_weight", "qk_scale", "qk_norm", "in_weight", "in_norm"):  # see merge_qk and merge_in
             self.register_buffer(name, None, persistent=False)
 
     def merge_qk(self) -> None:
@@ -986,6 +1171,90 @@ class Block(nn.Module):
         norms = (self.norm.query_norm.scale, self.norm.key_norm.scale)
         self.qk_norm = torch.cat([s.detach().float().repeat(self.heads) for s in norms]).contiguous()
 
+    def merge_in(self) -> None:
+        """Stores the bf16 weights of q_proj, k_proj, v_proj and mlp_in of a block of plain linears (the text blocks) as
+        one (5 * hidden + ..., hidden) weight, which the four linears then view, and the two QK-norm weights as one
+        (2, 64, 2) fp32 table: one GEMM on the modulated input makes the four products (see _forward_bf16)."""
+        linears = (self.q_proj, self.k_proj, self.v_proj, self.mlp_in)
+        if (self.in_weight is not None or any(type(p) is not nn.Linear or p.bias is not None for p in linears)
+                or any(p.weight.dtype != torch.bfloat16 or not p.weight.is_cuda or p.in_features != self.q_proj.in_features
+                       for p in linears)
+                or not self.q_proj.out_features == self.k_proj.out_features == self.v_proj.out_features == self.heads * 128
+                or self.mlp_in.out_features % 2048):
+            return
+        self.in_weight = torch.cat([p.weight.detach() for p in linears])
+        start = 0
+        for p in linears:
+            p.weight = nn.Parameter(self.in_weight[start:start + p.out_features], requires_grad=False)
+            start += p.out_features
+        norms = (self.norm.query_norm.scale, self.norm.key_norm.scale)
+        self.in_norm = torch.stack([n.detach().float().reshape(64, 2) for n in norms]).contiguous()
+
+    def _forward_bf16(self, x: Tensor, freqs: Tensor, bounds: list[tuple[int, int]], mod) -> Tensor | None:
+        """forward of a block of bf16 linears on one sample, with the kernels between its GEMMs fused: the layer norm
+        with its modulation as one kernel that writes bf16, one GEMM for q, k, v and mlp_in (merge_in), the QK-norm
+        and the rotation of q and k as one kernel, silu(gate_in) * up as one, the gated residual as one. Each gives the
+        bits of the kernels it replaces. None when not run; the first call of a block on a row count is an eager one
+        and compares the result with that of the separate kernels."""
+        global _txt_off
+        rows, k = x.shape[0], x.shape[-1]
+        if (_txt_off or _triton is None or self.in_weight is None or not x.is_cuda or x.dim() != 2 or rows == 0
+                or x.dtype != torch.bfloat16 or not x.is_contiguous() or k != self.in_weight.shape[1] or k % 1024
+                or len(bounds) != 1 or bounds[0] != (0, rows)
+                or type(self.attn_out) is not nn.Linear or type(self.mlp_out) is not nn.Linear
+                or self.attn_out.weight.dtype != torch.bfloat16 or self.mlp_out.weight.dtype != torch.bfloat16
+                or freqs.shape != (1, 1, rows, 64, 2, 2) or freqs.dtype != torch.float32 or not freqs.is_contiguous()):
+            return None
+        checked = self.__dict__.setdefault("_bf16_checked", {})
+        known = checked.get(rows)
+        if known is False or (known is None and torch.cuda.is_current_stream_capturing()):
+            return None
+        shift, scale, gate = mod.raw if isinstance(mod, LazyModulation) and mod.raw is not None else (mod[0], mod[1], mod[2])
+        if gate.shape != x.shape or gate.dtype != torch.bfloat16:
+            return None
+
+        def run() -> Tensor | None:
+            x_mod = layernorm_modulate(x, shift, scale)
+            if x_mod is None:
+                return None
+            heads, n = self.heads, self.heads * 128
+            merged = F.linear(x_mod, self.in_weight)  # q, k, v, gate_in, up side by side
+            packed = torch.empty(rows, 2 * heads, 64, dtype=torch.int32, device=x.device)
+            _qk_norm_rope_kernel[(rows, 2 * heads // 4)](merged.view(torch.int32), self.in_norm, freqs[0, 0], packed,
+                                                         merged.shape[1] // 2, heads, HP=4, P=64, num_warps=1,
+                                                         enable_fp_fusion=False)
+            halves = packed.view(torch.bfloat16).view(1, rows, 2, heads, 128)
+            q, key = halves[:, :, 0].transpose(1, 2), halves[:, :, 1].transpose(1, 2)
+            v = merged[:, 2 * n:3 * n].view(1, rows, heads, 128).transpose(1, 2)
+            attn = packed_attention(q, key, v, bounds, None)
+            gate_in, up = merged[:, 3 * n:].chunk(2, dim=-1)
+            hidden = torch.empty(rows, up.shape[1], dtype=torch.bfloat16, device=x.device)
+            _silu_mul_rows_kernel[(rows, up.shape[1] // 1024)](gate_in, up, hidden, gate_in.stride(0), up.stride(0),
+                                                               K=up.shape[1], BLOCK=1024, num_warps=4, enable_fp_fusion=False)
+            i16 = torch.int16
+            return _gated_residual(x.view(i16), gate.view(i16), self.attn_out(attn).view(i16),
+                                   self.mlp_out(hidden).view(i16)).view(torch.bfloat16)
+        if known is None:
+            ok = False
+            try:
+                got = run()
+                if got is not None:
+                    _txt_off = True
+                    try:
+                        want = self(x, freqs, bounds, mod)
+                    finally:
+                        _txt_off = False
+                    differ = int((want.view(torch.int16) != got.view(torch.int16)).sum())
+                    ok = differ == 0
+                    if differ:
+                        print(f"fused bf16 block not used on {rows} rows: {differ} of {want.numel()} values differ from "
+                              f"the separate kernels", flush=True)
+            except Exception as error:
+                print(f"fused bf16 block disabled on {rows} rows: {error!r}", flush=True)
+            checked[rows] = ok
+            return got if ok else None
+        return run()
+
     def interleave_mlp(self) -> None:
         """Reorders the rows of an FP8 mlp_in so that each (gate_in, up) pair of its output is adjacent: one int32 of
         the output is then one pair, and a contiguous kernel reads it. An output column does not depend on its place."""
@@ -997,7 +1266,9 @@ class Block(nn.Module):
         linear.weight_scale = linear.weight_scale.view(2, n // 2).T.reshape(n).contiguous()
         self.mlp_interleaved = True
 
-    def forward(self, x: Tensor, freqs: Tensor, bounds: list[tuple[int, int]], mod: tuple[Tensor, Tensor, Tensor], compact: tuple | None = None) -> Tensor:
+    def forward(self, x: Tensor, freqs: Tensor, bounds: list[tuple[int, int]], mod: tuple[Tensor, Tensor, Tensor], compact: tuple | None = None,
+                own: bool = False) -> Tensor:
+        """own: no one else reads x, so the result may be written into it."""
         split = lambda t: t.reshape(1, t.shape[0], self.heads, -1).transpose(1, 2)  # L (H D) -> 1 H L D
         projections = (self.q_proj, self.k_proj, self.v_proj, self.mlp_in)
         if all(isinstance(p, FP8Linear) for p in projections) and x.shape[0] > 0:
@@ -1029,6 +1300,9 @@ class Block(nn.Module):
                 mlp = self.mlp_in.forward_raw(shared[0]) if raw_ok else self.mlp_in(x_mod, shared)
             mlp_raw = raw_ok
         else:
+            out = self._forward_bf16(x, freqs, bounds, mod)
+            if out is not None:
+                return out
             x_mod = layernorm_modulation(x, mod[1], mod[0], mod[3:])
             q_raw, k_raw, v_raw, mlp = (p(x_mod) for p in projections)
             mlp_raw = False
@@ -1077,6 +1351,8 @@ class Block(nn.Module):
                 and self.attn_out.in_features % 256 == 0 and self.mlp_out.in_features % 256 == 0
                 and attn[0].shape[0] == x.shape[0] and compact[2].stride(1) == 1 and compact[2].is_contiguous()
                 ):
+            if own and _quack_residual(x, compact, attn, fused_q, self.attn_out, self.mlp_out):
+                return x
             a_raw = self.attn_out.forward_raw(attn[0])
             b_raw = self.mlp_out.forward_raw(fused_q[0])
             out = torch.empty_like(x)
@@ -1280,7 +1556,9 @@ class DiT(nn.Module):
                 early_compact[m] = (one[0], one[1], one[2], (1 << 30,) * 3) + _gain(one[1], total + grow[m])
             else:
                 grow[m] = 0
-                early[m] = fp32_modulation(e)
+                # a block of bf16 linears reads the (shift, scale, gate) of e: the fp32 forms are then not made
+                lazy = m == "text" and not _txt_off and self.txt_mode_blocks[0].in_weight is not None
+                early[m] = LazyModulation(lambda e=e: fp32_modulation(e), e) if lazy else fp32_modulation(e)
             single[m] = self.single_stream_modulations[mod_key(m)](vec[m])
         x, freqs = {}, {}
         for m in active:
@@ -1296,10 +1574,11 @@ class DiT(nn.Module):
             for m in ("image", "image_cond"):
                 if m not in active:
                     continue
-                x[m] = self.content_mode_blocks[m][d](x[m], freqs[m], packed.mode_indices[m], early[m], early_compact.get(m))
+                x[m] = self.content_mode_blocks[m][d](x[m], freqs[m], packed.mode_indices[m], early[m], early_compact.get(m),
+                                                      x[m] is not static.get(("in", m)))
             if "text" in active:
                 x["text"] = self.txt_mode_blocks[d](x["text"], freqs["text"], packed.mode_indices["text"], early["text"],
-                                                    early_compact.get("text"))
+                                                    early_compact.get("text"), x["text"] is not static.get(("in", "text")))
 
         chunks, mods, bounds, placement, offset = [], ([], [], []), [], [], 0
         for s in range(packed.num_samples):
@@ -1333,7 +1612,7 @@ class DiT(nn.Module):
         full = lambda parts=mods: fp32_modulation(tuple(torch.cat(c) for c in parts))
         mods = full() if compact is None or _glue_off else LazyModulation(full)
         for block in self.single_blocks:
-            h = block(h, freqs_sm, bounds, mods, compact)
+            h = block(h, freqs_sm, bounds, mods, compact, True)  # h is the copy that torch.cat made
 
         image = torch.empty_like(x["image"][:data["image"].shape[0]])
         for m, a, b, start in placement:
