@@ -92,25 +92,33 @@ class Pipeline:
         dit = self.dit(model)
         cond = self.encode_references(references)
         h, w = latent_shape(height, width)
-        noise = self.start(width, height, seed)
+        # The text encoder is launched first: the GPU runs it while the CPU draws the noise.
+        text = self.text_encoder.encode(prompt) if dit.flow_map else None
         ids = latent_ids(h, w, self.device)
+        noise = self.start(width, height, seed)
         image = (noise, scaled_ids(ids))
 
         schedule = timesteps(steps, alpha)
         if dit.flow_map:
-            packed = pack([[self.text_encoder.encode(prompt), cond, image]])
+            packed = pack([[text, cond, image]])
             tokens = denoise_flow_map(dit, packed, schedule)
         else:
             text = [self.text_encoder.encode(""), self.text_encoder.encode(prompt)]
             packed = pack([[text[0], cond, image], [text[1], cond, image]])
             tokens = denoise(dit, packed, schedule, guidance)
-        return to_pil(self.autoencoder.decode(tokens, ids))
+        return to_pil(self.autoencoder.decode(tokens, ids, (h, w)))
 
     def start(self, width: int, height: int, seed: int) -> Tensor:
         """The seeded noise: the image tokens before the first step."""
         h, w = latent_shape(height, width)
         noise = torch.randn((h * w, IN_CHANNELS["image"]), generator=torch.Generator().manual_seed(seed))
-        return noise.to(torch.bfloat16).float().to(self.device)  # bf16 values, fp32 state across the Euler steps
+        noise = noise.to(torch.bfloat16).float()  # bf16 values, fp32 state across the Euler steps
+        if str(self.device).startswith("cuda"):
+            try:  # from pinned memory the upload does not wait for the kernels that the GPU is running
+                return noise.pin_memory().to(self.device, non_blocking=True)
+            except RuntimeError:
+                pass
+        return noise.to(self.device)
 
     def step(self, model: str, prompt: str, width: int, height: int, steps: int, state: Tensor, index: int,
              alpha: float = 16.0) -> Tensor:
@@ -124,7 +132,7 @@ class Pipeline:
     def decode(self, state: Tensor, width: int, height: int) -> Image.Image:
         """The image of the tokens after the last step."""
         h, w = latent_shape(height, width)
-        return to_pil(self.autoencoder.decode(state, latent_ids(h, w, self.device)))
+        return to_pil(self.autoencoder.decode(state, latent_ids(h, w, self.device), (h, w)))
 
     def encode_references(self, references: list[Image.Image]) -> tuple[Tensor, Tensor] | None:
         if not references:
