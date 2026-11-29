@@ -51,7 +51,9 @@ A change may take more than one iteration. See `continue` below.
 1. Start from the profile on this page. Find where this model spends its time, and think of a change for that.
 2. Then use `.harness/bin/kb` and the web. The techniques page lists what other people tried on other models and
    GPUs, and most of its entries have no measurement on this model. Treat it as a list of leads. The best change
-   may be one that no page names.
+   may be one that no page names. The knowledge base is a snapshot, and it has no page on how others run this
+   model: what its maker, the GPU vendor and other groups have published about running this model fast on this
+   GPU, and the source of their implementations, is only on the web.
 3. Look at the attempts so far. If they are all of one kind, try a different kind.
 4. Small edits that gain about 1% run out. A change that removes a large share of the time may need several
    iterations: see the section on projects below.
@@ -356,7 +358,9 @@ attention implementation. A project gives one such change up to {project_steps} 
 
 1. Read the profile on this page. Find where the time goes, in seconds and as a share of the whole.
 2. Read the code, the attempts (`.harness/bin/kb attempts`, `.harness/bin/kb diff <attempt id>`), the knowledge base
-   and the web.
+   and the web. The knowledge base is a snapshot, and it has no page on how others run this model: what its maker,
+   the GPU vendor and other groups have published about running this model fast on this GPU, and the source of
+   their implementations, is only on the web.
 3. Write a ranked list of {fewest} to {most} directions, the most promising first, to the file `{file}` in this
    folder. Use this form for each direction:
 
