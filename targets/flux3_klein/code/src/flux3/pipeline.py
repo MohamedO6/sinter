@@ -112,13 +112,7 @@ class Pipeline:
         """The seeded noise: the image tokens before the first step."""
         h, w = latent_shape(height, width)
         noise = torch.randn((h * w, IN_CHANNELS["image"]), generator=torch.Generator().manual_seed(seed))
-        noise = noise.to(torch.bfloat16).float()  # bf16 values, fp32 state across the Euler steps
-        if str(self.device).startswith("cuda"):
-            try:  # from pinned memory the upload does not wait for the kernels that the GPU is running
-                return noise.pin_memory().to(self.device, non_blocking=True)
-            except RuntimeError:
-                pass
-        return noise.to(self.device)
+        return noise.to(torch.bfloat16).float().to(self.device)  # bf16 values, fp32 state across the Euler steps
 
     def step(self, model: str, prompt: str, width: int, height: int, steps: int, state: Tensor, index: int,
              alpha: float = 16.0) -> Tensor:
