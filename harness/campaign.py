@@ -23,7 +23,7 @@ from pathlib import Path
 from harness import agent, kb, strategy, workspace
 from harness.adapter import practice_cases
 from harness.briefing import briefing, strategy_briefing
-from harness.config import (HANDOFF_CHARS, HANDOFFS_SHOWN, PROJECT_MISSES, QUICK_REPEATS, SCRATCH_IDLE_S, SCRATCH_RUNS_PER_ITERATION,
+from harness.config import (HANDOFF_CHARS, HANDOFFS_SHOWN, PROJECT_MISSES, QUICK_REPEATS, SCRATCH_RUNS_PER_ITERATION,
                             SCRATCH_SECONDS, STEPS_PER_CHANGE, STEPS_PER_PROJECT, STRATEGY_EVERY,
                             TESTS_PER_ITERATION)
 from harness.evaluation import evaluation_job, limits, read_result
@@ -712,11 +712,6 @@ class Campaign:
         except Exception as error:
             print(f"could not record ${run.dollars:.2f} of scratch spend: {error!r}", flush=True)
 
-    def end_scratch(self, idle_s: float = 0.0) -> None:
-        """Ends the GPU sandbox of the scratch runs after ``idle_s`` seconds with none, and pays for what is left."""
-        if run := self.runner.close_scratch(idle_s):
-            self.charge_scratch(run, f"scratch/{self.state['target']}/{new_id()}-idle")
-
     def note(self, arguments: list[str]) -> tuple[str, int]:
         text = " ".join(arguments).strip()
         if not self.submitted or not text or len(text) > 600:
@@ -880,7 +875,6 @@ class Campaign:
         """Answers the agent's commands until its session ends, or until the deadline."""
         while process.poll() is None and time.time() < deadline:
             self.serve()
-            self.end_scratch(SCRATCH_IDLE_S)
             if self.submitted and deadline > time.time() + GRACE_S:
                 deadline = time.time() + GRACE_S
             time.sleep(0.3)
@@ -888,7 +882,6 @@ class Campaign:
             process.terminate()
             process.wait()
         self.serve()
-        self.end_scratch()
 
     def nudge(self, report: dict, deadline: float) -> str:
         """The message that resumes a session that ended with nothing: in an ordinary iteration no verdict, no

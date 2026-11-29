@@ -3,7 +3,7 @@
 A runner takes jobs for ``harness.gpu.evaluate``. The ``arms`` of a job name local folders of inference code.
 It also runs the agent's scripts (``harness.gpu.scratch``). Its ``scratch`` returns the result and the paid run, and
 the caller records the spend. The scripts of one campaign share a home folder that outlives their sandboxes: on Modal
-a volume of the campaign (``scratch_volume``), on this machine a folder (``LocalRunner.home``). Only the agent's own
+an archive on a volume of the campaign (``scratch_volume``), on this machine a folder (``LocalRunner.home``). Only the agent's own
 scripts ever see it, so it holds nothing about a hidden case.
 """
 
@@ -20,7 +20,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from harness.adapter import TARGETS
-from harness.config import AWS_KEYS, GPU_DOLLARS_PER_SECOND, MODAL_APP, ROOT, SCRATCH_IDLE_S, WEIGHTS_VOLUME
+from harness.config import AWS_KEYS, GPU_DOLLARS_PER_SECOND, MODAL_APP, ROOT, WEIGHTS_VOLUME
 from harness.gpu.scratch import run as run_script
 from harness.records import record_spend
 from harness.store import open_store
@@ -37,6 +37,19 @@ class Run:
 def scratch_volume(campaign: str) -> str:
     """The Modal volume that holds the home folder of the scratch runs of a campaign."""
     return f"scratch-{campaign}"
+
+
+# The home folder of the scripts is on the sandbox's own disk, and the volume keeps it as one archive. Tools such as
+# ninja compare the times of files to the nanosecond, and the volume changes the time of a file a little after it is
+# written; the archive keeps the exact times. It is written again only when the home was restored and a file of it
+# changed, and replaced only when it is complete; ``sync`` commits it before the sandbox ends.
+LIST_HOME = "find /scratch/home -printf '%P %s %T@\\n' | sort"
+RESTORE_HOME = ("mkdir -p /scratch/home /scratch/harness && tar -xf /scratch/harness.tar -C /scratch/harness && "
+                "{ [ ! -f /scratch/kept/home.tar ] || tar -xpf /scratch/kept/home.tar -C /scratch/home; } && "
+                f"{LIST_HOME} > /scratch/run/home.list")
+SAVE_HOME = (f"[ ! -f /scratch/run/home.list ] || {LIST_HOME} | cmp -s - /scratch/run/home.list || "
+             "{ tar --format=posix -cf /scratch/kept/home.tar.part -C /scratch/home . && "
+             "mv /scratch/kept/home.tar.part /scratch/kept/home.tar && sync /scratch/kept; }")
 
 
 def runtime(target: str) -> dict:
@@ -93,9 +106,6 @@ class LocalRunner:
         seconds = time.time() - start
         return result, Run(self.gpu, seconds, seconds * GPU_DOLLARS_PER_SECOND[self.gpu], "")
 
-    def close_scratch(self, idle_s: float = 0.0) -> None:
-        return None
-
 
 def tar_bytes(folder: Path, keep=lambda path: True) -> bytes:
     buffer = io.BytesIO()
@@ -118,7 +128,6 @@ class ModalRunner:
     def __init__(self, target: str, store: str, gpu: str | None = None, timeout_s: int = 1800):
         self.target, self.store, self.timeout_s = target, store, timeout_s
         self.gpu = gpu or runtime(target)["gpu"]
-        self.box, self.box_runs, self.paid_until, self.used = None, 0, 0.0, 0.0  # the sandbox of the scripts
 
     def image(self):
         import modal
@@ -228,74 +237,52 @@ class ModalRunner:
                 print(f"could not stop sandbox {sandbox.object_id}: {error!r}. It stops on its own when the jobs end.")
         return run
 
-    # The agent's scripts. One sandbox serves them while they come often, and the time since the last charge is
-    # charged after each script and when the sandbox ends.
-
-    def charge(self) -> Run:
-        now = time.time()
-        seconds, self.paid_until = now - self.paid_until, now
-        return Run(self.gpu, seconds, seconds * GPU_DOLLARS_PER_SECOND[self.gpu], "")
-
-    def open_box(self, campaign: str) -> None:
-        """A sandbox with the image and the GPU of an evaluation, the weights read-only, no secret, no network, and
-        the campaign's volume as the home folder of the scripts."""
-        import modal
-
-        self.paid_until = time.time()
-        home = modal.Volume.from_name(scratch_volume(campaign), create_if_missing=True, version=2)
-        box = modal.Sandbox.create(app=modal.App.lookup(MODAL_APP, create_if_missing=True), image=self.image(),
-                                   gpu=self.gpu, cpu=runtime(self.target).get("cpu"), timeout=3600,
-                                   idle_timeout=SCRATCH_IDLE_S + 60,  # in case the harness is gone
-                                   volumes={"/weights": modal.Volume.from_name(WEIGHTS_VOLUME).read_only(),
-                                            "/scratch/home": home},
-                                   env={"WEIGHTS_DIR": "/weights"}, block_network=True)
-        self.box = box
-        box.filesystem.make_directory("/scratch")
-        box.filesystem.write_bytes(harness_tar(self.target), "/scratch/harness.tar")
-        made = box.exec("bash", "-c", "mkdir -p /scratch/harness /scratch/home && "
-                                      "tar -xf /scratch/harness.tar -C /scratch/harness")
-        if made.wait():
-            raise RuntimeError(f"the sandbox of the scripts did not start: {made.stderr.read()[-2000:]}")
+    # The agent's scripts. Each runs in a sandbox of its own, which ends when the script ends: the agent works for
+    # minutes between scripts, and a sandbox kept for the next script would be paid for that time.
 
     def scratch(self, request: dict) -> tuple[dict, Run]:
-        """A failure of the sandbox is a result with ``harness_error``, so that its time is still charged."""
-        dead = self.box is not None and self.box.poll() is not None  # it ended on its own
-        if dead:
-            self.box = None
-        before = self.charge() if dead else Run(self.gpu, 0.0, 0.0, "")
+        """The whole life of the sandbox is paid. A failure of the sandbox is a result with ``harness_error``."""
+        start, box = time.time(), None
         try:
-            if self.box is None:
-                self.open_box(request["campaign"])
-            result = self.run_in_box(request)
+            box = self.open_box(request["campaign"])
+            result = self.run_in_box(box, request)
         except Exception as error:
             result = {"harness_error": repr(error)}
-        self.used = time.time()
-        run = (self.close_scratch() or self.charge()) if "harness_error" in result else self.charge()
-        return result, Run(self.gpu, before.seconds + run.seconds, before.dollars + run.dollars, "")
+        finally:
+            if box is not None:
+                try:
+                    box.terminate()
+                except Exception as error:
+                    print(f"could not stop sandbox {box.object_id}: {error!r}. It stops on its own when idle.")
+        seconds = time.time() - start
+        return result, Run(self.gpu, seconds, seconds * GPU_DOLLARS_PER_SECOND[self.gpu], "")
 
-    def run_in_box(self, request: dict) -> dict:
-        self.box_runs += 1
-        path = f"/scratch/{self.box_runs}"
-        files = self.box.filesystem
-        files.make_directory(path)
-        files.write_bytes(tar_bytes(Path(request["code"])), f"{path}/code.tar")
-        files.write_text(json.dumps(request | {"code": f"{path}/code", "home": "/scratch/home"}), f"{path}/request.json")
-        process = self.box.exec("bash", "-c", f"mkdir {path}/code && tar -xf {path}/code.tar -C {path}/code && "
-                                f"cd /scratch/harness && python -m harness.gpu.scratch {path}/request.json; "
-                                f"rm -rf {path}", timeout=int(request["seconds"]) + 300)
+    def open_box(self, campaign: str):
+        """A sandbox with the image and the GPU of an evaluation, the weights read-only, no secret, no network, and
+        the campaign's volume at ``/scratch/kept``."""
+        import modal
+
+        kept = modal.Volume.from_name(scratch_volume(campaign), create_if_missing=True, version=2)
+        box = modal.Sandbox.create(app=modal.App.lookup(MODAL_APP, create_if_missing=True), image=self.image(),
+                                   gpu=self.gpu, cpu=runtime(self.target).get("cpu"), timeout=3600,
+                                   idle_timeout=60,  # in case the harness is gone
+                                   volumes={"/weights": modal.Volume.from_name(WEIGHTS_VOLUME).read_only(),
+                                            "/scratch/kept": kept},
+                                   env={"WEIGHTS_DIR": "/weights"}, block_network=True)
+        box.filesystem.make_directory("/scratch/run")
+        box.filesystem.write_bytes(harness_tar(self.target), "/scratch/harness.tar")
+        return box
+
+    def run_in_box(self, box, request: dict) -> dict:
+        path = "/scratch/run"
+        box.filesystem.write_bytes(tar_bytes(Path(request["code"])), f"{path}/code.tar")
+        box.filesystem.write_text(json.dumps(request | {"code": f"{path}/code", "home": "/scratch/home"}),
+                                  f"{path}/request.json")
+        process = box.exec("bash", "-c", f"rm -rf {path}/code && mkdir {path}/code && tar -xf {path}/code.tar -C "
+                           f"{path}/code && {RESTORE_HOME} && cd /scratch/harness && python -m harness.gpu.scratch "
+                           f"{path}/request.json; {SAVE_HOME}", timeout=int(request["seconds"]) + 600)
         lines = process.stdout.read().strip().splitlines()
         process.wait()
         if not lines:
             raise RuntimeError(f"the script runner printed nothing: {process.stderr.read()[-2000:]}")
         return json.loads(lines[-1])
-
-    def close_scratch(self, idle_s: float = 0.0) -> Run | None:
-        """Ends the sandbox of the scripts when no script ran for ``idle_s`` seconds. The run is what is left to pay."""
-        if self.box is None or time.time() - self.used < idle_s:
-            return None
-        box, self.box = self.box, None
-        try:
-            box.terminate()
-        except Exception as error:
-            print(f"could not stop sandbox {box.object_id}: {error!r}. It stops on its own when idle.")
-        return self.charge()

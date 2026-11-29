@@ -1,7 +1,10 @@
+import io
 import json
+import sys
+from types import SimpleNamespace
 
 from harness.adapter import TARGETS
-from harness.runners import tool_commands
+from harness.runners import RESTORE_HOME, SAVE_HOME, ModalRunner, scratch_volume, tool_commands
 
 
 def test_the_kernel_tools_install_next_to_the_pinned_packages():
@@ -26,3 +29,64 @@ def test_every_kernel_tool_of_flux3_klein_is_pinned():
     for wanted in ("nvcc", "ninja", "nvidia-cutlass-dsl", "flash-attn-4", "quack-kernels"):
         assert wanted in names
     assert "g++" in tools["apt"]
+
+
+class FakeBox:
+    """A Modal sandbox that records what the runner asks of it and prints a script's result."""
+
+    def __init__(self, made: list, **settings):
+        self.settings, self.commands, self.files, self.ended = settings, [], {}, False
+        self.object_id = "sb-1"
+        self.filesystem = SimpleNamespace(make_directory=lambda path: None,
+                                          write_bytes=lambda data, path: self.files.__setitem__(path, data),
+                                          write_text=lambda text, path: self.files.__setitem__(path, text))
+        made.append(self)
+
+    def exec(self, *command, timeout=None):
+        self.commands.append(command)
+        printed = json.dumps({"exit_code": 0, "seconds": 0.1})
+        return SimpleNamespace(stdout=io.StringIO(printed + "\n"), stderr=io.StringIO(""), wait=lambda: 0)
+
+    def terminate(self):
+        self.ended = True
+
+
+def fake_modal(made: list):
+    volume = lambda name, **options: SimpleNamespace(name=name, options=options,
+                                                     read_only=lambda: SimpleNamespace(name=name, read_only=True))
+    return SimpleNamespace(App=SimpleNamespace(lookup=lambda *a, **k: "app"),
+                           Volume=SimpleNamespace(from_name=volume),
+                           Sandbox=SimpleNamespace(create=lambda **settings: FakeBox(made, **settings)))
+
+
+def test_each_script_has_a_sandbox_of_its_own_with_the_campaigns_home_and_no_network(tmp_path, monkeypatch):
+    made = []
+    monkeypatch.setitem(sys.modules, "modal", fake_modal(made))
+    runner = ModalRunner("fake", "store", gpu="L40S")
+    monkeypatch.setattr(runner, "image", lambda: "image")
+    monkeypatch.setattr("harness.runners.runtime", lambda target: {})  # the fake target has no image
+    (tmp_path / "try.py").write_text("print(1)\n")
+    request = {"target": "fake", "campaign": "fake-1", "code": str(tmp_path), "script": "try.py", "arguments": [],
+               "seconds": 30}
+    for _ in range(2):
+        result, paid = runner.scratch(request)
+        assert result["exit_code"] == 0 and paid.seconds > 0 and paid.gpu == "L40S"
+    assert len(made) == 2 and all(box.ended for box in made)  # no sandbox outlives its script
+    settings = made[1].settings
+    assert settings["block_network"] and "secrets" not in settings
+    assert settings["volumes"]["/scratch/kept"].name == scratch_volume("fake-1") == "scratch-fake-1"
+    assert settings["volumes"]["/weights"].read_only
+    command = made[1].commands[-1][-1]  # the home comes from the volume first and goes back to it last
+    assert command.index(RESTORE_HOME) < command.index("harness.gpu.scratch") < command.index(SAVE_HOME)
+    assert command.endswith("sync /scratch/kept; }")
+
+
+def test_a_sandbox_that_fails_is_ended_and_paid(tmp_path, monkeypatch):
+    made = []
+    monkeypatch.setitem(sys.modules, "modal", fake_modal(made))
+    runner = ModalRunner("fake", "store", gpu="L40S")
+    monkeypatch.setattr(runner, "image", lambda: "image")
+    monkeypatch.setattr("harness.runners.runtime", lambda target: {})  # the fake target has no image
+    monkeypatch.setattr(runner, "run_in_box", lambda box, request: 1 / 0)
+    result, paid = runner.scratch({"target": "fake", "campaign": "fake-1", "code": str(tmp_path)})
+    assert "ZeroDivisionError" in result["harness_error"] and made[0].ended and paid.seconds > 0

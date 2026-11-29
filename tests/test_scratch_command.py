@@ -11,7 +11,6 @@ from harness import workspace
 from harness.cli import main
 from harness.config import GPU_DOLLARS_PER_SECOND
 from harness.records import attempts, spend
-from harness.runners import Run
 
 SPY = '''import os, sys
 print(os.getuid(), sorted(key for key in os.environ if key.startswith(("AWS_", "HARNESS_"))))
@@ -100,14 +99,3 @@ def test_the_scripts_folder_is_ignored_by_git(campaign):
     (campaign.workspace / "scratch").mkdir()
     (campaign.workspace / "scratch" / "probe.py").write_text("print('ran')\n")
     assert workspace.is_clean(campaign.workspace)
-
-
-def test_the_time_left_when_the_scratch_sandbox_ends_is_paid(campaign):
-    left = [Run("B200", 30.0, 0.05, "")]
-    campaign.runner.close_scratch = lambda idle_s=0.0: left.pop() if left else None
-    campaign.end_scratch()
-    campaign.end_scratch()
-    (entry,) = spend(campaign.store)
-    assert entry["dollars"] == 0.05 and entry["what"][0].endswith("-idle")
-    assert campaign.state["gpu_dollars"] == campaign.state["scratch_dollars"] == 0.05
-    assert campaign.state["scratch_runs"] == 0 and campaign.state["scratch_seconds"] == 30.0

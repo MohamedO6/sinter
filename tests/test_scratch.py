@@ -70,7 +70,6 @@ def test_the_local_runner_runs_a_script_and_prices_its_time(tmp_path, monkeypatc
     result, paid = runner.scratch({"target": "fake", "campaign": "c1", "code": str(code), "script": "try.py",
                                    "arguments": [], "seconds": 30})
     assert result["stdout"] == "hello\n" and paid.dollars == pytest.approx(2 * paid.seconds) and paid.seconds > 0
-    assert runner.close_scratch() is None
 
 
 def test_the_compile_caches_of_the_kernel_tools_are_in_the_home_folder(tmp_path):

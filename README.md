@@ -28,8 +28,8 @@ After the quick stage, each arm makes one more image of the first kind that the 
 
 - It runs like the code under test in an arm: without the harness's secrets, as an unprivileged user, with no store and nothing about hidden cases in its sandbox. On Modal its sandbox has no network.
 - A script has 300 s (`SCRATCH_SECONDS`), and an iteration has 8 runs (`SCRATCH_RUNS_PER_ITERATION`).
-- The scripts of a campaign share a home folder, with the compile caches of the kernel tools, that lasts for the whole campaign. On Modal it is the volume `scratch-<campaign id>`, mounted at `/scratch/home` in the scratch sandbox only. It holds only what the agent's scripts wrote.
-- On Modal one sandbox serves the scripts of an iteration and ends after 90 s with none (`SCRATCH_IDLE_S`), or at the end of the iteration. Its whole time is paid, counts toward the GPU cap and goes to the spend records. With `--local` the script runs in a subprocess on this machine.
+- The scripts of a campaign share a home folder, with the compile caches of the kernel tools, that lasts for the whole campaign. On Modal the volume `scratch-<campaign id>` keeps it as one archive, which only the scratch sandbox mounts. It holds only what the agent's scripts wrote.
+- On Modal each script runs in a sandbox of its own, which ends when the script ends. The whole time of the sandbox, its start included, is paid, counts toward the GPU cap and goes to the spend records. With `--local` the script runs in a subprocess on this machine.
 
 A change may take several iterations. `continue <attempt id>` puts the files of an earlier attempt that was not kept back into the workspace. An iteration that ends with no verdict leaves its files as an attempt with the verdict `unfinished`. The attempts of one change count together as one evaluation with no kept change, and a change has at most four attempts.
 
