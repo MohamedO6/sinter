@@ -262,6 +262,7 @@ def campaign(args) -> None:
     print(f"stopped: {reason}")
     if args.max_iterations is None:
         current.finish()
+        current.runner.drop_scratch(current.state["id"])  # the campaign has ended: its scratch home is not needed
     print(evidence(current.state, current.store))
 
 

@@ -90,3 +90,5 @@ def test_the_scripts_of_one_campaign_share_a_home_folder_that_lasts(tmp_path):
     runner.scratch(request | {"script": "save.py"})
     assert runner.scratch(request | {"script": "read.py"})[0]["stdout"] == "True\n"
     assert runner.scratch(request | {"script": "read.py", "campaign": "c2"})[0]["stdout"] == "False\n"
+    runner.drop_scratch("c1")
+    assert not runner.home("c1").exists()

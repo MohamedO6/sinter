@@ -54,8 +54,9 @@ class FakeBox:
 def fake_modal(made: list):
     volume = lambda name, **options: SimpleNamespace(name=name, options=options,
                                                      read_only=lambda: SimpleNamespace(name=name, read_only=True))
+    deleted = lambda name, **options: made.append(("deleted", name, options))
     return SimpleNamespace(App=SimpleNamespace(lookup=lambda *a, **k: "app"),
-                           Volume=SimpleNamespace(from_name=volume),
+                           Volume=SimpleNamespace(from_name=volume, objects=SimpleNamespace(delete=deleted)),
                            Sandbox=SimpleNamespace(create=lambda **settings: FakeBox(made, **settings)))
 
 
@@ -90,3 +91,10 @@ def test_a_sandbox_that_fails_is_ended_and_paid(tmp_path, monkeypatch):
     monkeypatch.setattr(runner, "run_in_box", lambda box, request: 1 / 0)
     result, paid = runner.scratch({"target": "fake", "campaign": "fake-1", "code": str(tmp_path)})
     assert "ZeroDivisionError" in result["harness_error"] and made[0].ended and paid.seconds > 0
+
+
+def test_the_volume_of_an_ended_campaign_is_removed(monkeypatch):
+    made = []
+    monkeypatch.setitem(sys.modules, "modal", fake_modal(made))
+    ModalRunner("fake", "store", gpu="L40S").drop_scratch("fake-1")
+    assert made == [("deleted", "scratch-fake-1", {"allow_missing": True})]

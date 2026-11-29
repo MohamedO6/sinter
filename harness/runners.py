@@ -11,6 +11,7 @@ import io
 import json
 import os
 import shlex
+import shutil
 import subprocess
 import sys
 import tarfile
@@ -105,6 +106,10 @@ class LocalRunner:
         result = run_script(request | {"home": str(home)})
         seconds = time.time() - start
         return result, Run(self.gpu, seconds, seconds * GPU_DOLLARS_PER_SECOND[self.gpu], "")
+
+    def drop_scratch(self, campaign: str) -> None:
+        """Removes the home folder of the scratch runs of a campaign that has ended."""
+        shutil.rmtree(self.home(campaign), ignore_errors=True)
 
 
 def tar_bytes(folder: Path, keep=lambda path: True) -> bytes:
@@ -256,6 +261,12 @@ class ModalRunner:
                     print(f"could not stop sandbox {box.object_id}: {error!r}. It stops on its own when idle.")
         seconds = time.time() - start
         return result, Run(self.gpu, seconds, seconds * GPU_DOLLARS_PER_SECOND[self.gpu], "")
+
+    def drop_scratch(self, campaign: str) -> None:
+        """Removes the volume of the scratch runs of a campaign that has ended."""
+        import modal
+
+        modal.Volume.objects.delete(scratch_volume(campaign), allow_missing=True)
 
     def open_box(self, campaign: str):
         """A sandbox with the image and the GPU of an evaluation, the weights read-only, no secret, no network, and
