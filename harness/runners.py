@@ -2,7 +2,9 @@
 
 A runner takes jobs for ``harness.gpu.evaluate``. The ``arms`` of a job name local folders of inference code.
 It also runs the agent's scripts (``harness.gpu.scratch``). Its ``scratch`` returns the result and the paid run, and
-the caller records the spend. On Modal, one sandbox serves the scripts until ``close_scratch`` ends it.
+the caller records the spend. The scripts of one campaign share a home folder that outlives their sandboxes: on Modal
+a volume of the campaign (``scratch_volume``), on this machine a folder (``LocalRunner.home``). Only the agent's own
+scripts ever see it, so it holds nothing about a hidden case.
 """
 
 import io
@@ -30,6 +32,11 @@ class Run:
     seconds: float
     dollars: float
     log: str
+
+
+def scratch_volume(campaign: str) -> str:
+    """The Modal volume that holds the home folder of the scratch runs of a campaign."""
+    return f"scratch-{campaign}"
 
 
 def runtime(target: str) -> dict:
@@ -62,8 +69,9 @@ def tool_commands(tools: dict) -> list[str]:
 class LocalRunner:
     gpu = "cpu"
 
-    def __init__(self, store: str):
+    def __init__(self, store: str, homes: Path | None = None):
         self.store = store
+        self.homes = homes or Path(tempfile.gettempdir()) / "harness-scratch"  # one home folder for each campaign
 
     def run(self, jobs: list[dict]) -> Run:
         start = time.time()
@@ -74,9 +82,14 @@ class LocalRunner:
                                   env=os.environ | {"PYTHONPATH": str(ROOT)}, capture_output=True, text=True)
         return Run("cpu", time.time() - start, 0.0, done.stdout + done.stderr)
 
+    def home(self, campaign: str) -> Path:
+        return self.homes / campaign
+
     def scratch(self, request: dict) -> tuple[dict, Run]:
         start = time.time()
-        result = run_script(request)
+        home = self.home(request["campaign"])
+        home.mkdir(parents=True, exist_ok=True)
+        result = run_script(request | {"home": str(home)})
         seconds = time.time() - start
         return result, Run(self.gpu, seconds, seconds * GPU_DOLLARS_PER_SECOND[self.gpu], "")
 
@@ -223,15 +236,18 @@ class ModalRunner:
         seconds, self.paid_until = now - self.paid_until, now
         return Run(self.gpu, seconds, seconds * GPU_DOLLARS_PER_SECOND[self.gpu], "")
 
-    def open_box(self) -> None:
-        """A sandbox with the image and the GPU of an evaluation, the weights read-only, no secret, no network."""
+    def open_box(self, campaign: str) -> None:
+        """A sandbox with the image and the GPU of an evaluation, the weights read-only, no secret, no network, and
+        the campaign's volume as the home folder of the scripts."""
         import modal
 
         self.paid_until = time.time()
+        home = modal.Volume.from_name(scratch_volume(campaign), create_if_missing=True, version=2)
         box = modal.Sandbox.create(app=modal.App.lookup(MODAL_APP, create_if_missing=True), image=self.image(),
                                    gpu=self.gpu, cpu=runtime(self.target).get("cpu"), timeout=3600,
                                    idle_timeout=SCRATCH_IDLE_S + 60,  # in case the harness is gone
-                                   volumes={"/weights": modal.Volume.from_name(WEIGHTS_VOLUME).read_only()},
+                                   volumes={"/weights": modal.Volume.from_name(WEIGHTS_VOLUME).read_only(),
+                                            "/scratch/home": home},
                                    env={"WEIGHTS_DIR": "/weights"}, block_network=True)
         self.box = box
         box.filesystem.make_directory("/scratch")
@@ -249,7 +265,7 @@ class ModalRunner:
         before = self.charge() if dead else Run(self.gpu, 0.0, 0.0, "")
         try:
             if self.box is None:
-                self.open_box()
+                self.open_box(request["campaign"])
             result = self.run_in_box(request)
         except Exception as error:
             result = {"harness_error": repr(error)}

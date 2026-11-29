@@ -663,7 +663,8 @@ class Campaign:
                         "from the top of the folder."), 1
             self.scripts += 1
             out = f"scratch/{self.state['target']}/{new_id()}"
-            result, run = self.runner.scratch({"target": self.state["target"], "code": str(code),
+            result, run = self.runner.scratch({"target": self.state["target"], "campaign": self.state["id"],
+                                               "code": str(code),
                                                "script": str(script.relative_to(code)), "arguments": arguments[1:],
                                                "seconds": SCRATCH_SECONDS})
         self.charge_scratch(run, out, ran=True)

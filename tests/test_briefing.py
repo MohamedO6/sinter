@@ -35,7 +35,7 @@ def test_the_briefing_explains_scratch_runs_with_an_example_that_compiles():
     page = briefing(state, [], "", Limits(1.0, 2.0))
     assert "`.harness/bin/scratch <script.py> [arguments]`" in page and "# Scratch runs" in page
     assert "on a L40S GPU" in page and "300 s per script" in page and "8 runs in one iteration" in page
-    assert "load_target(\"fake\")" in page and "ends 90 s after the last script" in page
+    assert "load_target(\"fake\")" in page and "lasts for the\n  whole campaign" in page
     compile(page.split("```python\n")[1].split("```")[0], "example", "exec")
     assert "The source of the installed packages is on the GPU box" in page
 

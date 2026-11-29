@@ -45,7 +45,7 @@ print(json.dumps({{"total_cost_usd": 0.25, "quick": quick, "chosen": chosen, "un
 def campaign(tmp_path) -> Campaign:
     store = LocalStore(tmp_path / "store")
     store.put("targets/fake/kinds/hidden.json", dumps(HIDDEN).encode())
-    runner = LocalRunner(str(store.root))
+    runner = LocalRunner(str(store.root), homes=tmp_path / "homes")
     runner.run([originals_job("fake", "cpu", "originals-run")])
     return Campaign.create(tmp_path / "fake-1", "fake", runner, dict(CAPS))
 

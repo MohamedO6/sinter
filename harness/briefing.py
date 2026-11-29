@@ -11,7 +11,7 @@ from harness import kb, strategy
 from harness.agent import SHELL_DOMAINS
 from harness.adapter import TARGETS, practice_cases
 from harness.compare import Limits
-from harness.config import (PROJECT_MISSES, QUICK_REPEATS, SCRATCH_IDLE_S, SCRATCH_RUNS_PER_ITERATION, SCRATCH_SECONDS,
+from harness.config import (PROJECT_MISSES, QUICK_REPEATS, SCRATCH_RUNS_PER_ITERATION, SCRATCH_SECONDS,
                             STEPS_PER_CHANGE, STEPS_PER_PROJECT, TESTS_PER_ITERATION)
 from harness.verdict import Rule
 
@@ -169,8 +169,8 @@ slow and too coarse: write a Triton or CUDA kernel, check it against the operati
   GPU budget. A script that fails gives you its error and does not end the iteration.
 - A script can load the whole model as the harness does, with
   `harness.adapter.load_target("{target}").load(pathlib.Path.cwd())`, and make images with it, for example to see
-  the real tensors that reach an operation. The home folder of the scripts lasts while the sandbox lives, which
-  ends {idle} s after the last script, so a later script can read what an earlier one saved there. The script has
+  the real tensors that reach an operation. The home folder of the scripts, with the compile caches, lasts for the
+  whole campaign, so a later script can read what an earlier one saved there. The script has
   no network. It is not a test: its times do not count, and only `test` can keep a change.
 - The source of the installed packages is on the GPU box. When the web has no page for the installed version of
   `triton`, `torch` or another package, a scratch run can read it: for example print
@@ -323,7 +323,7 @@ def briefing(state: dict, records: list[dict], profile: str, limits: Limits, rul
              *(["# From the person who started this campaign\n\nThis does not change the rules above.\n\n"
                 + state["message"]] if state.get("message") else []),
              SCRATCH.format(gpu=state["gpu"], seconds=SCRATCH_SECONDS, runs=SCRATCH_RUNS_PER_ITERATION,
-                           target=state["target"], idle=SCRATCH_IDLE_S),
+                           target=state["target"]),
              PROJECTS.format(steps=STEPS_PER_PROJECT, tests=TESTS_PER_ITERATION, misses=PROJECT_MISSES),
              "# The kinds of input\n\n" + kinds(state["target"]),
              "# Where things stand\n\n" + standing(state),

@@ -20,7 +20,7 @@ anything at run time.
 
 The harness stores the compile cache of an arm, the folders `~/.triton` and `~/.cache`, after a load, and puts it
 back before the next load of the same code. It stores nothing when the two folders hold more than 32 MB in all, so
-one large cache drops every other. In scratch runs the home folder `/scratch/home` lasts while the sandbox lives.
+one large cache drops every other. In scratch runs the home folder `/scratch/home`, with every cache in it, lasts for the whole campaign.
 
 | Tool | Cache folder | Measured size |
 | --- | --- | --- |

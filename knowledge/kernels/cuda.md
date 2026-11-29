@@ -24,7 +24,7 @@ scratch run on 2026-11-28, with the packages of `targets/flux3_klein/runtime.jso
   compiling the torch headers. A second call with the same source loaded the cached module in 0.1 s.
 - The cache is `~/.cache/torch_extensions/py312_cu130/<name>/`: the `.so`, the object files and the `build.ninja`,
   about 4 MB for one small module. The harness stores `~/.cache` of an arm with its compile cache (at most 32 MB in
-  all) and keeps `/scratch/home` between the scratch runs of one sandbox. Compile in the code's load, not in the
+  all) and keeps `/scratch/home` between the scratch runs of a campaign. Compile in the code's load, not in the
   first image. A changed source, name or flag compiles again.
 - Launch on `at::cuda::getCurrentCUDAStream()`, so the kernel is ordered with the torch operations around it.
 

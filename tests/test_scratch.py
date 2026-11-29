@@ -66,9 +66,9 @@ def test_the_local_runner_runs_a_script_and_prices_its_time(tmp_path, monkeypatc
     monkeypatch.setitem(GPU_DOLLARS_PER_SECOND, "cpu", 2.0)
     code = shutil.copytree(starting_code("fake"), tmp_path / "code")
     (code / "try.py").write_text("print('hello')\n")
-    runner = LocalRunner(str(tmp_path / "store"))
-    result, paid = runner.scratch({"target": "fake", "code": str(code), "script": "try.py", "arguments": [],
-                                   "seconds": 30})
+    runner = LocalRunner(str(tmp_path / "store"), homes=tmp_path / "homes")
+    result, paid = runner.scratch({"target": "fake", "campaign": "c1", "code": str(code), "script": "try.py",
+                                   "arguments": [], "seconds": 30})
     assert result["stdout"] == "hello\n" and paid.dollars == pytest.approx(2 * paid.seconds) and paid.seconds > 0
     assert runner.close_scratch() is None
 
@@ -80,3 +80,14 @@ def test_the_compile_caches_of_the_kernel_tools_are_in_the_home_folder(tmp_path)
     made = run({"target": "fake", "code": str(code), "script": "try.py", "arguments": [], "seconds": 30,
                 "home": str(home)})
     assert made["stdout"].split() == [str(home / ".cache" / name) for name in ("cute_dsl", "quack", "flash_attn_cute")]
+
+
+def test_the_scripts_of_one_campaign_share_a_home_folder_that_lasts(tmp_path):
+    code = shutil.copytree(starting_code("fake"), tmp_path / "code")
+    (code / "save.py").write_text("import os, pathlib\npathlib.Path(os.environ['HOME'], 'kept.txt').write_text('1')\n")
+    (code / "read.py").write_text("import os, pathlib\nprint(pathlib.Path(os.environ['HOME'], 'kept.txt').exists())\n")
+    runner = LocalRunner(str(tmp_path / "store"), homes=tmp_path / "homes")
+    request = {"target": "fake", "campaign": "c1", "code": str(code), "arguments": [], "seconds": 30}
+    runner.scratch(request | {"script": "save.py"})
+    assert runner.scratch(request | {"script": "read.py"})[0]["stdout"] == "True\n"
+    assert runner.scratch(request | {"script": "read.py", "campaign": "c2"})[0]["stdout"] == "False\n"
