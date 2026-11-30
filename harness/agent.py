@@ -71,9 +71,10 @@ def settings(workspace: Path) -> dict:
     }
 
 
-def command(prompt: str, settings_file: Path, model: str | None, max_turns: int, max_dollars: float,
-            session: str | None = None, resume: bool = False) -> list[str]:
-    """``session`` names the session, a UUID. With ``resume``, the prompt is a new message in that session."""
+def command(prompt: str, settings_file: Path, model: str | None, max_dollars: float, session: str | None = None,
+            resume: bool = False) -> list[str]:
+    """``session`` names the session, a UUID. With ``resume``, the prompt is a new message in that session. The session
+    has no limit on its turns: ``max_dollars`` and the campaign's deadline for the iteration bound it."""
     named = (["--resume", session] if resume else ["--session-id", session]) if session else []
     arguments = ["claude", "-p", prompt, *named, "--restricted", "--tools", TOOLS,
                  # With the environment scrub on, Claude Code ignores the permission mode and runs only the tools
@@ -83,7 +84,7 @@ def command(prompt: str, settings_file: Path, model: str | None, max_turns: int,
                  "--disable-slash-commands", "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}',
                  "--settings", str(settings_file), "--permission-mode", "dontAsk", "--permission-prompts", "none",
                  # The whole stream of the session: what the agent wrote, its tool calls and their results.
-                 "--output-format", "stream-json", "--verbose", "--max-turns", str(max_turns), "--max-budget-usd", str(max_dollars)]
+                 "--output-format", "stream-json", "--verbose", "--max-budget-usd", str(max_dollars)]
     return arguments + ["--model", model or AGENT_MODEL, "--effort", AGENT_EFFORT]
 
 
@@ -111,9 +112,8 @@ def environment() -> dict:
                   "BASH_MAX_TIMEOUT_MS": str(BASH_TIMEOUT_MS)}
 
 
-def start(workspace: Path, prompt: str, log: Path, model: str | None = None, max_turns: int = 150,
-          max_dollars: float = 20.0, arguments: list[str] | None = None, session: str | None = None,
-          resume: bool = False) -> subprocess.Popen:
+def start(workspace: Path, prompt: str, log: Path, model: str | None = None, max_dollars: float = 20.0,
+          arguments: list[str] | None = None, session: str | None = None, resume: bool = False) -> subprocess.Popen:
     """Starts the session, or with ``resume`` sends ``prompt`` to the session ``session`` again. The session writes
     its stream to the transcript of ``log``, and a resumed session adds to it. ``finish`` then writes the results to
     ``log``. ``arguments`` replaces the Claude Code command line, for tests: a resumed one gets
@@ -123,7 +123,7 @@ def start(workspace: Path, prompt: str, log: Path, model: str | None = None, max
     if arguments:
         line = arguments + (["--resume", session, prompt] if resume else [])
     else:
-        line = command(prompt, settings_file, model, max_turns, max_dollars, session, resume)
+        line = command(prompt, settings_file, model, max_dollars, session, resume)
     give(workspace)
     user = other_user()
     identity = {"user": user.pw_uid, "group": user.pw_gid, "extra_groups": []} if user else {}
