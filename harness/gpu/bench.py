@@ -1,0 +1,126 @@
+"""What a scratch script can import: the loader, the timer, the image comparison and the single-step checks of a
+test, with the limits of a test, against the stored originals of the practice cases.
+
+  from harness.gpu import bench
+
+  mine = bench.load()                                         # the code in the working folder
+  best = bench.load(os.environ["BEST_CODE"], worker=True)     # the code of the current best
+  case = bench.cases()[0]
+  bench.warm(mine, case)
+  made = bench.image(mine, case)      # image, seconds, stages, peak_memory_bytes, diff from the original, within
+  found = bench.check(mine, case)     # the step and decode checks, with "fails": the parts of rule B that fail
+
+``load`` loads one version of the code as the worker of a test does: in this process, so that a script can replace
+a function of the code before or after the load, or with ``worker=True`` in a worker process of its own, as an arm of
+a test runs, so that two versions run side by side. Two versions of the same modules cannot load in one process.
+
+It reads ``$SCRATCH_TARGET``, ``$SCRATCH_GPU``, ``$PRACTICE_STORE`` and ``$PRACTICE_ORIGINALS``, which a scratch run
+sets.
+"""
+
+import atexit
+import os
+import secrets
+import shutil
+import tempfile
+from dataclasses import asdict
+from pathlib import Path
+
+import numpy as np
+
+from harness import evaluation
+from harness.adapter import load_target, practice_cases
+from harness.cases import Case
+from harness.checks import rule_b
+from harness.compare import Limits, difference, within
+from harness.gpu.arm import Arm
+from harness.gpu.evaluate import DEFAULTS, loop_check, original_key, run_case, state_key, step_checks
+from harness.gpu.worker import handle
+from harness.store import LocalStore
+
+WORK = Path(tempfile.mkdtemp(prefix="bench-"))
+atexit.register(shutil.rmtree, WORK, ignore_errors=True)
+
+
+def target() -> str:
+    return os.environ["SCRATCH_TARGET"]
+
+
+def job() -> dict:
+    """The fields of an evaluation job that the functions of ``harness.gpu.evaluate`` read."""
+    return DEFAULTS | {"target": target(), "originals": os.environ["PRACTICE_ORIGINALS"]}
+
+
+def store() -> LocalStore:
+    if not os.environ.get("PRACTICE_STORE"):
+        raise RuntimeError("This scratch run has no stored originals: none are stored for this GPU type.")
+    return LocalStore(os.environ["PRACTICE_STORE"])
+
+
+class InProcess:
+    """One version of the code in this process, with the interface of an ``Arm``."""
+
+    def __init__(self, name: str, code: Path):
+        self.name, self.code, self.status, self.error, self.ended = name, code, "ok", None, False
+        self.target, self.out = load_target(target()), WORK / name
+        self.out.mkdir(parents=True)
+
+    def request(self, message: dict, timeout: float | None = None) -> dict:
+        return handle(self.target, self.code, message)
+
+
+def load(code: str | Path = ".", worker: bool = False, name: str | None = None):
+    """The code in the folder ``code``, loaded. ``.target`` of an in-process version is its adapter."""
+    code = Path(code).resolve()
+    name = name or f"{code.name}-{secrets.token_hex(2)}"
+    arm = Arm(name, target(), code, WORK) if worker else InProcess(name, code)
+    if arm.request({"op": "load"}, DEFAULTS["load_timeout_s"]) is None:
+        raise RuntimeError(f"{code} did not load: {arm.error}\n{arm.log_tail()}")
+    return arm
+
+
+def cases(kinds: list[str] | None = None) -> list[Case]:
+    """The practice cases, of the kinds given or of every kind."""
+    return [case for case in practice_cases(target()) if kinds is None or case.kind in kinds]
+
+
+def limits() -> Limits:
+    """The allowed difference and the step limits that a test of this campaign uses."""
+    return evaluation.limits(target(), os.environ["SCRATCH_GPU"])
+
+
+def original(case: Case) -> np.ndarray:
+    """The original image of a practice case."""
+    return np.load(store().root / original_key(job()["originals"], case))
+
+
+def state(case: Case, index: int) -> np.ndarray:
+    """The original's state before step ``index`` of a practice case. The index that equals the number of steps is
+    the final state."""
+    return np.load(store().root / state_key(job()["originals"], case, index))
+
+
+def warm(arm, case: Case) -> float:
+    """The short warm-up of a shape that the full stage of a test gives before its timed image. Its seconds."""
+    return arm.request({"op": "warm", "case": asdict(case)}, DEFAULTS["generate_timeout_s"])["seconds"]
+
+
+def image(arm, case: Case) -> dict:
+    """One image, timed as a test times it, and its difference from the original."""
+    made = run_case(arm, case, job())
+    if made is None:
+        raise RuntimeError(f"{arm.name} failed: {arm.error}\n{arm.log_tail()}")
+    diff = difference(made["image"], original(case))
+    return made | {"diff": diff, "within": within(diff, limits())}
+
+
+def check(arm, case: Case, steps: int | str = "all", made: np.ndarray | None = None) -> dict:
+    """The step check of ``steps`` steps ("all" or a number drawn at random) and the decode check of a case, as a
+    test runs them. With ``made``, an image of the arm, also the loop check and the backstop. ``fails`` lists the
+    parts of rule B that fail (``harness.checks.rule_b``)."""
+    found = step_checks(arm, case, original(case), steps, secrets.randbits(63), job(), store())
+    diffs = []
+    if made is not None and "error" not in found:
+        found |= loop_check(arm, case, made, found["steps"], job(), store())
+        diffs = [difference(made, original(case))]
+    return found | {"fails": rule_b(found, diffs, limits())}
