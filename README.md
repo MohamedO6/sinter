@@ -1,6 +1,6 @@
 # inference-testing
 
-Goal: a loop that lets a coding agent make an open-weight model run faster without changing what the model outputs. The first model is FLUX 3 Image Klein (FP8).
+Goal: a loop that lets a coding agent make an open-weight model run faster without changing what the model outputs. The first model is FLUX 3 Image Klein (FP8), and the second is Ming-Image-0.2-Design.
 
 The spec is in Notion: [Spec: General-purpose inference optimization harness](https://app.notion.com/p/41d046be18798173b5d5eb69fe15106e).
 
@@ -29,7 +29,7 @@ After the quick stage, each arm makes one more image of the first kind that the 
 
 The harness stores the answer of each test and checkpoint with it, as `answer.txt`, and `kb test <test id>` shows it again. For a test from before it stored answers, `kb test` shows the record of the attempt.
 
-The first test or checkpoint on a best also profiles that best on every kind, before any case: one image of the practice prompt of each kind, after a warm-up of its shape. That adds a short warm-up and one profiled image per kind to that one test, and no sandbox. A campaign profiles its first best in a run of its own. Such a profile holds every stage, with the time of each occurrence, and every operation and kernel, by its whole name and with the stage that it belongs to. A target marks its stages; FLUX 3 Image Klein marks the text encoder, each step and the decode. The briefing shows one line per kind and the first kind in more detail, and the agent reads the whole profile of each kind in `.harness/profiles/<kind>.txt` and `.json` in its workspace.
+The first test or checkpoint on a best also profiles that best on every kind, before any case: one image of the practice prompt of each kind, after a warm-up of its shape. That adds a short warm-up and one profiled image per kind to that one test, and no sandbox. A campaign profiles its first best in a run of its own. Such a profile holds every stage, with the time of each occurrence, and every operation and kernel, by its whole name and with the stage that it belongs to. A target marks its stages; FLUX 3 Image Klein marks the text encoder, each step and the decode, and Ming-Image-0.2-Design the language model with its connector, each step and the decode. The briefing shows one line per kind and the first kind in more detail, and the agent reads the whole profile of each kind in `.harness/profiles/<kind>.txt` and `.json` in its workspace.
 
 `scratch <script.py> [arguments]` runs one Python script of the agent on a GPU of the campaign's type, with the image and the packages of an evaluation, and returns its exit code, its time and the tail of what it printed. The whole of what it printed, up to 4 MB of each stream, goes to `.harness/scratch/<run>.stdout` and `.stderr`. No evaluation runs and no attempt is recorded. The script runs in a copy of the workspace, with the target's code and the harness importable, and with `$WEIGHTS_DIR` pointing at the weights, read-only. The code of the current best is in `../best`, which `$BEST_CODE` names. Files that it writes to `$SCRATCH_OUT` come back to `.harness/scratch/<run>/`. The agent keeps its scripts in `scratch/`, which git ignores, so a test never sees them.
 
@@ -73,7 +73,7 @@ A case with no stored states, code with no single steps, or a check that did not
 
 `limits.json` holds the step limits of a GPU type next to its pixel limits, and `harness calibrate` derives them (see `harness/calibration.py`). A target or GPU type without step limits uses rule A only, and its campaigns run no checks. With step limits, a test checks only the cases whose image is outside the tight pixel limits, and the loop check runs on three of them. The quick stage, the early stop of the full stage and the verdict use the same rules. The agent sees the rule and the checks of each practice case, and only pass or fail of a hidden case.
 
-`targets/flux3_klein/README.md` lists the 24 kinds of FLUX 3 Image Klein.
+`targets/flux3_klein/README.md` lists the 24 kinds of FLUX 3 Image Klein, and `targets/ming_image_02_design/README.md` the 12 kinds of Ming-Image-0.2-Design.
 
 ## Layout
 
@@ -81,6 +81,7 @@ A case with no stored states, code with no single steps, or a check that did not
   - `harness/gpu/`: the part that runs on the GPU box. It has no Modal code.
 - `targets/<name>/`: one model. `code/` is the starting code, `adapter.py` loads it, `runtime.json` names the GPU, the pinned packages and the kernel tools (`kernel_tools`: compilers and packages that the image installs after the pinned packages, without changing any of their versions; see `knowledge/kernels/tools.md`), `cases/practice.json` holds one practice prompt for each kind of input, `calibration/` holds the candidates that set the allowed difference, and `limits.json` holds that difference for each GPU type.
   - `targets/flux3_klein/`: FLUX 3 Image Klein.
+  - `targets/ming_image_02_design/`: Ming-Image-0.2-Design, text to image in RGBA. Its images have an alpha channel, which the comparison counts like a color.
   - `targets/fake/`: a tiny model that runs on a CPU, for tests of the harness. It takes 8 steps from seeded noise, and it offers them as single steps. Its step limits come from its calibration, against hand-set pixel limits that a reordering leaves. It times an image by counting the pixels that it computes, so a time is the same on every run.
 - `tests/`: run them with `.venv/bin/python -m pytest`.
 
@@ -90,7 +91,7 @@ Install with `python -m venv .venv && .venv/bin/pip install -e ".[dev]"`. Each c
 
 | Command | What it does |
 | --- | --- |
-| `harness weights` | Puts the weights on the Modal volume. |
+| `harness weights` | Puts the weights on the Modal volume, at the Hub revision that the target's `runtime.json` pins. It passes `HF_TOKEN` when it is set, for a gated repository. |
 | `harness originals` | Makes the original images, once for each GPU type. |
 | `harness calibrate` | Runs the calibration candidates. `--write` saves the allowed difference to `limits.json`. For a target with single steps it also runs the single-step checks of each candidate and derives the step limits; `--write` saves them too when they separate the candidates, and `--write-steps` saves only them and keeps the pixel limits in the file. `--reuse <run id>` reports on an earlier run and runs nothing. `--attempt <group>:<attempt id>` adds a stored attempt of a past campaign as a candidate. |
 | `harness submit --candidate <folder>` | Evaluates one folder of code by hand and prints the verdict. |

@@ -5,8 +5,12 @@
 - `runtime.json`: the GPU, the Python packages and the weight files of a run. The weights are pinned to the Hub commit `3538f4c` of 2026-11-26.
 - `cases/practice.json`: one practice case for each kind of input. The hidden cases are only in the store, at `targets/ming_image_02_design/kinds/hidden.json`.
 - `make_cases.py`: writes both sets of cases.
+- `agent_notes.md`: what the briefing tells the agent about this model.
+- `calibration/`: the candidates of `harness calibrate`. `limits.json` does not exist yet: calibration on the B200 writes it.
 
 The weights have the MIT license. The Hub repository is not gated.
+
+`knowledge/models/ming-image-0.2-design.md` has the facts about the model, their sources, and what the harness measured.
 
 ## Packages
 
@@ -14,7 +18,7 @@ The maker pins torch 2.4.0, which has no kernels for the B200. The image has the
 
 ## The GPU
 
-The model needs about 50 GB of GPU memory for its weights, and the maker validates it on one GPU with 80 GiB. An evaluation loads two arms on one GPU, so a test needs a GPU with room for two copies: the B200. An H100 or an L40S can make originals and profiles, which load one arm, but not run a test.
+One arm of the starting code peaked at 50.1 to 50.6 GiB on the kinds at the 1024 level and at 61.0 to 63.9 GiB on the kinds at the 2048 level, weights included. The maker validates the model on one GPU with 80 GiB. An evaluation loads two arms on one GPU, so a test needs room for two: about 128 GiB, which the B200 has and the H200 (141 GB) does not leave room for. An H100 or an H200 can make originals and profiles and run scratch scripts that load one arm. The L40S (48 GB) cannot hold the weights.
 
 ## Kinds of input
 
