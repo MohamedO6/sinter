@@ -28,16 +28,13 @@ if "--resume" in sys.argv:  # a nudge: this scripted agent has nothing more to d
 run = lambda *line: subprocess.run(line, capture_output=True, text=True).stdout
 source = pathlib.Path("fakemodel.py")
 source.write_text(source.read_text().replace({old!r}, {new!r}))
-quick = run(".harness/bin/test", "--quick")
-chosen = run(".harness/bin/test", "--quick", "2", "3")
 unknown = run(".harness/bin/test", "9", "a hypothesis")
 diff = run(".harness/bin/git", "diff", "--stat")
 no_hypothesis = run(".harness/bin/test")
 tested = run(".harness/bin/test", {kind!r}, {subject!r})
 run(".harness/bin/note", "the row loop ran four times")
 again = run(".harness/bin/test", "another hypothesis")
-print(json.dumps({{"total_cost_usd": 0.25, "quick": quick, "chosen": chosen, "unknown": unknown,
-                  "tested": tested, "again": again, "diff": diff, "no_hypothesis": no_hypothesis}}))
+print(json.dumps({{"total_cost_usd": 0.25, "unknown": unknown, "tested": tested, "again": again, "diff": diff, "no_hypothesis": no_hypothesis}}))
 '''
 
 
@@ -64,11 +61,8 @@ def test_a_good_change_is_kept_and_profiled(campaign, tmp_path):
     assert "The practice prompts of the quick stage:" in report["tested"]
     assert "Each image ran 3 times" in report["tested"]
     assert "One profiled image of each arm: kind 1, 96x96" in report["tested"]
-    assert "One profiled image of each arm: kind 2, 128x64" in report["chosen"]
-    assert "stage generate" in report["quick"] and "kb profile" in report["quick"]
-    assert "96x96" in report["quick"] and "128x64" not in report["quick"]  # no argument means the first kind
-    assert "128x64" in report["chosen"] and "64x128" in report["chosen"] and "96x96" not in report["chosen"]
-    assert "No kind 9" in report["unknown"] and campaign.tests == 3
+    assert "stage generate" in report["tested"] and "kb profile" in report["tested"]
+    assert "No kind 9" in report["unknown"] and campaign.tests == 1
     assert "This iteration is over" in report["again"]
     assert "fakemodel.py" in report["diff"] and "Give your hypothesis" in report["no_hypothesis"]
     assert state["best"] == workspace.head(campaign.workspace) != state["base"]
@@ -77,8 +71,6 @@ def test_a_good_change_is_kept_and_profiled(campaign, tmp_path):
     assert record["special_note"] == "the row loop ran four times" and record["parent"] == state["base"]
     assert "if True" in campaign.store.get(f"attempts/fake/{record['id']}/change.diff").decode()
     assert "kind 1, 96x96" in campaign.answer({"command": "kb", "arguments": ["profile", record["id"]]})[0]
-    check = report["chosen"].rsplit("kb profile ", 1)[1].split("`")[0]
-    assert "kind 2, 128x64" in campaign.answer({"command": "kb", "arguments": ["profile", check]})[0]
     assert "No profile" in campaign.answer({"command": "kb", "arguments": ["profile", "../x"]})[0]
 
     final = campaign.finish(passes=3)
@@ -224,7 +216,7 @@ def test_a_gpu_budget_that_cannot_pay_for_one_more_iteration_stops_a_campaign(ca
 
 def test_an_iteration_has_a_limit_on_tests(campaign):
     campaign.tests = 4
-    text, code = campaign.test(["--quick"])
+    text, code = campaign.test([])
     assert code == 1 and "used its 4 tests" in text
 
 
@@ -420,14 +412,13 @@ FAST_REORDER = f"edit({FAST[0]!r}, {FAST[1]!r})\nedit({REORDER[0]!r}, {REORDER[1
 
 
 def test_a_faster_reordering_is_kept_by_rule_b_and_the_agent_sees_its_single_steps(campaign, tmp_path):
-    report = scripted(campaign, tmp_path, FAST_REORDER + "out['quick'] = run('.harness/bin/test', '--quick', '2')\n"
-                      "out['tested'] = run('.harness/bin/test', '2', 'add the five values in another order')")
+    report = scripted(campaign, tmp_path, FAST_REORDER + "out['tested'] = run('.harness/bin/test', '2', 'add the five values in another order')")
     (record,) = attempts(campaign.store, "fake")
     assert "Verdict: kept." in report["tested"] and record["decision"]["rules"]["practice"]["B"] == 1
     hidden = record["decision"]["rules"]["hidden"]
     assert hidden["B"] >= 1 and f"images pass ({hidden['A']} by rule A, {hidden['B']} by rule B)" in report["tested"]
-    for answer in (report["quick"], report["tested"]):
-        assert "single steps: step error" in answer and "backstop" in answer and "Rule B passes" in answer
+    assert "single steps: step error" in report["tested"] and "backstop" in report["tested"]
+    assert "Rule B passes" in report["tested"]
     assert not any(case.id in json.dumps(report) or case.prompt in json.dumps(report) for case in HIDDEN)
 
 
@@ -445,6 +436,7 @@ def test_a_checkpoint_passes_a_reordering_by_rule_b(campaign, tmp_path):
     assert "The checkpoint is stored" in report["end"] and "single steps: step error" in report["end"]
     (record,) = project_records(campaign)
     assert record["verdict"] == "checkpoint" and record["decision"]["practice"][0]["rule"] == "B"
+    assert "kind 2, 128x64" in campaign.answer({"command": "kb", "arguments": ["profile", record["id"]]})[0]
     page = scripted(campaign, tmp_path, "out['start'] = source.read_text()")
     assert REORDER[1] in page["start"]  # the next step starts from the stored files
 

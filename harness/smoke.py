@@ -27,7 +27,7 @@ HIDDEN = [Case("hid1", "a tin robot", 11, 96, 96, "hidden", "1"),
 CAPS = {"gpu_dollars": 1.0, "agent_dollars": 8.0, "hours": 1.0, "max_failures_in_a_row": 3}
 MESSAGE = ("This is a trial of the harness's commands on a tiny model, not a real campaign. Make one small speedup: "
            "the loop in `blur` in fakemodel.py computes each row four times, and once is enough. Then run one full "
-           "test, `.harness/bin/test 1 \"<one sentence>\"`, with no --quick, and stop.")
+           "test, `.harness/bin/test 1 \"<one sentence>\"`, and stop.")
 WAIT_S = 1800  # how long the command waits for the sandbox
 
 

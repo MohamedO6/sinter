@@ -22,8 +22,6 @@ The agent tests a change with `test`, which is one GPU run in two stages:
 
 After the quick stage, each arm makes one more image of the first kind that the agent names, under the profiler. The image is not timed for the verdict and not compared. The agent gets the two profiles side by side: the stages, the time the GPU is busy and idle, and the operations and kernels whose GPU time differs most. The profiles go to the store with the test, under `profiles/`, and `kb profile <test id>` shows them again.
 
-`test --quick` runs the quick stage only, with the profiles.
-
 `scratch <script.py> [arguments]` runs one Python script of the agent on a GPU of the campaign's type, with the image and the packages of an evaluation, and returns its exit code, its time and the tail of what it printed. It is for kernel work: check a kernel bit for bit against the operation it replaces, and time both. No evaluation runs and no attempt is recorded. The script runs in a copy of the workspace, with the target's code and the harness importable, and with `$WEIGHTS_DIR` pointing at the weights, read-only. Files that it writes to `$SCRATCH_OUT` come back to `.harness/scratch/<run>/`. The agent keeps its scripts in `scratch/`, which git ignores, so a test never sees them.
 
 - It runs like the code under test in an arm: without the harness's secrets, as an unprivileged user, with no store and nothing about hidden cases in its sandbox. On Modal its sandbox has no network.

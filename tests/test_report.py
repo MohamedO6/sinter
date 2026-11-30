@@ -12,7 +12,6 @@ def iterations(campaign, tmp_path) -> dict:
     """Four iterations: kept, rejected after the quick stage, ended at the quick stage, an edit with no verdict."""
     campaign.state["caps"]["max_failures_in_a_row"] = 10
     kept = scripted(campaign, tmp_path, f"edit({FAST[0]!r}, {FAST[1]!r})\n"
-                    "out['quick'] = run('.harness/bin/test', '--quick', '1')\n"
                     "out['tested'] = run('.harness/bin/test', '1', 'compute each row once')")
     # Wrong only on images that are 128 pixels wide (kind 2), which the full stage runs second.
     wrong = scripted(campaign, tmp_path, f"edit({FAST[1]!r}, '        if x.shape[1] == 128:\\n    ' + {WRONG!r} + "
@@ -43,7 +42,7 @@ def test_the_report_of_a_campaign_that_is_running(campaign, tmp_path):
     assert section(text, "ITERATION")[1].startswith("GPU runs ")
     assert "the agent's time is what is left after the GPU runs" in section(text, "ITERATION")[1]
     assert section(text, "TESTS") == [
-        "TESTS    1 quick only", "0 stored checkpoints of projects", "1 ended at the quick stage",
+        "TESTS    0 quick only", "0 stored checkpoints of projects", "1 ended at the quick stage",
         "0 failed before the full stage", "1 stopped early in the full stage, after 2.0 of 3 kinds on average",
         "(1: an image differs from its original, and its single steps do not pass the checks)",
         "1 ran all kinds"]
@@ -52,13 +51,13 @@ def test_the_report_of_a_campaign_that_is_running(campaign, tmp_path):
     kept_id = next(run["id"] for run in loaded["runs"] if run["record"] and run["record"]["verdict"] == "kept")
     assert kept.startswith(kept_id) and kept.endswith("faster  compute each row once")
     assert section(text, "PROBLEMS") == ["PROBLEMS 0 sessions with an error, 0 harness errors"]
-    # Every run of the campaign is found by the campaign that its job names: the first profile, the quick-only test,
-    # the three tests and the profile reused from the kept test, which is a copy and not a run.
-    assert sorted(run["where"] for run in loaded["runs"]) == ["attempts"] * 5 + ["checks", "profiles"]
+    # Every run of the campaign is found by the campaign that its job names: the first profile, the three tests and
+    # the profile reused from the kept test, which is a copy and not a run.
+    assert sorted(run["where"] for run in loaded["runs"]) == ["attempts"] * 5 + ["profiles"]
 
 
 def test_report_and_status_of_a_running_campaign_count_up_to_its_last_save(campaign, tmp_path, capsys):
-    scripted(campaign, tmp_path, "out['quick'] = run('.harness/bin/test', '--quick', '1')")
+    scripted(campaign, tmp_path, "pass")
     campaign.backup = lambda: None  # the store keeps the state of the first iteration, and gets the runs of the second
     scripted(campaign, tmp_path, f"edit({FAST[0]!r}, {FAST[1]!r})\n"
              "out['tested'] = run('.harness/bin/test', '1', 'compute each row once')")
@@ -70,7 +69,7 @@ def test_report_and_status_of_a_running_campaign_count_up_to_its_last_save(campa
         "NOT SAVED  iteration 2 is still running; the campaign saves at the end of each iteration",
         "the other sections leave out its runs: 1 attempt", f"attempt {kept['id']}: kept"]
     assert section(text, "RESULT")[0] == "RESULT   0 kept, 0 rejected, 0 unfinished, 0 checkpoint, 0 abandoned, 0 error"
-    assert section(text, "TESTS")[:3] == ["TESTS    1 quick only", "0 stored checkpoints of projects",
+    assert section(text, "TESTS")[:3] == ["TESTS    0 quick only", "0 stored checkpoints of projects",
                                           "0 ended at the quick stage"]
     assert section(text, "KEPT") == ["KEPT     none"]
     agent = int(section(text, "ITERATION")[1].split("agent ")[1].split(" s")[0])

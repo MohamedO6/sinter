@@ -72,8 +72,6 @@ change too large for one iteration, open the project now, in this iteration, and
   - The full stage then runs every kind, your kinds first and then the smallest image first. For each kind it
     warms the shape with one short call, then it times a hidden prompt and compares that image with its original.
     It stops after the first kind at which the commit can no longer be kept, and that is a verdict too.
-- `.harness/bin/test --quick <kind> ...`: the quick stage only, on the files as they are now, with no commit. Use
-  it for a change that is not finished. It also gives the profiles. It counts as one of the {tests} tests.
 - `.harness/bin/scratch <script.py> [arguments]`: runs one script of yours on the GPU in seconds, with no
   evaluation. See "Scratch runs" below.
 - `.harness/bin/git`: use it where you would use `git`, for example `.harness/bin/git diff`. Plain `git` fails in
@@ -127,7 +125,7 @@ The rules:
   run `.harness/bin/direction <number>` before it, so that the list shows the project.
 - Each later iteration is the next step. It starts with the files of the last step in this folder, not committed.
 - `.harness/bin/checkpoint <kind> ... "<what this step did>"`: ends a step. It runs the quick stage on the kinds
-  that you name, as `test --quick` does, and stores the files when every image is correct by the rules above. The
+  that you name, as a test does, and stores the files when every image is correct by the rules above. The
   time does not matter: a checkpoint may be slower than the best. It counts as one of the {tests} tests of the
   iteration. When an image differs, it stores nothing: fix the files and run it again. A step that changed no code
   but ran a scratch run also ends with `checkpoint`: it runs no test and stores the sentence, so put the numbers

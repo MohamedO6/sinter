@@ -535,13 +535,12 @@ class Campaign:
                         {"seconds": 0.0, "dollars": 0.0}, named)
 
     def test(self, arguments: list[str]) -> tuple[str, int]:
-        """The quick stage on the kinds that the agent names, then every kind. ``--quick`` runs the first only."""
+        """The quick stage on the kinds that the agent names, then every kind."""
         if self.submitted or self.stop_reason():
             return OVER, 1
-        words = [word for word in arguments if word != "--quick"]
         known = [case.kind for case in practice_cases(self.state["target"])]
-        named = list(takewhile(lambda word: word == "all" or word in known or word.isdigit(), words))
-        hypothesis = " ".join(words[len(named):]).strip()
+        named = list(takewhile(lambda word: word == "all" or word in known or word.isdigit(), arguments))
+        hypothesis = " ".join(arguments[len(named):]).strip()
         kinds = known if "all" in named else named or known[:1]
         unknown = [kind for kind in kinds if kind not in known]
         if unknown:
@@ -549,14 +548,6 @@ class Campaign:
         if self.tests >= TESTS_PER_ITERATION:
             return f"This iteration has used its {TESTS_PER_ITERATION} tests. Stop now.", 1
         workspace.drop_placeholders(self.workspace)
-        if "--quick" in arguments:
-            self.tests += 1
-            with scratch() as work:
-                candidate = workspace.snapshot(self.workspace, Path(work) / "candidate")
-                out, result, _ = self.evaluate("checks", candidate, Path(work), groups=["practice"], kinds=kinds,
-                                               practice_repeats=QUICK_REPEATS, profile=kinds[0], caches=self.caches(),
-                                               **self.checks())
-            return self.quick_answer(out, result)
         if not workspace.is_clean(self.workspace):
             if not hypothesis:
                 return 'Give your hypothesis: .harness/bin/test <kinds> "<one sentence>".', 1
