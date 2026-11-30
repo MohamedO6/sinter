@@ -24,7 +24,13 @@ from harness.verdict import kind_table
 RUNS = ("attempts", "checks", "profiles")  # the prefixes of the runs that iterations start
 THREADS = 32
 HYPOTHESIS_CHARS = 100
-VERDICTS = ("kept", "rejected", "unfinished", "checkpoint", "abandoned", "error")
+VERDICTS = ("kept", "rejected", "unfinished", "checkpoint", "error")
+ENDS = ("kept", "closed", "open")  # how a project ends, or that it is open
+
+
+def named(counts: Counter, names: tuple[str, ...]) -> str:
+    """The counts of ``names``, then of any other name that an older campaign stored, such as "abandoned"."""
+    return ", ".join(f"{counts[name]} {name}" for name in [*names, *sorted(set(counts) - set(names))])
 
 
 def host_seconds(state: dict, text: str) -> float:
@@ -129,7 +135,7 @@ def unsaved_lines(state: dict, unsaved: list[dict]) -> list[str]:
 
 def result_lines(state: dict, records: list[dict]) -> list[str]:
     counts = Counter(record["verdict"] for record in records)
-    lines = ["RESULT   " + ", ".join(f"{counts[verdict]} {verdict}" for verdict in VERDICTS)]
+    lines = ["RESULT   " + named(counts, VERDICTS)]
     final = state.get("final")
     if final and "improvement" in final["decision"].get("speed", {}):
         speed = final["decision"]["speed"]
@@ -211,22 +217,13 @@ def rejected_lines(records: list[dict]) -> list[str]:
     return lines
 
 
-def change_lines(records: list[dict]) -> list[str]:
-    continued = [record for record in records if record.get("continues")]
-    kept = [record for record in records if record["verdict"] == "kept"]
-    return [f"CHANGES  {len(continued)} attempts continued an earlier one, in "
-            f"{len({record['change'] for record in continued})} changes; "
-            f"{sum(bool(record.get('continues')) for record in kept)} of the {len(kept)} kept came from those"]
-
-
 def long_summary(state: dict) -> list[str]:
     """The strategy sessions and the projects of a campaign, from its state."""
     lists, projects = state.get("strategies") or [], state.get("projects") or []
     sessions = f"{len(lists)} strategy sessions" + (
         f", in iterations {', '.join(str(listed['iteration']) for listed in lists)}" if lists else "")
     ends = Counter(project["status"] for project in projects)
-    line = f"{len(projects)} projects: " + ", ".join(f"{ends[status]} {status}" for status in
-                                                      ("kept", "abandoned", "closed", "open"))
+    line = f"{len(projects)} projects: " + named(ends, ENDS)
     line += f"; {sum(project['step'] for project in projects)} project steps"
     if (current := next((project for project in projects if project["status"] == "open"), None)):
         line += f"; open: {current['name']!r}, {current['step']} steps done"
@@ -252,7 +249,7 @@ def kept_lines(records: list[dict]) -> list[str]:
         rules = record["decision"].get("rules") or {}
         by_steps = sum(group["B"] for group in rules.values())
         lines.append(f"         {record['id']}  {percent(record['decision']['speed']['improvement']):>6} faster  "
-                     f"{'project ' if record.get('project') else ''}step {record.get('step', 1)}  "
+                     + (f"project step {record['step']}  " if record.get("project") else "")
                      + (f"rule B on {by_steps} cases  " if by_steps else "") + hypothesis)
     if len(lines) == 1:
         lines[0] += "     none"
@@ -303,7 +300,7 @@ def text(loaded: dict, other: dict | None = None) -> str:
     records = [run["record"] for run in runs if run["record"]]
     sections = [head(state), *([unsaved_lines(state, loaded["unsaved"])] if loaded.get("unsaved") else []),
                 result_lines(state, records), iteration_lines(state, runs), test_lines(runs), scratch_lines(state),
-                rejected_lines(records), change_lines(records), long_lines(state), kept_lines(records),
+                rejected_lines(records), long_lines(state), kept_lines(records),
                 problem_lines(loaded["sessions"], runs)]
     if other is not None:
         sections.append(compare_lines(state, other))

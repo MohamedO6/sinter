@@ -19,8 +19,8 @@ from pathlib import Path
 from harness.config import AGENT_EFFORT, AGENT_MODEL, ROOT
 from harness.workspace import PRIVATE
 
-COMMANDS = ("test", "continue", "profile", "kb", "note", "scratch", "directions", "direction",
-            "project", "checkpoint", "abandon", "handoff")
+COMMANDS = ("test", "profile", "kb", "note", "scratch", "directions", "direction", "project", "checkpoint",
+            "handoff")
 TOOLS = "Bash,Read,Edit,Write,Grep,Glob,WebSearch,WebFetch"
 # The hosts that a shell command can reach: code, packages, papers and documentation. Claude Code has no setting
 # that opens every host to the sandbox.
@@ -37,6 +37,7 @@ USER_ENV = "HARNESS_AGENT_USER"
 
 def install_commands(workspace: Path) -> None:
     home = workspace / PRIVATE
+    shutil.rmtree(home / "bin", ignore_errors=True)  # a campaign that continues in its folder drops old commands
     for folder in ("bin", "requests", "answers"):
         (home / folder).mkdir(parents=True, exist_ok=True)
     for command in COMMANDS:

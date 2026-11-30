@@ -10,7 +10,6 @@ After every iteration the campaign is also saved to the store, so that another m
 
 import base64
 import json
-import re
 import shutil
 import tempfile
 import time
@@ -24,8 +23,7 @@ from harness import agent, kb, strategy, workspace
 from harness.adapter import practice_cases
 from harness.briefing import briefing, strategy_briefing
 from harness.config import (HANDOFF_CHARS, HANDOFFS_SHOWN, PROJECT_MISSES, QUICK_REPEATS, SCRATCH_RUNS_PER_ITERATION,
-                            SCRATCH_SECONDS, STEPS_PER_CHANGE, STEPS_PER_PROJECT, STRATEGY_EVERY,
-                            TESTS_PER_ITERATION)
+                            SCRATCH_SECONDS, STEPS_PER_PROJECT, STRATEGY_EVERY, TESTS_PER_ITERATION)
 from harness.evaluation import evaluation_job, limits, read_result
 from harness.profiler import comparison, profile_job, read_profile, read_test_profiles, summary
 from harness.records import attempts, new_id, record_spend, write_attempt
@@ -84,7 +82,7 @@ class Campaign:
         self.rule = Rule()
         self.submitted = None  # the id of the attempt of this iteration
         self.tests = 0  # the tests of this iteration
-        self.chain = {}  # continues, change and step, when this iteration continues an earlier attempt
+        self.chain = {}  # project and step, when this iteration is a step of a project
         self.strategy = False  # whether this iteration is a strategy session
         self.direction = None  # the direction of a list that this iteration works on, as "<list>.<direction>"
         self.handoff = None  # the note that the agent left for the next session
@@ -244,7 +242,7 @@ class Campaign:
         return record
 
     def failed(self) -> None:
-        """Counts an iteration that kept nothing. The steps of one change count once, with its first step."""
+        """Counts an iteration that kept nothing. A step of a project counts when the project ends."""
         if not self.chain:
             self.add_failure()
 
@@ -356,20 +354,25 @@ class Campaign:
         return next((project for project in self.state.get("projects", []) if project["status"] == "open"), None)
 
     def start_project(self, arguments: list[str]) -> tuple[str, int]:
-        """Opens a project from the files of this iteration. This iteration is its first step."""
+        """Opens a project from the files of this iteration. This iteration is its first step. An open project is
+        closed, and counts as one failure."""
         if self.submitted or self.stop_reason():
             return OVER, 1
-        if project := self.open_project():
-            return (f"Project {project['name']!r} is open. One project is open at a time: finish it, or end it with "
-                    '.harness/bin/abandon "<reason>".'), 1
-        if self.chain:
-            return (f"This iteration continues attempt {self.chain['continues']}. Open a project in an iteration "
-                    "that does not continue a change."), 1
+        if (old := self.open_project()) and old["iteration"] == self.state["iterations"] + 1:
+            return f"This iteration opened project {old['name']!r}. Do its first step.", 1
         if len(arguments) != 2 or not all(argument.strip() for argument in arguments):
             return 'Give a name and a plan: .harness/bin/project "<name>" "<plan>".', 1
         name, plan = (argument.strip() for argument in arguments)
         if len(name) > 100 or len(plan) > 4000:
             return "The name may have at most 100 characters, and the plan at most 4000.", 1
+        replaced = ""
+        if old:
+            old["status"], old["reason"] = "closed", f"project {name!r} replaced it"
+            self.add_failure()
+            self.applied = None
+            replaced = (f" Project {old['name']!r} is closed, and counts as one evaluation with no kept change. The "
+                        "files of its last step are still in this folder: to start from the current best, run "
+                        "`.harness/bin/git reset --hard` and `.harness/bin/git clean -fd`.")
         project = {"id": new_id(), "name": name, "plan": plan, "direction": self.direction,
                    "iteration": self.state["iterations"] + 1, "step": 0, "misses": 0, "last": None,
                    "status": "open", "reason": None, "steps": []}
@@ -377,7 +380,7 @@ class Campaign:
         self.chain = {"project": project["id"], "step": 1}
         self.save()
         return (f"Project {name!r} is open. This iteration is step 1 of {STEPS_PER_PROJECT}. End the step with "
-                '.harness/bin/checkpoint <kinds> "<what this step did>", or with a full test.'), 0
+                '.harness/bin/checkpoint <kinds> "<what this step did>", or with a full test.' + replaced), 0
 
     def begin_step(self) -> str:
         """Makes this iteration the next step of the open project, with the files of its last step. Returns what
@@ -447,28 +450,6 @@ class Campaign:
         return (f"{quick}\nThe checkpoint is stored: step {self.chain['step']} of {STEPS_PER_PROJECT} of project "
                 f"{project['name']!r}. The next iteration continues from these files. {OVER}"), 0
 
-    def abandon(self, arguments: list[str]) -> tuple[str, int]:
-        """Ends the open project. Its files are stored as an attempt, and it counts as one failure."""
-        project = self.open_project()
-        if not project or self.chain.get("project") != project["id"]:
-            return "No project is open.", 1
-        if self.submitted or self.stop_reason():
-            return OVER, 1
-        reason = " ".join(arguments).strip()
-        if not reason or len(reason) > 600:
-            return 'Give a reason of at most 600 characters: .harness/bin/abandon "<reason>".', 1
-        workspace.drop_placeholders(self.workspace)
-        if not workspace.is_clean(self.workspace):
-            workspace.git(self.workspace, "add", "-A")
-            workspace.git(self.workspace, "-c", "user.name=agent", "commit", "-q", "-m", "abandoned work")
-        record = self.record(new_id(), workspace.head(self.workspace), "abandoned", [f"abandoned: {reason}"], {},
-                             {"seconds": 0.0, "dollars": 0.0}, f"project {project['name']}")
-        self.submitted = record["id"]
-        self.close_step(project, record)
-        workspace.reset(self.workspace, self.state["best"])
-        self.save()
-        return f"Project {project['name']!r} is abandoned. It counts as one evaluation with no kept change. {OVER}", 0
-
     def close_step(self, project: dict, record: dict | None) -> None:
         """Adds the step of this iteration to the open project, and closes the project when it is done."""
         verdict = record["verdict"] if record else "nothing stored"
@@ -486,8 +467,6 @@ class Campaign:
             project["misses"] += 1
         if verdict == "kept":
             ending = ("kept", "a full test kept it")
-        elif verdict == "abandoned":
-            ending = ("abandoned", record["reasons"][0].removeprefix("abandoned: "))
         elif project["misses"] >= PROJECT_MISSES:
             ending = ("closed", f"{PROJECT_MISSES} steps in a row ended with no correct checkpoint")
         elif project["step"] >= STEPS_PER_PROJECT:
@@ -521,43 +500,12 @@ class Campaign:
         return (f"# The open project\n\nProject {project['name']!r}, opened in iteration {project['iteration']}"
                 f"{direction}. Its plan:\n\n{project['plan']}\n\nThis iteration is step {project['step'] + 1} of "
                 f"{STEPS_PER_PROJECT}. {files} Go on with the plan. End the step with a checkpoint or a full test, "
-                f"or end the project with abandon. Steps in a row with no correct checkpoint: {project['misses']} "
+                f"or open a new project in its place. Steps in a row with no correct checkpoint: {project['misses']} "
                 f"of {PROJECT_MISSES}.\n\nThe steps so far:\n{steps or 'none'}")
 
-    def continue_attempt(self, arguments: list[str]) -> tuple[str, int]:
-        """Puts the change of an earlier attempt into the workspace, and makes this iteration a step of that change."""
-        if self.submitted or self.stop_reason():
-            return OVER, 1
-        if self.chain.get("project"):
-            return "This iteration is a step of the open project. Its files are in this folder already.", 1
-        if len(arguments) != 1 or not re.fullmatch(r"[\w-]+", arguments[0]):
-            return "Name one attempt: .harness/bin/continue <attempt id>.", 1
-        attempt, prefix = arguments[0], f"attempts/{self.state['target']}/{arguments[0]}"
-        if not self.store.exists(f"{prefix}/record.json"):
-            return f"No attempt {attempt}.", 1
-        earlier = json.loads(self.store.get(f"{prefix}/record.json"))
-        if earlier["verdict"] == "kept":
-            return f"Attempt {attempt} was kept. Its change is part of the code already.", 1
-        if self.chain:
-            return f"This iteration already continues attempt {self.chain['continues']}.", 1
-        workspace.drop_placeholders(self.workspace)
-        if not workspace.is_clean(self.workspace) or workspace.head(self.workspace) != self.state["best"]:
-            return "Run continue first, before you change a file.", 1
-        change = earlier.get("change") or earlier["id"]
-        steps = 1 + sum(record.get("change") == change for record in attempts(self.store, self.state["target"]))
-        if steps >= STEPS_PER_CHANGE:
-            return f"The change of attempt {attempt} has used its {STEPS_PER_CHANGE} steps. Start another change.", 1
-        self.chain = {"continues": attempt, "change": change, "step": steps + 1}
-        self.direction = self.direction or earlier.get("direction")
-        counted = f"This iteration is step {steps + 1} of {STEPS_PER_CHANGE} of that change."
-        if not workspace.apply_diff(self.workspace, self.store.get(f"{prefix}/change.diff").decode()):
-            return (f"The change of attempt {attempt} does not apply to the current best. Read it with "
-                    f"`.harness/bin/kb diff {attempt}` and make its edits by hand. {counted}"), 1
-        agent.give(self.workspace)
-        return f"The files of attempt {attempt} are in this folder, not committed. {counted}", 0
-
     def keep_unfinished(self) -> None:
-        """Stores the files of an iteration with no verdict as an attempt, so that a later iteration can continue."""
+        """Stores the files of an iteration with no verdict as an attempt. The next step of a project starts from
+        them."""
         workspace.drop_placeholders(self.workspace)
         tested = workspace.head(self.workspace)  # the commit of a test that gave no verdict has the hypothesis
         if not workspace.is_clean(self.workspace):
@@ -571,13 +519,12 @@ class Campaign:
                         {"seconds": 0.0, "dollars": 0.0}, named)
 
     def test(self, arguments: list[str]) -> tuple[str, int]:
-        """The quick stage on the kinds that the agent names, then every kind. ``--quick`` runs the first only."""
+        """The quick stage on the kinds that the agent names, then every kind."""
         if self.submitted or self.stop_reason():
             return OVER, 1
-        words = [word for word in arguments if word != "--quick"]
         known = [case.kind for case in practice_cases(self.state["target"])]
-        named = list(takewhile(lambda word: word == "all" or word in known or word.isdigit(), words))
-        hypothesis = " ".join(words[len(named):]).strip()
+        named = list(takewhile(lambda word: word == "all" or word in known or word.isdigit(), arguments))
+        hypothesis = " ".join(arguments[len(named):]).strip()
         kinds = known if "all" in named else named or known[:1]
         unknown = [kind for kind in kinds if kind not in known]
         if unknown:
@@ -585,14 +532,6 @@ class Campaign:
         if self.tests >= TESTS_PER_ITERATION:
             return f"This iteration has used its {TESTS_PER_ITERATION} tests. Stop now.", 1
         workspace.drop_placeholders(self.workspace)
-        if "--quick" in arguments:
-            self.tests += 1
-            with scratch() as work:
-                candidate = workspace.snapshot(self.workspace, Path(work) / "candidate")
-                out, result, _ = self.evaluate("checks", candidate, Path(work), groups=["practice"], kinds=kinds,
-                                               practice_repeats=QUICK_REPEATS, profile=kinds[0], caches=self.caches(),
-                                               **self.checks())
-            return self.quick_answer(out, result)
         if not workspace.is_clean(self.workspace):
             if not hypothesis:
                 return 'Give your hypothesis: .harness/bin/test <kinds> "<one sentence>".', 1
@@ -756,8 +695,6 @@ class Campaign:
         match request["command"]:
             case "test":
                 return self.test(request["arguments"])
-            case "continue":
-                return self.continue_attempt(request["arguments"])
             case "note":
                 return self.note(request["arguments"])
             case "scratch":
@@ -774,8 +711,6 @@ class Campaign:
                 return self.start_project(request["arguments"])
             case "checkpoint":
                 return self.checkpoint(request["arguments"])
-            case "abandon":
-                return self.abandon(request["arguments"])
             case "directions":
                 if not self.strategy:
                     return "Only a strategy session stores a list of directions.", 1
@@ -885,7 +820,7 @@ class Campaign:
 
     def nudge(self, report: dict, deadline: float) -> str:
         """The message that resumes a session that ended with nothing: in an ordinary iteration no verdict, no
-        checkpoint, no abandon and no open project; in a strategy session no list. Empty when there is none to send."""
+        checkpoint and no open project; in a strategy session no list. Empty when there is none to send."""
         if report.get("is_error") or self.stop_reason() or deadline - time.time() < NUDGE_MIN_S:
             return ""
         if self.strategy:

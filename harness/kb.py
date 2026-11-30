@@ -20,8 +20,7 @@ from harness.config import ROOT
 
 PAGES = ROOT / "knowledge"
 COLUMNS = ("id", "created", "gpu", "verdict", "improvement", "slowest_change", "rule_b_cases", "reasons", "hypothesis",
-           "special_note", "dollars", "parent", "commit", "campaign", "continues", "change", "step", "direction",
-           "project")
+           "special_note", "dollars", "parent", "commit", "campaign", "step", "direction", "project")
 LISTING = "select id, verdict, round(improvement * 100, 1) as faster_percent, hypothesis, reasons from attempts order by created"
 
 
@@ -105,7 +104,7 @@ def diff(store, target: str, attempt: str) -> str:
 
 
 def profile(store, target: str, test: str) -> str:
-    """A test that gave a verdict is under attempts/, and a test with --quick under checks/."""
+    """A test that gave a verdict is under attempts/, and a checkpoint under checks/."""
     if re.fullmatch(r"[\w-]+", test):
         for what in ("attempts", "checks"):
             if text := comparison(read_test_profiles(store, f"{what}/{target}/{test}")):

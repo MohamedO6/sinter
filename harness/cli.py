@@ -23,6 +23,7 @@ import argparse
 import json
 import statistics
 import tempfile
+from collections import Counter
 from dataclasses import asdict
 from pathlib import Path
 
@@ -175,8 +176,7 @@ def status(args) -> None:
     store, caps = open_store(args.store or store_uri()), state["caps"]
     mine = [record for record in attempts(store, state["target"]) if record["campaign"] == state["id"]]
     newer = [record for record in mine if not report.saved(state, None, record)]
-    count = lambda records: ", ".join(f"{sum(record['verdict'] == verdict for record in records)} {verdict}"
-                                      for verdict in report.VERDICTS)
+    count = lambda records: report.named(Counter(record["verdict"] for record in records), report.VERDICTS)
     counts = count([record for record in mine if record not in newer])
     if newer:  # the iteration in progress, which the saved state does not count yet
         counts += f"; after the last save: {count(newer)}"

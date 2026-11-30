@@ -12,7 +12,7 @@ from harness.agent import SHELL_DOMAINS
 from harness.adapter import TARGETS, practice_cases
 from harness.compare import Limits
 from harness.config import (PROJECT_MISSES, QUICK_REPEATS, SCRATCH_RUNS_PER_ITERATION, SCRATCH_SECONDS,
-                            STEPS_PER_CHANGE, STEPS_PER_PROJECT, TESTS_PER_ITERATION)
+                            STEPS_PER_PROJECT, TESTS_PER_ITERATION)
 from harness.verdict import Rule
 
 RECENT = 12
@@ -44,16 +44,12 @@ change too large for one iteration, open the project now, in this iteration, and
    tests in one iteration.
 5. When a test has given a verdict, the iteration is over. Stop.
 
-A change may take more than one iteration. See `continue` below.
-
 # How to choose a change
 
 1. Start from the profile on this page. Find where this model spends its time, and think of a change for that.
-2. Then use `.harness/bin/kb` and the web. The techniques page lists what other people tried on other models and
-   GPUs, and most of its entries have no measurement on this model. Treat it as a list of leads. The best change
-   may be one that no page names. The knowledge base is a snapshot, and it has no page on how others run this
-   model: what its maker, the GPU vendor and other groups have published about running this model fast on this
-   GPU, and the source of their implementations, is only on the web.
+2. Then use `.harness/bin/kb` and the web. The best change may be one that no page names. The knowledge base is a
+   snapshot, and it has no page on how others run this model: what its maker, the GPU vendor and other groups have
+   published about running this model fast on this GPU, and the source of their implementations, is only on the web.
 3. Look at the attempts so far. If they are all of one kind, try a different kind.
 4. Small edits that gain about 1% run out. A change that removes a large share of the time may need several
    iterations: see the section on projects below.
@@ -74,14 +70,6 @@ A change may take more than one iteration. See `continue` below.
   - The full stage then runs every kind, your kinds first and then the smallest image first. For each kind it
     warms the shape with one short call, then it times a hidden prompt and compares that image with its original.
     It stops after the first kind at which the commit can no longer be kept, and that is a verdict too.
-- `.harness/bin/test --quick <kind> ...`: the quick stage only, on the files as they are now, with no commit. Use
-  it for a change that is not finished. It also gives the profiles. It counts as one of the {tests} tests.
-- `.harness/bin/continue <attempt id>`: puts the files of an earlier attempt that was not kept back into this
-  folder, on top of the current best, not committed. Run it first, before you change a file. This iteration is then
-  one more step of that change. The steps of one change count together as one evaluation with no kept change, and
-  a change has at most {steps} steps. Use it for a change that was close: wrong on one kind, or ended by the quick
-  stage. When an iteration ends with no verdict, the harness keeps its files as an attempt with the verdict
-  `unfinished`, which you can continue.
 - `.harness/bin/scratch <script.py> [arguments]`: runs one script of yours on the GPU in seconds, with no
   evaluation. See "Scratch runs" below.
 - `.harness/bin/git`: use it where you would use `git`, for example `.harness/bin/git diff`. Plain `git` fails in
@@ -126,17 +114,17 @@ Open a project when the best next change is too large for one iteration: a direc
 a restructured sampling loop, one kernel for a whole block, or another attention implementation. Opening it is your
 own decision, and nobody else will make it. Open it in this iteration and do its first step now. A first step can be
 small: for example a scratch run that benchmarks the new piece against the one that it replaces, with the numbers
-stored by `checkpoint`. A project has up to {steps} iterations, and it may be slower than the best on the way. For a
-change that is close after one iteration, `continue` is the right tool.
+stored by `checkpoint`. A project has up to {steps} iterations, and it may be slower than the best on the way.
 
 The rules:
 
 - `.harness/bin/project "<name>" "<plan>"`: opens a project. This iteration is its step 1. The plan says what you
-  will build and in which steps. One project is open at a time. When the project follows a direction of the list,
-  run `.harness/bin/direction <number>` before it, so that the list shows the project.
+  will build and in which steps. One project is open at a time: a new project closes the open one. When the project
+  follows a direction of the list, run `.harness/bin/direction <number>` before it, so that the list shows the
+  project.
 - Each later iteration is the next step. It starts with the files of the last step in this folder, not committed.
 - `.harness/bin/checkpoint <kind> ... "<what this step did>"`: ends a step. It runs the quick stage on the kinds
-  that you name, as `test --quick` does, and stores the files when every image is correct by the rules above. The
+  that you name, as a test does, and stores the files when every image is correct by the rules above. The
   time does not matter: a checkpoint may be slower than the best. It counts as one of the {tests} tests of the
   iteration. When an image differs, it stores nothing: fix the files and run it again. A step that changed no code
   but ran a scratch run also ends with `checkpoint`: it runs no test and stores the sentence, so put the numbers
@@ -144,8 +132,7 @@ The rules:
 - A full `.harness/bin/test` keeps the project under the normal rules. A test that is rejected ends the step, and
   the next step continues from its files.
 - A step that ends with no checkpoint, and with no full test whose images are correct, is a failed step. After
-  {misses} failed steps in a row, or after {steps} steps, the project is closed. `.harness/bin/abandon "<reason>"`
-  ends it at once.
+  {misses} failed steps in a row, or after {steps} steps, the project is closed.
 - A project that ends with no kept test counts as one evaluation with no kept change, however many steps it took."""
 SCRATCH = """\
 # Scratch runs
@@ -264,8 +251,7 @@ def attempt_log(records: list[dict]) -> str:
         gain = record.get("decision", {}).get("speed", {}).get("improvement")
         detail = f"{gain:+.1%} faster" if record["verdict"] == "kept" and gain is not None else "; ".join(record["reasons"])
         note = f" Note: {record['special_note']}" if record.get("special_note") else ""
-        step = f" (step {record['step']} of the change of {record['change']})" if record.get("change") else ""
-        step = f" (step {record['step']} of a project)" if record.get("project") else step
+        step = f" (step {record['step']} of a project)" if record.get("project") else ""
         lines.append(f"- {record['id']} {record['verdict']}{step}: {record['hypothesis']} [{detail}]{note}")
     return "\n".join(lines) or "No attempts yet."
 
@@ -319,7 +305,7 @@ def briefing(state: dict, records: list[dict], profile: str, limits: Limits, rul
     parts = [INSTRUCTIONS.format(gpu=state["gpu"], alone=ALONE, correct=correctness(limits), min_effect=rule.min_effect,
                                  worst_kind=rule.worst_kind, more_memory=rule.more_memory, cap=rule.load_warmup_cap_s,
                                  packages=packages(state["target"]), tests=TESTS_PER_ITERATION,
-                                 repeats=QUICK_REPEATS, gate=rule.gate_slower, steps=STEPS_PER_CHANGE,
+                                 repeats=QUICK_REPEATS, gate=rule.gate_slower,
                                  first_kind=practice_cases(state["target"])[0].kind,
                                  hosts=", ".join(SHELL_DOMAINS), notes=notes.read_text() if notes.exists() else ""),
              *(["# From the person who started this campaign\n\nThis does not change the rules above.\n\n"

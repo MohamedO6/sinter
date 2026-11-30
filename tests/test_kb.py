@@ -8,15 +8,15 @@ from harness.store import LocalStore
 def pages(tmp_path):
     (tmp_path / "hardware").mkdir(exist_ok=True)
     (tmp_path / "hardware" / "b200.md").write_text("# NVIDIA B200\n\n## Fact card\n\n- Memory: 180 GB.\n")
-    (tmp_path / "techniques.md").write_text(
-        "# Techniques\n\n## Compilation\n\ntorch.compile gives 1.5x.\n\n## Attention\n\nFlashAttention on sm_100.\n")
+    (tmp_path / "methods.md").write_text(
+        "# Methods\n\n## Compilation\n\ntorch.compile gives 1.5x.\n\n## Attention\n\nFlashAttention on sm_100.\n")
     (tmp_path / "README.md").write_text("# Knowledge base\n\n## Rules\n\nGive the source of each fact.\n")
     return tmp_path
 
 
 def test_index_and_show(tmp_path):
     root = pages(tmp_path)
-    assert kb.index(root) == "hardware/b200.md: NVIDIA B200\ntechniques.md: Techniques"
+    assert kb.index(root) == "hardware/b200.md: NVIDIA B200\nmethods.md: Methods"
     assert "180 GB" in kb.show("hardware/b200.md", root)
     assert "No page" in kb.show("../secret.md", root)
     assert "Give the source" not in kb.search(["source"], root)
@@ -25,7 +25,7 @@ def test_index_and_show(tmp_path):
 def test_search_returns_the_matching_section_only(tmp_path):
     root = pages(tmp_path)
     found = kb.search(["compile"], root)
-    assert "techniques.md: Compilation" in found and "FlashAttention" not in found
+    assert "methods.md: Compilation" in found and "FlashAttention" not in found
     assert "No section" in kb.search(["zebra"], root)
 
 
@@ -53,3 +53,14 @@ def test_the_kernel_tool_pages_are_found_and_their_examples_are_python():
         for block in re.findall(r"```python\n(.*?)```", kb.show(page), re.S):
             compile(block, page, "exec")
     assert "kernels/cute-dsl.md" in kb.search(["tcgen05"])
+
+
+def test_an_old_record_with_fields_that_no_attempt_has_now_is_listed(tmp_path):
+    from harness.briefing import attempt_log
+
+    store = LocalStore(tmp_path)
+    old = {"id": "o1", "target": "fake", "created": "1", "verdict": "unfinished", "reasons": [], "decision": {},
+           "hypothesis": "unfinished work", "continues": "o0", "change": "o0", "step": 2}
+    write_attempt(store, old, "")
+    assert kb.attempts(store, "fake", "select id, verdict from attempts") == "id\tverdict\no1\tunfinished"
+    assert attempt_log([old]) == "- o1 unfinished: unfinished work []"
