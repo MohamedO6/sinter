@@ -101,3 +101,17 @@ def test_the_volume_of_an_ended_campaign_is_removed(monkeypatch):
     monkeypatch.setitem(sys.modules, "modal", fake_modal(made))
     ModalRunner("fake", "store", gpu="L40S").drop_scratch("fake-1")
     assert made == [("deleted", "scratch-fake-1", {"allow_missing": True})]
+
+
+def test_weights_download_at_the_pinned_revision_and_need_a_token_only_when_one_is_set(monkeypatch):
+    made = []
+    monkeypatch.setitem(sys.modules, "modal", fake_modal(made))
+    monkeypatch.delenv("HF_TOKEN", raising=False)
+    weights = {"repo": "maker/model", "files": ["vae/*"], "folder": "model", "revision": "abc123"}
+    monkeypatch.setattr("harness.runners.runtime", lambda target: {"weights": weights})
+    runner = ModalRunner("fake", "store", gpu="L40S")
+    monkeypatch.setattr(runner, "image", lambda: "image")
+    runner.download_weights()
+    box, = made
+    assert box.settings["secrets"] == [] and box.ended
+    assert box.commands[0][-4:] == ("maker/model", '["vae/*"]', "/weights/model", "abc123")
