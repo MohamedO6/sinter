@@ -15,6 +15,7 @@
 # All rights and credit for the original implementation remain with the original authors and contributors, and this project complies with the applicable open-source license terms of the referenced repository.
 
 import inspect
+from types import SimpleNamespace
 from typing import Any, Callable, Dict, List, Optional, Union
 
 import torch
@@ -412,6 +413,87 @@ class ImageGenerationPipeline(DiffusionPipeline):
             `return_dict` is True, otherwise a `tuple`. When returning a tuple, the first element is a list with the
             generated images.
         """
+        run = self.prepare(
+            height=height,
+            width=width,
+            num_inference_steps=num_inference_steps,
+            sigmas=sigmas,
+            guidance_scale=guidance_scale,
+            cfg_normalization=cfg_normalization,
+            cfg_truncation=cfg_truncation,
+            num_images_per_prompt=num_images_per_prompt,
+            num_frames_per_prompt=num_frames_per_prompt,
+            prompt_embeds=prompt_embeds,
+            negative_prompt_embeds=negative_prompt_embeds,
+            joint_attention_kwargs=joint_attention_kwargs,
+            device=device,
+            ref_hidden_states=ref_hidden_states,
+            prompt_embeds_2=prompt_embeds_2,
+            negative_prompt_embeds_2=negative_prompt_embeds_2,
+            sample_mode=sample_mode,
+            prompt=prompt,
+        )
+        latents = self.start(run, generator, latents)
+
+        # 6. Denoising loop
+        timesteps = run.timesteps
+        with self.progress_bar(total=run.num_inference_steps) as progress_bar:
+            for i, t in enumerate(timesteps):
+                if self.interrupt:
+                    continue
+
+                latents = self.step(run, latents, i)
+
+                if callback_on_step_end is not None:
+                    callback_kwargs = {}
+                    for k in callback_on_step_end_tensor_inputs:
+                        callback_kwargs[k] = {"latents": latents, "prompt_embeds": run.prompt_embeds}[k]
+                    callback_outputs = callback_on_step_end(self, i, t, callback_kwargs)
+
+                    latents = callback_outputs.pop("latents", latents)
+                    run.prompt_embeds = callback_outputs.pop("prompt_embeds", run.prompt_embeds)
+                    run.negative_prompt_embeds = callback_outputs.pop("negative_prompt_embeds", run.negative_prompt_embeds)
+
+                # call the callback, if provided
+                if i == len(timesteps) - 1 or ((i + 1) > run.num_warmup_steps and (i + 1) % self.scheduler.order == 0):
+                    progress_bar.update()
+
+        image = self.decode(run, latents, output_type)
+
+        # Offload all models
+        self.maybe_free_model_hooks()
+
+        if not return_dict:
+            return (image,)
+
+        return ImageGenerationOutput(images=image)
+
+    # Single steps. ``__call__`` is the chain of them: ``prepare``, then ``start``, then ``step`` for each index of
+    # ``run.timesteps``, then ``decode``. A state is the fp32 latents between two steps.
+
+    @torch.no_grad()
+    def prepare(
+        self,
+        height: Optional[int] = None,
+        width: Optional[int] = None,
+        num_inference_steps: int = 50,
+        sigmas: Optional[List[float]] = None,
+        guidance_scale: float = 5.0,
+        cfg_normalization: bool = False,
+        cfg_truncation: float = 1.0,
+        num_images_per_prompt: Optional[int] = 1,
+        num_frames_per_prompt: Optional[int] = 1,
+        prompt_embeds: Optional[List[torch.FloatTensor]] = None,
+        negative_prompt_embeds: Optional[List[torch.FloatTensor]] = None,
+        joint_attention_kwargs: Optional[Dict[str, Any]] = None,
+        device: Optional[Union[str, torch.device]] = None,
+        ref_hidden_states: Optional[torch.FloatTensor] = None,
+        prompt_embeds_2: Optional[List[torch.FloatTensor]] = None,
+        negative_prompt_embeds_2: Optional[List[torch.FloatTensor]] = None,
+        sample_mode: Optional[str] = "sample",
+        prompt: Union[str, List[str]] = None,
+    ) -> SimpleNamespace:
+        """Everything of a call but the noise: the conditions, the shape of the latents and the schedule."""
         height = height or 1024
         width = width or 1024
         if type(num_frames_per_prompt) is not int or num_frames_per_prompt < 1:
@@ -462,21 +544,14 @@ class ImageGenerationPipeline(DiffusionPipeline):
             batch_size = len(prompt_embeds_2)
             assert negative_prompt_embeds_2 is not None
             assert len(negative_prompt_embeds_2) == len(prompt_embeds_2)
-            
 
-
-        # 4. Prepare latent variables
+        # 4. The shape of the latent variables
         num_channels_latents = self.transformer.in_channels
-
-        latents = self.prepare_latents(
+        latents_shape = (
             batch_size * num_images_per_prompt * num_frames_per_prompt,
             num_channels_latents,
-            height,
-            width,
-            torch.float32,
-            device,
-            generator,
-            latents,
+            2 * (int(height) // (self.vae_scale_factor * 2)),
+            2 * (int(width) // (self.vae_scale_factor * 2)),
         )
 
         if ref_hidden_states is not None:
@@ -519,7 +594,7 @@ class ImageGenerationPipeline(DiffusionPipeline):
                     negative_prompt_embeds_2 = [npe for npe in negative_prompt_embeds_2 for _ in range(num_images_per_prompt)]
 
         actual_batch_size = batch_size * num_images_per_prompt
-        image_seq_len = (latents.shape[2] // 2) * (latents.shape[3] // 2)
+        image_seq_len = (latents_shape[2] // 2) * (latents_shape[3] // 2)
 
         # 5. Prepare timesteps
         if image_seq_len >= 4096:
@@ -547,145 +622,171 @@ class ImageGenerationPipeline(DiffusionPipeline):
         num_warmup_steps = max(len(timesteps) - num_inference_steps * self.scheduler.order, 0)
         self._num_timesteps = len(timesteps)
 
-        if num_frames_per_prompt > 1:
+        return SimpleNamespace(
+            device=device,
+            latents_shape=latents_shape,
+            num_frames_per_prompt=num_frames_per_prompt,
+            actual_batch_size=actual_batch_size,
+            prompt_embeds=prompt_embeds,
+            negative_prompt_embeds=negative_prompt_embeds,
+            prompt_embeds_2=prompt_embeds_2,
+            negative_prompt_embeds_2=negative_prompt_embeds_2,
+            ref_hidden_states=ref_hidden_states,
+            timesteps=timesteps,
+            num_inference_steps=num_inference_steps,
+            num_warmup_steps=num_warmup_steps,
+        )
+
+    @torch.no_grad()
+    def start(self, run: SimpleNamespace, generator, latents: Optional[torch.FloatTensor] = None) -> torch.FloatTensor:
+        """The seeded noise: the state before the first step."""
+        latents = self.prepare_latents(
+            run.latents_shape[0],
+            run.latents_shape[1],
+            run.latents_shape[2] * self.vae_scale_factor,
+            run.latents_shape[3] * self.vae_scale_factor,
+            torch.float32,
+            run.device,
+            generator,
+            latents,
+        )
+
+        if run.num_frames_per_prompt > 1:
             latents = torch.stack(
-                latents.chunk(num_frames_per_prompt, dim=0), dim=2
+                latents.chunk(run.num_frames_per_prompt, dim=0), dim=2
             )
+        return latents
 
-        # 6. Denoising loop
-        with self.progress_bar(total=num_inference_steps) as progress_bar:
-            for i, t in enumerate(timesteps):
-                if self.interrupt:
-                    continue
+    @torch.no_grad()
+    def step(self, run: SimpleNamespace, latents: torch.FloatTensor, i: int) -> torch.FloatTensor:
+        """The state after step ``i`` of ``run.timesteps``, from ``latents``, the state before it."""
+        t = run.timesteps[i]
+        num_frames_per_prompt = run.num_frames_per_prompt
+        actual_batch_size = run.actual_batch_size
+        prompt_embeds, negative_prompt_embeds = run.prompt_embeds, run.negative_prompt_embeds
+        prompt_embeds_2, negative_prompt_embeds_2 = run.prompt_embeds_2, run.negative_prompt_embeds_2
+        ref_hidden_states = run.ref_hidden_states
 
-                # broadcast to batch dimension in a way that's compatible with ONNX/Core ML
-                timestep = t.expand(latents.shape[0])
-                timestep = (1000 - timestep) / 1000
-                # Normalized time for time-aware config (0 at start, 1 at end)
-                t_norm = timestep[0].item()
+        # broadcast to batch dimension in a way that's compatible with ONNX/Core ML
+        timestep = t.expand(latents.shape[0])
+        timestep = (1000 - timestep) / 1000
+        # Normalized time for time-aware config (0 at start, 1 at end)
+        t_norm = timestep[0].item()
 
-                # Handle cfg truncation
-                current_guidance_scale = self.guidance_scale
-                if (
-                    self.do_classifier_free_guidance
-                    and self._cfg_truncation is not None
-                    and float(self._cfg_truncation) <= 1
-                ):
-                    if t_norm > self._cfg_truncation:
-                        current_guidance_scale = 0.0
+        # Handle cfg truncation
+        current_guidance_scale = self.guidance_scale
+        if (
+            self.do_classifier_free_guidance
+            and self._cfg_truncation is not None
+            and float(self._cfg_truncation) <= 1
+        ):
+            if t_norm > self._cfg_truncation:
+                current_guidance_scale = 0.0
 
-                # Run CFG only if configured AND scale is non-zero
-                apply_cfg = self.do_classifier_free_guidance and current_guidance_scale > 0
+        # Run CFG only if configured AND scale is non-zero
+        apply_cfg = self.do_classifier_free_guidance and current_guidance_scale > 0
 
-                if apply_cfg:
-                    latents_typed = latents.to(self.transformer.dtype)
-                    repeat_dims = (2, 1, 1, 1, 1) if latents_typed.ndim == 5 else (2, 1, 1, 1)
-                    latent_model_input = latents_typed.repeat(*repeat_dims)
-                    prompt_embeds_model_input = prompt_embeds + negative_prompt_embeds if prompt_embeds is not None else None
-                    prompt_embeds_model_input_2 = prompt_embeds_2 + negative_prompt_embeds_2 if prompt_embeds_2 is not None else None
-                    timestep_model_input = timestep.repeat(2)
-                    ref_hidden_states_input = ref_hidden_states.repeat(2, 1, 1, 1) if ref_hidden_states is not None else None
-                    if ref_hidden_states_input is not None:
-                        ref_hidden_states_input = ref_hidden_states_input.to(latent_model_input.dtype)
-                else:
-                    latent_model_input = latents.to(self.transformer.dtype)
-                    prompt_embeds_model_input = prompt_embeds
-                    prompt_embeds_model_input_2 = prompt_embeds_2
-                    timestep_model_input = timestep
-                    ref_hidden_states_input = ref_hidden_states*1.0 if ref_hidden_states is not None else None
-                    if ref_hidden_states_input is not None:
-                        ref_hidden_states_input = ref_hidden_states_input.to(latent_model_input.dtype)
+        if apply_cfg:
+            latents_typed = latents.to(self.transformer.dtype)
+            repeat_dims = (2, 1, 1, 1, 1) if latents_typed.ndim == 5 else (2, 1, 1, 1)
+            latent_model_input = latents_typed.repeat(*repeat_dims)
+            prompt_embeds_model_input = prompt_embeds + negative_prompt_embeds if prompt_embeds is not None else None
+            prompt_embeds_model_input_2 = prompt_embeds_2 + negative_prompt_embeds_2 if prompt_embeds_2 is not None else None
+            timestep_model_input = timestep.repeat(2)
+            ref_hidden_states_input = ref_hidden_states.repeat(2, 1, 1, 1) if ref_hidden_states is not None else None
+            if ref_hidden_states_input is not None:
+                ref_hidden_states_input = ref_hidden_states_input.to(latent_model_input.dtype)
+        else:
+            latent_model_input = latents.to(self.transformer.dtype)
+            prompt_embeds_model_input = prompt_embeds
+            prompt_embeds_model_input_2 = prompt_embeds_2
+            timestep_model_input = timestep
+            ref_hidden_states_input = ref_hidden_states*1.0 if ref_hidden_states is not None else None
+            if ref_hidden_states_input is not None:
+                ref_hidden_states_input = ref_hidden_states_input.to(latent_model_input.dtype)
 
-                if latent_model_input.ndim == 4:
-                    latent_model_input = latent_model_input.unsqueeze(2)
-                latent_model_input_list = list(latent_model_input.unbind(dim=0))
-                
-                if ref_hidden_states_input is not None:
-                    C = self.vae.config.latent_channels if 'latent_channels' in self.vae.config else self.vae.config.z_dim
+        if latent_model_input.ndim == 4:
+            latent_model_input = latent_model_input.unsqueeze(2)
+        latent_model_input_list = list(latent_model_input.unbind(dim=0))
+        
+        if ref_hidden_states_input is not None:
+            C = self.vae.config.latent_channels if 'latent_channels' in self.vae.config else self.vae.config.z_dim
 
-                    # single-image input: [B, C, H, W] -> list of B elems, each [C, 1, H, W]
-                    if ref_hidden_states_input.shape[1] == C:
-                        ref_hidden_states_input = ref_hidden_states_input.unsqueeze(2)              # [B, C, 1, H, W]
-                        ref_hidden_states_input = list(ref_hidden_states_input.unbind(dim=0))       # B * [C, 1, H, W]
+            # single-image input: [B, C, H, W] -> list of B elems, each [C, 1, H, W]
+            if ref_hidden_states_input.shape[1] == C:
+                ref_hidden_states_input = ref_hidden_states_input.unsqueeze(2)              # [B, C, 1, H, W]
+                ref_hidden_states_input = list(ref_hidden_states_input.unbind(dim=0))       # B * [C, 1, H, W]
 
-                    # multi-image input: [B, N*C, H, W] -> list of B elems, each [C, N, H, W]
-                    else:
-                        B, total_C, H, W = ref_hidden_states_input.shape
-                        if total_C % C != 0:
-                            raise ValueError(
-                                f"ref_hidden_states_input channel ({total_C}) must be divisible by latent_channels ({C})."
-                            )
-                        N = total_C // C
+            # multi-image input: [B, N*C, H, W] -> list of B elems, each [C, N, H, W]
+            else:
+                B, total_C, H, W = ref_hidden_states_input.shape
+                if total_C % C != 0:
+                    raise ValueError(
+                        f"ref_hidden_states_input channel ({total_C}) must be divisible by latent_channels ({C})."
+                    )
+                N = total_C // C
 
-                        # order-preserving: input assumes [img0(C), img1(C), ..., imgN-1(C)] stacked along channels
-                        ref_hidden_states_input = (
-                            ref_hidden_states_input.reshape(B, N, C, H, W)         # [B, N, C, H, W], N in stacking order
-                                .permute(0, 2, 1, 3, 4)         # [B, C, N, H, W]
-                                .contiguous()
-                        )
-                        ref_hidden_states_input = list(ref_hidden_states_input.unbind(dim=0))        # B * [C, N, H, W]
+                # order-preserving: input assumes [img0(C), img1(C), ..., imgN-1(C)] stacked along channels
+                ref_hidden_states_input = (
+                    ref_hidden_states_input.reshape(B, N, C, H, W)         # [B, N, C, H, W], N in stacking order
+                        .permute(0, 2, 1, 3, 4)         # [B, C, N, H, W]
+                        .contiguous()
+                )
+                ref_hidden_states_input = list(ref_hidden_states_input.unbind(dim=0))        # B * [C, N, H, W]
 
-                model_out_list = self.transformer(
-                    latent_model_input_list,
-                    timestep_model_input,
-                    prompt_embeds_model_input,
-                    ref_hidden_states=ref_hidden_states_input,
-                    return_dict=False,
-                    encoder_hidden_states_2=prompt_embeds_model_input_2,
-                )[0]
-                model_out_list = [
-                    output[:, :num_frames_per_prompt, :, :].float()
-                    for output in model_out_list
-                ]
+        model_out_list = self.transformer(
+            latent_model_input_list,
+            timestep_model_input,
+            prompt_embeds_model_input,
+            ref_hidden_states=ref_hidden_states_input,
+            return_dict=False,
+            encoder_hidden_states_2=prompt_embeds_model_input_2,
+        )[0]
+        model_out_list = [
+            output[:, :num_frames_per_prompt, :, :].float()
+            for output in model_out_list
+        ]
 
-                if apply_cfg:
-                    # Perform CFG
-                    pos_out = model_out_list[:actual_batch_size]
-                    neg_out = model_out_list[actual_batch_size:]
+        if apply_cfg:
+            # Perform CFG
+            pos_out = model_out_list[:actual_batch_size]
+            neg_out = model_out_list[actual_batch_size:]
 
-                    noise_pred = []
-                    for j in range(actual_batch_size):
-                        pos = pos_out[j].float()
-                        neg = neg_out[j].float()
+            noise_pred = []
+            for j in range(actual_batch_size):
+                pos = pos_out[j].float()
+                neg = neg_out[j].float()
 
-                        pred = pos + current_guidance_scale * (pos - neg)
+                pred = pos + current_guidance_scale * (pos - neg)
 
-                        # Renormalization
-                        if self._cfg_normalization and float(self._cfg_normalization) > 0.0:
-                            ori_pos_norm = torch.linalg.vector_norm(pos)
-                            new_pos_norm = torch.linalg.vector_norm(pred)
-                            max_new_norm = ori_pos_norm * float(self._cfg_normalization)
-                            if new_pos_norm > max_new_norm:
-                                pred = pred * (max_new_norm / new_pos_norm)
+                # Renormalization
+                if self._cfg_normalization and float(self._cfg_normalization) > 0.0:
+                    ori_pos_norm = torch.linalg.vector_norm(pos)
+                    new_pos_norm = torch.linalg.vector_norm(pred)
+                    max_new_norm = ori_pos_norm * float(self._cfg_normalization)
+                    if new_pos_norm > max_new_norm:
+                        pred = pred * (max_new_norm / new_pos_norm)
 
-                        noise_pred.append(pred)
+                noise_pred.append(pred)
 
-                    noise_pred = torch.stack(noise_pred, dim=0)
-                else:
-                    noise_pred = torch.stack([t.float() for t in model_out_list], dim=0)
+            noise_pred = torch.stack(noise_pred, dim=0)
+        else:
+            noise_pred = torch.stack([t.float() for t in model_out_list], dim=0)
 
-                if num_frames_per_prompt == 1:
-                    noise_pred = noise_pred.squeeze(2)
-                noise_pred = -noise_pred
+        if num_frames_per_prompt == 1:
+            noise_pred = noise_pred.squeeze(2)
+        noise_pred = -noise_pred
 
-                # compute the previous noisy sample x_t -> x_t-1
-                latents = self.scheduler.step(noise_pred.to(torch.float32), t, latents, return_dict=False)[0]
-                assert latents.dtype == torch.float32
+        # compute the previous noisy sample x_t -> x_t-1
+        self.scheduler._step_index = i  # the step of the schedule, also when a single step starts at i
+        latents = self.scheduler.step(noise_pred.to(torch.float32), t, latents, return_dict=False)[0]
+        assert latents.dtype == torch.float32
+        return latents
 
-                if callback_on_step_end is not None:
-                    callback_kwargs = {}
-                    for k in callback_on_step_end_tensor_inputs:
-                        callback_kwargs[k] = locals()[k]
-                    callback_outputs = callback_on_step_end(self, i, t, callback_kwargs)
-
-                    latents = callback_outputs.pop("latents", latents)
-                    prompt_embeds = callback_outputs.pop("prompt_embeds", prompt_embeds)
-                    negative_prompt_embeds = callback_outputs.pop("negative_prompt_embeds", negative_prompt_embeds)
-
-                # call the callback, if provided
-                if i == len(timesteps) - 1 or ((i + 1) > num_warmup_steps and (i + 1) % self.scheduler.order == 0):
-                    progress_bar.update()
-
+    @torch.no_grad()
+    def decode(self, run: SimpleNamespace, latents: torch.FloatTensor, output_type: Optional[str] = "pil"):
+        """The images of the state after the last step."""
+        num_frames_per_prompt = run.num_frames_per_prompt
         if num_frames_per_prompt > 1:
             latents = torch.cat(
                 latents.chunk(num_frames_per_prompt, dim=2), dim=0
@@ -706,11 +807,4 @@ class ImageGenerationPipeline(DiffusionPipeline):
                 image = image.squeeze(2)
                 
             image = self.image_processor.postprocess(image, output_type=output_type)
-
-        # Offload all models
-        self.maybe_free_model_hooks()
-
-        if not return_dict:
-            return (image,)
-
-        return ImageGenerationOutput(images=image)
+        return image

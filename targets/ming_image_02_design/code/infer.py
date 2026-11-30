@@ -407,8 +407,15 @@ def run_generation(
     dtype,
     width: int | None = None,
     height: int | None = None,
+    mode: str = "sample",
+    state=None,
+    step_index: int | None = None,
 ) -> List:
-    """Run one inference with an already-loaded model and processor."""
+    """Run one inference with an already-loaded model and processor.
+
+    ``mode`` is the ``image_gen_mode`` of ``model.generate``: "start" and "step" return a state, "sample" and
+    "decode" the images.
+    """
     import torch
     from PIL import Image
 
@@ -449,7 +456,12 @@ def run_generation(
         image_gen_steps=sampling.steps,
         image_gen_cfg=sampling.cfg,
         num_frames_per_prompt=num_layers+1 if task == "layer-decompose" else num_layers,
+        image_gen_mode=mode,
+        image_gen_state=state,
+        image_gen_step_index=step_index,
     )
+    if mode in ("start", "step"):
+        return output
     images = _normalize_outputs(output)
     if width is not None:
         requested_size = (output_width, output_height)

@@ -110,8 +110,15 @@ class BailingMM2NativeForConditionalGeneration(PreTrainedModel):
         image_gen_return_batch=False,
         image_gen_task=None,
         num_frames_per_prompt=1,
+        image_gen_mode="sample",
+        image_gen_state=None,
+        image_gen_step_index=None,
         **generate_kwargs,
     ):
+        """With ``image_gen``, ``image_gen_mode`` picks what to return: "sample", the images; "start", the state
+        before the first step; "step", the state after step ``image_gen_step_index`` from ``image_gen_state``;
+        "decode", the images of ``image_gen_state``, the state after the last step. "sample" is the chain of the
+        others."""
         if audio_feats is not None or audio_feats_lengths is not None:
             raise ValueError("audio input is not supported by Ming Image inference")
         if image_gen_image_cfg not in (None, 1.0):
@@ -269,9 +276,16 @@ class BailingMM2NativeForConditionalGeneration(PreTrainedModel):
                 "num_frames_per_prompt": num_frames_per_prompt,
             }
 
-            image = self.diffusion_loss.sample(
-                **sample_kwargs,
-            )
+            if image_gen_mode == "start":
+                return self.diffusion_loss.start(**sample_kwargs)
+            if image_gen_mode == "step":
+                return self.diffusion_loss.step(image_gen_state, image_gen_step_index, **sample_kwargs)
+            if image_gen_mode == "decode":
+                image = self.diffusion_loss.decode(image_gen_state, **sample_kwargs)
+            else:
+                image = self.diffusion_loss.sample(
+                    **sample_kwargs,
+                )
             if image_gen_task == "layer-decompose":
                 output_size = (
                     image_gen_output_resize_width[0],

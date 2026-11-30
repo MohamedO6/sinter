@@ -251,7 +251,8 @@ class ImageGenerator(torch.nn.Module):
         logger.info(f"number of all Diffusion parameters: {num_parameters}, trainable: {num_parameters_trainable}")
     
 
-    def sample(self, encoder_hidden_states, steps=None, cfg=None, cfg_mode=1, seed=42, height=512, width=512, use_dynamic_shifting=False, extra_vit_input=None, ref_x=None, directvlm_hidden_states=None, num_frames_per_prompt=1):
+    def pipeline_kwargs(self, encoder_hidden_states, steps=None, cfg=None, cfg_mode=1, seed=42, height=512, width=512, use_dynamic_shifting=False, extra_vit_input=None, ref_x=None, directvlm_hidden_states=None, num_frames_per_prompt=1):
+        """The arguments of the pipeline's call for one sample. It seeds the generator."""
         sampling = self.inference_profile.resolve_sampling_parameters(
             steps=steps,
             cfg=cfg,
@@ -275,7 +276,7 @@ class ImageGenerator(torch.nn.Module):
             encoder_hidden_states_2 = list(encoder_hidden_states_2.unbind(dim=0))
             negative_prompt_embeds_2= [en * 0 for en in encoder_hidden_states_2]
 
-        image = self.pipelines(
+        return dict(
             prompt_embeds=encoder_hidden_states,
             negative_prompt_embeds=negative_prompt_embeds,
             prompt_embeds_2=encoder_hidden_states_2,
@@ -293,6 +294,28 @@ class ImageGenerator(torch.nn.Module):
             #use_dynamic_shifting=use_dynamic_shifting,
             sample_mode=self.vae_sample_mode,
             num_frames_per_prompt=num_frames_per_prompt,
-        ).images
+        )
 
-        return image  
+    def sample(self, **sample_kwargs):
+        return self.pipelines(**self.pipeline_kwargs(**sample_kwargs)).images
+
+    # Single steps: ``sample`` is the chain of ``start``, ``step`` for each index of the schedule, and ``decode``.
+
+    def prepare(self, sample_kwargs):
+        kwargs = self.pipeline_kwargs(**sample_kwargs)
+        generator = kwargs.pop("generator")
+        for name in ("max_sequence_length", "output_type", "return_dict"):
+            kwargs.pop(name, None)
+        return self.pipelines.prepare(**kwargs), generator
+
+    def start(self, **sample_kwargs):
+        run, generator = self.prepare(sample_kwargs)
+        return self.pipelines.start(run, generator)
+
+    def step(self, latents, index, **sample_kwargs):
+        run, _ = self.prepare(sample_kwargs)
+        return self.pipelines.step(run, latents, index)
+
+    def decode(self, latents, **sample_kwargs):
+        run, _ = self.prepare(sample_kwargs)
+        return self.pipelines.decode(run, latents)
