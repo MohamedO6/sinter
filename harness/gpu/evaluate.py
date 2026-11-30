@@ -31,8 +31,9 @@ A job is a JSON object, and the file holds one job or a list of jobs:
   repeats          how many times each case runs (originals). For a target with single steps, an originals run
                    also chains the single steps of each case once, stores the state before each step and the final
                    state, and compares the decode of the final state with the original image.
-  passes           how many times each hidden case runs (evaluate). Its runs follow each other, and the arm that goes
-                   first alternates, so that a drift over time moves both arms alike.
+  passes           how many times each hidden case runs (evaluate). Its runs follow each other. The arm that goes
+                   first alternates from one run to the next, and between the first runs of the cases, so that a drift
+                   over time moves both arms alike: the first image after a warm-up can be faster than the next.
   load_timeout_s, generate_timeout_s
   release_memory   true to return cached GPU memory after each image, for a GPU that is too small for two arms
   caches           {arm name: {"read": [store keys], "write": store key}}: the compile caches of the arms
@@ -465,7 +466,7 @@ def evaluate(job: dict, store, workdir: Path) -> dict:
     warmups = {arm.name: 0.0 for arm in arms}
     kept = {}  # the images to save. They are saved after the last run, so that the saving disturbs no timing.
     failed_in = {arm.name: None if load else "load" for arm, load in zip(arms, loaded)}
-    public_log_bytes, stopped, packed, turns = {}, None, None, {"practice": 0, "hidden": 0}
+    public_log_bytes, stopped, packed, turns, begun = {}, None, None, {"practice": 0, "hidden": 0}, {}
     profiles, profile_errors = {}, {}
     practice = [case for case in cases if case.group == "practice" and (not job["stop"] or case.kind in job["quick"])
                 for _ in range(job["practice_repeats"])]  # the cases that run as whole images, before any hidden case
@@ -496,7 +497,12 @@ def evaluate(job: dict, store, workdir: Path) -> dict:
         # it: the code under test could carry a hidden prompt into the error of a later practice case.
         where = "hidden" if public_log_bytes else case.group
         turns[case.group] += 1
-        for arm in alive if turns[case.group] % 2 else reversed(alive):  # the arm that goes first alternates
+        if case.group == "hidden":  # from one run to the next, and between the first runs of the hidden cases
+            begun.setdefault(case.id, len(begun))
+            turn = begun[case.id] + sum(run["case"] == case.id for run in runs[alive[0].name])
+        else:
+            turn = turns[case.group] - 1
+        for arm in reversed(alive) if turn % 2 else alive:  # the arm that goes first alternates
             if case.group == "practice" and (position >= len(practice) or arm.name in job["short_warmup"]):
                 with spent("generate"):
                     warmed = arm.request({"op": "warm", "case": asdict(case)}, job["generate_timeout_s"])

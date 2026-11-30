@@ -6,6 +6,7 @@ from conftest import FAST, FAST_BUT_ONE_KIND_SLOW, FEWER_STEPS, base_job, edited
 
 from harness.adapter import Target, practice_cases, starting_code
 from harness.compare import Limits
+from harness.gpu import evaluate
 from harness.gpu.evaluate import run_job
 from harness.gpu.worker import handle
 from harness.verdict import Rule
@@ -124,6 +125,17 @@ def test_a_quick_stage_runs_the_named_kinds_first_and_ends_the_job_when_an_image
     candidate = result(store, tmp_path / "lossy", arms={"best": best, "candidate": lossy}, quick=["1"],
                        **fields)["arms"]["candidate"]
     assert candidate["stopped"]["why"] == "an image differs from its original" and len(candidate["runs"]) == 3
+
+
+def test_the_arm_that_goes_first_alternates_between_the_runs_of_a_case_and_between_cases(store, tmp_path,
+                                                                                         monkeypatch):
+    order, run_case = [], evaluate.run_case
+    monkeypatch.setattr(evaluate, "run_case", lambda arm, case, job: order.append(arm.name) or run_case(arm, case, job))
+    same = str(starting_code("fake"))
+    never = STOP | {"rule": STOP["rule"] | {"min_effect": -1.0}}
+    result(store, tmp_path, arms={"best": same, "candidate": same}, stop=never, passes=2)
+    firsts = order[::2]  # the arm that went first in each run of the hidden cases, two runs each
+    assert firsts == ["best", "candidate", "candidate", "best", "best", "candidate"]
 
 
 def test_after_a_hidden_case_a_failure_shows_as_one_on_a_hidden_case(store, tmp_path):
