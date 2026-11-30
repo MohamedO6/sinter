@@ -18,7 +18,10 @@ from harness.compare import Limits, within
 
 @dataclass(frozen=True)
 class Rule:
-    min_effect: float = 0.01  # the time per image, averaged over the kinds, must go down by at least this
+    # The time per image, averaged over the kinds, must go down by more than noise_z times its uncertainty, measured
+    # from the runs of the test, and by at least min_effect.
+    noise_z: float = 2.5
+    min_effect: float = 0.002
     worst_kind: float = 0.10  # no kind may be slower by more than this
     load_warmup_cap_s: float = 900.0  # load plus practice cases, so that work cannot move out of the timed part
     # For a test that stops early: a kind that has not run yet is assumed to gain at most reach_factor times the
@@ -30,22 +33,46 @@ class Rule:
     more_memory: float = 0.25
 
 
+def change(row: dict) -> float:
+    """The log of the time ratio of one kind: the mean over its runs, each candidate run against the best run next to
+    it."""
+    return float(np.mean(np.log(np.array(row["candidate_runs"]) / np.array(row["best_runs"]))))
+
+
+def variance(row: dict) -> float:
+    """The variance of ``change``, from the spread of its runs. A kind with one run shows no spread: 0."""
+    logs = np.log(np.array(row["candidate_runs"]) / np.array(row["best_runs"]))
+    return float(np.var(logs, ddof=1) / len(logs)) if len(logs) > 1 else 0.0
+
+
+def needed(variances: list[float], kinds: int, rule: Rule) -> tuple[float, float]:
+    """The uncertainty of the change averaged over ``kinds`` kinds, as a fraction of the time, and the gain that a
+    kept change needs. Kinds whose variance is not in ``variances`` count as having none."""
+    uncertainty = float(np.sqrt(sum(variances))) / kinds
+    return float(1 - np.exp(-uncertainty)), float(max(rule.min_effect, 1 - np.exp(-rule.noise_z * uncertainty)))
+
+
 def speed(kinds: list[dict], rule: Rule) -> dict:
-    """``kinds`` has one row per kind of input: kind, size, best_s and candidate_s. Each kind counts the same."""
+    """``kinds`` has one row per kind of input: kind, size, best_s, candidate_s, best_runs and candidate_runs. The
+    runs of the two arms are in pairs, in the order in which they ran. Each kind counts the same."""
     if not kinds:
         return {"kinds": [], "faster": False, "reasons": ["no timed image"]}
     for row in kinds:
-        row["faster"] = 1 - row["candidate_s"] / row["best_s"]
+        row["faster"] = float(1 - np.exp(change(row)))
+        row["uncertainty"] = float(1 - np.exp(-np.sqrt(variance(row))))
     # The geometric mean of the times, so that a large image counts the same as a small one.
     best, candidate = (float(np.exp(np.mean([np.log(row[key]) for row in kinds]))) for key in ("best_s", "candidate_s"))
-    improvement = 1 - candidate / best
+    improvement = float(1 - np.exp(np.mean([change(row) for row in kinds])))
+    uncertainty, bar = needed([variance(row) for row in kinds], len(kinds), rule)
     slowest = min(kinds, key=lambda row: row["faster"])
     reasons = []
-    if improvement < rule.min_effect:
-        reasons.append(f"not faster by {rule.min_effect:.0%} on average over the kinds")
+    if improvement < bar:
+        reasons.append(f"faster by {improvement:.2%} ± {uncertainty:.2%} on average over the kinds, and a kept change "
+                       f"needs {bar:.2%}: {rule.noise_z:g} times the uncertainty, and at least {rule.min_effect:.1%}")
     if slowest["faster"] < -rule.worst_kind:
         reasons.append(f"kind {slowest['kind']} is more than {rule.worst_kind:.0%} slower")
-    return {"kinds": kinds, "improvement": improvement, "slowest_kind": slowest["kind"],
+    return {"kinds": kinds, "improvement": improvement, "uncertainty": uncertainty, "needed": bar,
+            "slowest_kind": slowest["kind"],
             "slowest_change": slowest["faster"], "best_s": best, "candidate_s": candidate,
             "faster": not reasons, "reasons": reasons}
 
@@ -72,24 +99,20 @@ def gate(kinds: list[dict], rule: Rule) -> str | None:
     return None
 
 
-def change(row: dict) -> float:
-    """The log of the time ratio of one kind: the mean over its runs, each candidate run against the best run next to
-    it."""
-    return float(np.mean(np.log(np.array(row["candidate_runs"]) / np.array(row["best_runs"]))))
-
-
 def early_stop(kinds: list[dict], left: int, rule: Rule) -> str | None:
     """Why a candidate can no longer be faster by the rule, while ``left`` kinds have not run. None while it can.
 
-    ``kinds`` has best_runs and candidate_runs of each kind that has run, in the order of the runs.
+    ``kinds`` has best_runs and candidate_runs of each kind that has run, in the order of the runs. The kinds that are
+    left are assumed to add no uncertainty, so the gain that this needs is never more than the rule needs at the end.
     """
     gains = [1 - np.exp(change(row)) for row in kinds]
     if gains[-1] < -rule.worst_kind:
         return f"a kind is more than {rule.worst_kind:.0%} slower"
     most = min(0.99, max(rule.reach_floor, rule.reach_factor * max(gains)))
     logs = sum(np.log(1 - gain) for gain in gains) + left * np.log(1 - most)
-    if 1 - np.exp(logs / (len(kinds) + left)) < rule.min_effect:
-        return f"{rule.min_effect:.0%} on average is out of reach"
+    _, bar = needed([variance(row) for row in kinds], len(kinds) + left, rule)
+    if 1 - np.exp(logs / (len(kinds) + left)) < bar:
+        return f"the gain that a kept change needs, {bar:.2%} on average, is out of reach"
     return None
 
 
