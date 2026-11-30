@@ -24,7 +24,13 @@ from harness.verdict import kind_table
 RUNS = ("attempts", "checks", "profiles")  # the prefixes of the runs that iterations start
 THREADS = 32
 HYPOTHESIS_CHARS = 100
-VERDICTS = ("kept", "rejected", "unfinished", "checkpoint", "abandoned", "error")
+VERDICTS = ("kept", "rejected", "unfinished", "checkpoint", "error")
+ENDS = ("kept", "closed", "open")  # how a project ends, or that it is open
+
+
+def named(counts: Counter, names: tuple[str, ...]) -> str:
+    """The counts of ``names``, then of any other name that an older campaign stored, such as "abandoned"."""
+    return ", ".join(f"{counts[name]} {name}" for name in [*names, *sorted(set(counts) - set(names))])
 
 
 def host_seconds(state: dict, text: str) -> float:
@@ -129,7 +135,7 @@ def unsaved_lines(state: dict, unsaved: list[dict]) -> list[str]:
 
 def result_lines(state: dict, records: list[dict]) -> list[str]:
     counts = Counter(record["verdict"] for record in records)
-    lines = ["RESULT   " + ", ".join(f"{counts[verdict]} {verdict}" for verdict in VERDICTS)]
+    lines = ["RESULT   " + named(counts, VERDICTS)]
     final = state.get("final")
     if final and "improvement" in final["decision"].get("speed", {}):
         speed = final["decision"]["speed"]
@@ -217,8 +223,7 @@ def long_summary(state: dict) -> list[str]:
     sessions = f"{len(lists)} strategy sessions" + (
         f", in iterations {', '.join(str(listed['iteration']) for listed in lists)}" if lists else "")
     ends = Counter(project["status"] for project in projects)
-    line = f"{len(projects)} projects: " + ", ".join(f"{ends[status]} {status}" for status in
-                                                      ("kept", "abandoned", "closed", "open"))
+    line = f"{len(projects)} projects: " + named(ends, ENDS)
     line += f"; {sum(project['step'] for project in projects)} project steps"
     if (current := next((project for project in projects if project["status"] == "open"), None)):
         line += f"; open: {current['name']!r}, {current['step']} steps done"

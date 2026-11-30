@@ -375,25 +375,18 @@ def test_a_project_whose_checkpoints_fail_is_closed_as_one_failure(campaign, tmp
     assert "Project 'second' is open" in later["opened"] and "# step" not in later["start"]  # from the best
 
 
-def test_an_abandoned_project_and_one_at_its_step_limit_count_as_one_failure(campaign, tmp_path, monkeypatch):
+def test_a_project_at_its_step_limit_counts_as_one_failure(campaign, tmp_path, monkeypatch):
     campaign.state["caps"]["max_failures_in_a_row"] = 10
+    monkeypatch.setattr("harness.campaign.STEPS_PER_PROJECT", 2)
     step(campaign, tmp_path, 1, "run('.harness/bin/project', 'first', 'a plan')")
     monkeypatch.setattr("harness.campaign.RETRY_S", 0)
     campaign.iteration(arguments=[sys.executable, "-c", "print('{\"is_error\": true, \"result\": \"limit\"}')"])
     assert campaign.state["projects"][0]["step"] == 1 and len(project_records(campaign)) == 1  # no step
-    ended = scripted(campaign, tmp_path, "out['ended'] = run('.harness/bin/abandon', 'it cannot gain')")
-    first = campaign.state["projects"][0]
-    assert "is abandoned" in ended["ended"] and first["status"] == "abandoned" and first["reason"] == "it cannot gain"
-    assert campaign.state["streak"] == 1 and project_records(campaign)[-1]["verdict"] == "abandoned"
-    assert "# step 1" in campaign.store.get(f"attempts/fake/{first['last']}/change.diff").decode()
-    campaign.iteration(arguments=[sys.executable, "-c", "print('{}')"])  # an ordinary iteration again
-    assert campaign.state["streak"] == 2
-
-    monkeypatch.setattr("harness.campaign.STEPS_PER_PROJECT", 2)
-    step(campaign, tmp_path, 1, "run('.harness/bin/project', 'second', 'a plan')")
     step(campaign, tmp_path, 2)
-    second = campaign.state["projects"][1]
-    assert second["status"] == "closed" and "used its 2 steps" in second["reason"] and campaign.state["streak"] == 3
+    (first,) = campaign.state["projects"]
+    assert first["status"] == "closed" and "used its 2 steps" in first["reason"] and campaign.state["streak"] == 1
+    campaign.iteration(arguments=[sys.executable, "-c", "print('{}')"])  # an ordinary iteration again
+    assert campaign.state["streak"] == 2 and not campaign.open_project()
 
 
 def test_a_new_project_closes_the_open_one_as_one_failure(campaign, tmp_path):

@@ -134,8 +134,7 @@ The rules:
 - A full `.harness/bin/test` keeps the project under the normal rules. A test that is rejected ends the step, and
   the next step continues from its files.
 - A step that ends with no checkpoint, and with no full test whose images are correct, is a failed step. After
-  {misses} failed steps in a row, or after {steps} steps, the project is closed. `.harness/bin/abandon "<reason>"`
-  ends it at once.
+  {misses} failed steps in a row, or after {steps} steps, the project is closed.
 - A project that ends with no kept test counts as one evaluation with no kept change, however many steps it took."""
 SCRATCH = """\
 # Scratch runs

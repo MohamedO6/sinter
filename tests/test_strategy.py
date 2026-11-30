@@ -32,9 +32,9 @@ def test_the_progress_of_a_list_names_the_attempts_of_each_direction():
     listed = strategy.entry(2, 7, DIRECTIONS)
     text = strategy.progress(listed, [record("rejected", 0.004, direction="2.1", n=1),
                                       record("unfinished", direction="2.1", n=2), record("kept", 0.03, n=3)],
-                             [{"name": "rows", "status": "abandoned", "step": 2, "direction": "2.1"}])
+                             [{"name": "rows", "status": "closed", "step": 2, "direction": "2.1"}])
     assert text.splitlines() == ["- 2.1 one blur for all rows: 2 attempts: rejected (+0.4%), unfinished; project "
-                                 "'rows' abandoned after 2 steps",
+                                 "'rows' closed after 2 steps",
                                  "- 2.2 a vectorized step: not tried yet"]
 
 

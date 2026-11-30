@@ -450,28 +450,6 @@ class Campaign:
         return (f"{quick}\nThe checkpoint is stored: step {self.chain['step']} of {STEPS_PER_PROJECT} of project "
                 f"{project['name']!r}. The next iteration continues from these files. {OVER}"), 0
 
-    def abandon(self, arguments: list[str]) -> tuple[str, int]:
-        """Ends the open project. Its files are stored as an attempt, and it counts as one failure."""
-        project = self.open_project()
-        if not project or self.chain.get("project") != project["id"]:
-            return "No project is open.", 1
-        if self.submitted or self.stop_reason():
-            return OVER, 1
-        reason = " ".join(arguments).strip()
-        if not reason or len(reason) > 600:
-            return 'Give a reason of at most 600 characters: .harness/bin/abandon "<reason>".', 1
-        workspace.drop_placeholders(self.workspace)
-        if not workspace.is_clean(self.workspace):
-            workspace.git(self.workspace, "add", "-A")
-            workspace.git(self.workspace, "-c", "user.name=agent", "commit", "-q", "-m", "abandoned work")
-        record = self.record(new_id(), workspace.head(self.workspace), "abandoned", [f"abandoned: {reason}"], {},
-                             {"seconds": 0.0, "dollars": 0.0}, f"project {project['name']}")
-        self.submitted = record["id"]
-        self.close_step(project, record)
-        workspace.reset(self.workspace, self.state["best"])
-        self.save()
-        return f"Project {project['name']!r} is abandoned. It counts as one evaluation with no kept change. {OVER}", 0
-
     def close_step(self, project: dict, record: dict | None) -> None:
         """Adds the step of this iteration to the open project, and closes the project when it is done."""
         verdict = record["verdict"] if record else "nothing stored"
@@ -489,8 +467,6 @@ class Campaign:
             project["misses"] += 1
         if verdict == "kept":
             ending = ("kept", "a full test kept it")
-        elif verdict == "abandoned":
-            ending = ("abandoned", record["reasons"][0].removeprefix("abandoned: "))
         elif project["misses"] >= PROJECT_MISSES:
             ending = ("closed", f"{PROJECT_MISSES} steps in a row ended with no correct checkpoint")
         elif project["step"] >= STEPS_PER_PROJECT:
@@ -524,7 +500,7 @@ class Campaign:
         return (f"# The open project\n\nProject {project['name']!r}, opened in iteration {project['iteration']}"
                 f"{direction}. Its plan:\n\n{project['plan']}\n\nThis iteration is step {project['step'] + 1} of "
                 f"{STEPS_PER_PROJECT}. {files} Go on with the plan. End the step with a checkpoint or a full test, "
-                f"or end the project with abandon. Steps in a row with no correct checkpoint: {project['misses']} "
+                f"or open a new project in its place. Steps in a row with no correct checkpoint: {project['misses']} "
                 f"of {PROJECT_MISSES}.\n\nThe steps so far:\n{steps or 'none'}")
 
     def keep_unfinished(self) -> None:
@@ -735,8 +711,6 @@ class Campaign:
                 return self.start_project(request["arguments"])
             case "checkpoint":
                 return self.checkpoint(request["arguments"])
-            case "abandon":
-                return self.abandon(request["arguments"])
             case "directions":
                 if not self.strategy:
                     return "Only a strategy session stores a list of directions.", 1
@@ -846,7 +820,7 @@ class Campaign:
 
     def nudge(self, report: dict, deadline: float) -> str:
         """The message that resumes a session that ended with nothing: in an ordinary iteration no verdict, no
-        checkpoint, no abandon and no open project; in a strategy session no list. Empty when there is none to send."""
+        checkpoint and no open project; in a strategy session no list. Empty when there is none to send."""
         if report.get("is_error") or self.stop_reason() or deadline - time.time() < NUDGE_MIN_S:
             return ""
         if self.strategy:

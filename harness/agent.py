@@ -20,7 +20,7 @@ from harness.config import AGENT_EFFORT, AGENT_MODEL, ROOT
 from harness.workspace import PRIVATE
 
 COMMANDS = ("test", "profile", "kb", "note", "scratch", "directions", "direction", "project", "checkpoint",
-            "abandon", "handoff")
+            "handoff")
 TOOLS = "Bash,Read,Edit,Write,Grep,Glob,WebSearch,WebFetch"
 # The hosts that a shell command can reach: code, packages, papers and documentation. Claude Code has no setting
 # that opens every host to the sandbox.
