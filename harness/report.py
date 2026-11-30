@@ -19,7 +19,7 @@ from concurrent.futures import ThreadPoolExecutor
 import numpy as np
 
 from harness.agent import outcome_of
-from harness.verdict import kind_table
+from harness.verdict import kind_table, measured
 
 RUNS = ("attempts", "checks", "profiles")  # the prefixes of the runs that iterations start
 THREADS = 32
@@ -139,7 +139,7 @@ def result_lines(state: dict, records: list[dict]) -> list[str]:
     final = state.get("final")
     if final and "improvement" in final["decision"].get("speed", {}):
         speed = final["decision"]["speed"]
-        lines.append(f"         final: {percent(speed['improvement'])} faster than the starting code on average over "
+        lines.append(f"         final: {measured(speed)} faster than the starting code on average over "
                      f"the kinds, verdict {final['decision']['verdict']}")
         lines += indent(kind_table(speed["kinds"]), 9)
     elif final:
@@ -212,6 +212,10 @@ def rejected_lines(records: list[dict]) -> list[str]:
         counts.append(f"{faster} at +1% or more")
     wrong = sum(any("differs from its original" in reason for reason in record["reasons"]) for record in rejected)
     lines = ["REJECTED " + ", ".join(counts), f"         {wrong} with a wrong image"]
+    barred = [record["decision"]["speed"] for record in rejected if "needed" in record["decision"].get("speed", {})]
+    if barred:
+        within = sum(0 <= speed["improvement"] < speed["needed"] for speed in barred)
+        lines.append(f"         {within} faster, but by less than the noise bar of their test")
     if untimed := len(rejected) - len(gains):
         lines.append(f"         {untimed} with no time, since the candidate failed")
     return lines
@@ -248,7 +252,9 @@ def kept_lines(records: list[dict]) -> list[str]:
             hypothesis = hypothesis[:HYPOTHESIS_CHARS - 3] + "..."
         rules = record["decision"].get("rules") or {}
         by_steps = sum(group["B"] for group in rules.values())
-        lines.append(f"         {record['id']}  {percent(record['decision']['speed']['improvement']):>6} faster  "
+        speed = record["decision"]["speed"]
+        spread = f" ± {percent(speed['uncertainty'])}" if "uncertainty" in speed else ""
+        lines.append(f"         {record['id']}  {percent(speed['improvement']):>6}{spread} faster  "
                      + (f"project step {record['step']}  " if record.get("project") else "")
                      + (f"rule B on {by_steps} cases  " if by_steps else "") + hypothesis)
     if len(lines) == 1:

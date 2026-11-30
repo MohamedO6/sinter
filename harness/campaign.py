@@ -28,7 +28,7 @@ from harness.evaluation import base_job, evaluation_job, limits, read_result
 from harness.profiler import comparison, profile_job, read_profile, read_test_profiles, summary
 from harness.records import attempts, new_id, record_spend, write_attempt
 from harness.store import open_store
-from harness.verdict import Rule, decide, kind_table, memory, practice_report
+from harness.verdict import Rule, decide, kind_table, measured, memory, practice_report
 
 GRACE_S = 180  # after a verdict, the agent has this long to add a note and stop
 ITERATION_S = 3 * 3600
@@ -564,7 +564,7 @@ class Campaign:
             hidden = decision.get("rules", {}).get("hidden")
             rules = f" ({hidden['A']} by rule A, {hidden['B']} by rule B)" if hidden else ""
             text.append(f"Hidden prompts: images {'pass' if decision['correct']['hidden'] else 'fail'}{rules}. Faster by "
-                        f"{speed['improvement']:.1%} on average over the {len(speed['kinds'])} kinds. The slowest "
+                        f"{measured(speed)} on average over the {len(speed['kinds'])} kinds. The slowest "
                         f"kind is {speed['slowest_kind']}: {speed['slowest_change']:+.1%}.")
             text.append("The hidden prompt of each kind:\n" + kind_table(speed["kinds"]))
         if result["arms"]["candidate"]["status"] != "ok":

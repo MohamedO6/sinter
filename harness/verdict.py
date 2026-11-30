@@ -96,6 +96,13 @@ def speed(kinds: list[dict], rule: Rule) -> dict:
             "faster": not reasons, "reasons": reasons}
 
 
+def measured(speed: dict) -> str:
+    """The gain of ``speed`` with its uncertainty and the gain that a kept change needed."""
+    if "needed" not in speed:
+        return f"{speed['improvement']:.1%}"
+    return f"{speed['improvement']:.2%} ± {speed['uncertainty']:.2%} (a kept change needed {speed['needed']:.2%})"
+
+
 def memory(best: list[dict], candidate: list[dict], rule: Rule) -> dict:
     """The largest peak GPU memory of an image in each arm, from the runs of the arms, and whether the candidate's
     is within the rule. A target that reports no memory always passes."""
@@ -123,7 +130,7 @@ def early_stop(kinds: list[dict], left: int, rule: Rule) -> str | None:
     logs = sum(np.log(1 - gain) for gain in gains) + left * np.log(1 - most)
     _, bar = needed([variance(row) for row in kinds], len(kinds) + left, rule)
     if 1 - np.exp(logs / (len(kinds) + left)) < bar:
-        return f"the gain that a kept change needs, {bar:.2%} on average, is out of reach"
+        return "the gain on average that a kept change needs is out of reach"
     return None
 
 
@@ -281,15 +288,17 @@ def decide(result: dict, limits: Limits, rule: Rule = Rule(), arm: str = "candid
 
 
 def kind_table(rows: list[dict]) -> str:
-    """The time of each kind before and after. With the rows of hidden_report, it also shows the image check, and the
+    """The time of each kind before and after: the geometric means of its runs. With the rows of ``speed`` it also
+    shows the uncertainty of the change of each kind. With the rows of hidden_report, it shows the image check, and the
     rule that passed it with step limits."""
     private = bool(rows) and "same" in rows[0]
     rules = private and "rule" in rows[0]
+    spread = bool(rows) and "uncertainty" in rows[0]
     lines = [f"{'kind':<6}{'size':<11}" + (f"{'same':<6}" + (f"{'rule':<5}" if rules else "") + f"{'worst spot':>11}"
-                                           if private else "") + f"{'best s':>9}{'yours s':>9}{'faster':>8}"]
+                                           if private else "") + f"{'best s':>9}{'yours s':>9}{'faster':>8}" + (f"{'±':>7}" if spread else "")]
     for row in rows:
         rule = f"{row['rule'] or '-':<5}" if rules else ""
         check = f"{str(row['same']):<6}{rule}{row['worst']:>11.4f}" if private else ""
         lines.append(f"{row['kind']:<6}{row['size']:<11}{check}{row['best_s']:>9.3f}{row['candidate_s']:>9.3f}"
-                     f"{1 - row['candidate_s'] / row['best_s']:>8.1%}")
+                     f"{1 - row['candidate_s'] / row['best_s']:>8.1%}" + (f"{row['uncertainty']:>7.1%}" if spread else ""))
     return "\n".join(lines)
