@@ -608,7 +608,7 @@ class Campaign:
         self.store.put(f"{out}/result.json", json.dumps(
             {"campaign": self.state["id"], "iteration": self.state["iterations"] + 1, "arguments": arguments,
              "paid_seconds": run.seconds, "dollars": run.dollars}
-            | {key: value for key, value in result.items() if key != "files"}, indent=1).encode())
+            | {key: value for key, value in result.items() if key not in ("files", "logs")}, indent=1).encode())
         return self.script_answer(result, run)
 
     def script_answer(self, result: dict, run) -> tuple[str, int]:
@@ -617,20 +617,26 @@ class Campaign:
         stopped = f", stopped at the time limit of {SCRATCH_SECONDS} s" if result["timed_out"] else ""
         text = [f"Exit code {result['exit_code']}{stopped}. The script ran {result['seconds']:.1f} s. GPU time paid: "
                 f"{run.seconds:.0f} s, ${run.dollars:.3f}."]
+        runs = self.workspace / workspace.PRIVATE / "scratch"
+        runs.mkdir(parents=True, exist_ok=True)
         for stream in ("stdout", "stderr"):
             shown, size = result[stream], result[f"{stream}_bytes"]
+            log = runs / f"{self.scripts}.{stream}"
+            log.write_bytes(base64.b64decode(result["logs"][stream]))
+            whole = "all of it" if log.stat().st_size == size else f"its last {log.stat().st_size} bytes"
             cut = f" (the last {len(shown)} characters of {size} bytes)" if len(shown.encode()) < size else ""
-            text.append(f"--- {stream}{cut} ---\n{shown}" if size else f"--- {stream}: empty ---")
+            text.append(f"--- {stream}{cut}, {whole} in {log.relative_to(self.workspace)} ---\n{shown}" if size
+                        else f"--- {stream}: empty ---")
         if result["files"]:
-            folder = self.workspace / workspace.PRIVATE / "scratch" / str(self.scripts)
+            folder = runs / str(self.scripts)
             for name, data in result["files"].items():
                 path = (folder / name).resolve()
                 if path.is_relative_to(folder.resolve()):
                     path.parent.mkdir(parents=True, exist_ok=True)
                     path.write_bytes(base64.b64decode(data))
-            agent.give(self.workspace)
             text.append(f"Files from $SCRATCH_OUT are in {folder.relative_to(self.workspace)}/: "
                         + ", ".join(result["files"]))
+        agent.give(self.workspace)
         if result["skipped_files"]:
             text.append("Files over the limit, not returned: " + ", ".join(result["skipped_files"]))
         return "\n".join(text), 0 if result["exit_code"] == 0 else 1

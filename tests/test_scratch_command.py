@@ -46,6 +46,7 @@ def test_scratch_runs_return_their_output_and_the_iteration_goes_on(campaign, tm
         "out['missing'] = run('.harness/bin/scratch', 'scratch/none.py')",
         "out['probe'] = run('.harness/bin/scratch', 'scratch/probe.py', 'x')",
         "out['file'] = pathlib.Path('.harness/scratch/1/timings.txt').read_text()",
+        "out['log'] = pathlib.Path('.harness/scratch/1.stdout').read_text()",
         "out['broken'] = run('.harness/bin/scratch', 'scratch/broken.py')",
         "out['slow'] = run('.harness/bin/scratch', 'scratch/slow.py')",
         f"out['spy'] = run('.harness/bin/scratch', 'scratch/spy.py', {str(hidden)!r}, 'fakemodel.py')",
@@ -56,8 +57,9 @@ def test_scratch_runs_return_their_output_and_the_iteration_goes_on(campaign, tm
         "out['after'] = run('.harness/bin/scratch', 'scratch/probe.py')"]))
     assert "No script scratch/none.py" in report["missing"]
     assert report["probe"].startswith("Exit code 0.") and "steps 8 ['x']" in report["probe"]
-    assert report["file"] == "42 ms"
+    assert report["file"] == "42 ms" and report["log"] == "steps 8 ['x']\n"
     assert report["broken"].startswith("Exit code 1.") and "ValueError: the kernel is wrong" in report["broken"]
+    assert "--- stderr, all of it in .harness/scratch/2.stderr ---" in report["broken"]
     assert "stopped at the time limit of 2 s" in report["slow"] and "started" in report["slow"]
     assert "4471" not in report["spy"] and "read fakemodel.py" in report["spy"]
     if os.geteuid() == 0:  # only then does the script run as another user

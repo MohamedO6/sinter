@@ -3,8 +3,9 @@ load by the harness, no case, no comparison.
 
 The script runs under the same rules as the code under test in an arm (``harness.gpu.arm``): without the harness's
 secrets, and as an unprivileged user when the harness runs as root. Its working folder is a copy of the workspace,
-and the import paths of the target's code (``Target.import_paths``) and the harness are importable. Files that it
-writes to ``$SCRATCH_OUT`` come back, within limits. ``$WEIGHTS_DIR`` names the weights, where the box has them.
+and the import paths of the target's code (``Target.import_paths``) and the harness are importable. Its whole
+output comes back, up to ``LOG_BYTES`` of each stream, and so do the files that it writes to ``$SCRATCH_OUT``, within
+limits. ``$WEIGHTS_DIR`` names the weights, where the box has them.
 
 The request is a JSON file:
 
@@ -32,6 +33,7 @@ from harness.gpu.arm import HARNESS_ROOT, SECRET_PREFIXES, UNPRIVILEGED, tool_en
 
 STDOUT_CHARS = 8000  # the tail of stdout that comes back
 STDERR_CHARS = 4000
+LOG_BYTES = 4 << 20  # the end of each stream that comes back whole
 FILES = 20  # files from $SCRATCH_OUT that come back
 FILE_BYTES = 1 << 20  # in all
 
@@ -92,7 +94,9 @@ def run(request: dict) -> dict:
         result = {"exit_code": exit_code, "timed_out": timed_out, "seconds": seconds,
                   "stdout": tail(stdout, STDOUT_CHARS), "stderr": tail(stderr, STDERR_CHARS),
                   "stdout_bytes": stdout.stat().st_size, "stderr_bytes": stderr.stat().st_size,
-                  "files": files, "skipped_files": skipped}
+                  "files": files, "skipped_files": skipped,
+                  "logs": {name: base64.b64encode(path.read_bytes()[-LOG_BYTES:]).decode()
+                           for name, path in (("stdout", stdout), ("stderr", stderr))}}
         if not request.get("home"):
             shutil.rmtree(home, ignore_errors=True)
     return result

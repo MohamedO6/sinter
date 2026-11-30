@@ -6,7 +6,7 @@ import pytest
 
 from harness.adapter import starting_code
 from harness.config import GPU_DOLLARS_PER_SECOND
-from harness.gpu.scratch import FILE_BYTES, run
+from harness.gpu.scratch import FILE_BYTES, LOG_BYTES, run
 from harness.runners import LocalRunner
 
 
@@ -39,6 +39,12 @@ def test_a_script_that_runs_too_long_is_stopped(tmp_path):
 def test_only_the_tail_of_a_long_output_comes_back(tmp_path):
     made = script_run(tmp_path, "print('x' * 100000 + 'end')\n")
     assert made["stdout"].endswith("end\n") and len(made["stdout"]) < 10000 and made["stdout_bytes"] > 100000
+    assert base64.b64decode(made["logs"]["stdout"]) == b"x" * 100000 + b"end\n"
+
+
+def test_the_whole_output_comes_back_up_to_its_limit(tmp_path):
+    made = script_run(tmp_path, f"import sys\nsys.stderr.write('a' * {LOG_BYTES} + 'tail')\n")
+    assert base64.b64decode(made["logs"]["stderr"]) == b"a" * (LOG_BYTES - 4) + b"tail"
 
 
 def test_files_in_the_output_folder_come_back_within_the_limit(tmp_path):
