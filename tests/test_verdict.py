@@ -33,8 +33,8 @@ def test_an_average_below_the_minimum_effect_is_not_faster():
 
 
 def noisy(gain: float, spread: float, count: int = 24) -> list[dict]:
-    """``count`` kinds whose three runs change by gain - spread, gain and gain + spread."""
-    ratios = [1 - gain + spread, 1 - gain, 1 - gain - spread]
+    """``count`` kinds whose three runs change by gain, gain - spread and gain + spread."""
+    ratios = [1 - gain, 1 - gain + spread, 1 - gain - spread]
     return [{"kind": str(index + 1), "size": "96x96", "best_s": 1.0, "candidate_s": 1 - gain, "best_runs": [1.0] * 3,
              "candidate_runs": ratios} for index in range(count)]
 
@@ -57,6 +57,16 @@ def test_one_kind_that_is_much_slower_is_not_faster():
 def test_each_kind_counts_the_same_whatever_its_time():
     verdict = speed(kinds((10.0, 10.0), (0.1, 0.05)), Rule())
     assert verdict["improvement"] == pytest.approx(1 - 0.5 ** 0.5)
+
+
+def test_a_gain_that_only_later_runs_of_a_prompt_have_does_not_count():
+    cached = noisy(0.0, 0.01)
+    for row in cached:  # the first run as fast as the best, the others half its time
+        row["candidate_runs"] = [row["candidate_runs"][0], 0.5, 0.5]
+    verdict = speed(cached, Rule())
+    assert verdict["improvement"] > 0.3 and not verdict["faster"]
+    assert verdict["reasons"] == [next(reason for reason in verdict["reasons"] if "earlier run" in reason)]
+    assert speed(noisy(0.005, 0.01), Rule())["faster"]  # the runs of a steady gain spread on both sides
 
 
 def test_a_test_stops_when_the_kinds_that_are_left_cannot_bring_the_average_up():

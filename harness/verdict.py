@@ -51,6 +51,22 @@ def needed(variances: list[float], kinds: int, rule: Rule) -> tuple[float, float
     return float(1 - np.exp(-uncertainty)), float(max(rule.min_effect, 1 - np.exp(-rule.noise_z * uncertainty)))
 
 
+def repeat_gain(kinds: list[dict], rule: Rule) -> tuple[float, float]:
+    """How much more the candidate gains on the later runs of a hidden case than on its first, on average over the
+    kinds, and the most that noise explains: noise_z times the uncertainty, and at least min_effect. A gain that
+    holds only from the second run on comes from an earlier run of the same prompt, such as a cache of its results."""
+    later = [row for row in kinds if len(row["candidate_runs"]) > 1]
+    if not later:
+        return 0.0, rule.min_effect
+    differences, variances = [], []
+    for row in later:
+        logs = np.log(np.array(row["candidate_runs"]) / np.array(row["best_runs"]))
+        differences.append(logs[0] - np.mean(logs[1:]))
+        variances.append(np.var(logs, ddof=1) * len(logs) / (len(logs) - 1))
+    uncertainty = float(np.sqrt(sum(variances))) / len(later)
+    return float(np.mean(differences)), max(rule.min_effect, rule.noise_z * uncertainty)
+
+
 def speed(kinds: list[dict], rule: Rule) -> dict:
     """``kinds`` has one row per kind of input: kind, size, best_s, candidate_s, best_runs and candidate_runs. The
     runs of the two arms are in pairs, in the order in which they ran. Each kind counts the same."""
@@ -68,6 +84,10 @@ def speed(kinds: list[dict], rule: Rule) -> dict:
     if improvement < bar:
         reasons.append(f"faster by {improvement:.2%} ± {uncertainty:.2%} on average over the kinds, and a kept change "
                        f"needs {bar:.2%}: {rule.noise_z:g} times the uncertainty, and at least {rule.min_effect:.1%}")
+    repeat, explained = repeat_gain(kinds, rule)
+    if repeat > explained:
+        reasons.append(f"the later runs of a hidden prompt gain {repeat:.2%} more than its first run, more than the "
+                       f"{explained:.2%} that noise explains: a gain from an earlier run of the same prompt does not count")
     if slowest["faster"] < -rule.worst_kind:
         reasons.append(f"kind {slowest['kind']} is more than {rule.worst_kind:.0%} slower")
     return {"kinds": kinds, "improvement": improvement, "uncertainty": uncertainty, "needed": bar,
