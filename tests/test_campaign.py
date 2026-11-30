@@ -340,9 +340,8 @@ def test_a_project_runs_past_four_steps_and_is_kept_by_a_full_test(campaign, tmp
     assert "Project 'one pass' is open" in first["opened"] and "The checkpoint is stored: step 1 of 15" in first["end"]
     assert project["step"] == 1 and project["status"] == "open" and campaign.state["streak"] == 0
     for n in range(2, 6):
-        later = step(campaign, tmp_path, n, "out['again'] = run('.harness/bin/project', 'other', 'plan')")
-        assert f"# step {n - 1}" in later["start"]
-        assert "One project is open at a time" in later["again"] and f"step {n} of 15" in later["end"]
+        later = step(campaign, tmp_path, n)
+        assert f"# step {n - 1}" in later["start"] and f"step {n} of 15" in later["end"]
     page = (campaign.folder / "sessions" / "005.briefing.md").read_text()
     assert "# The open project" in page and "This iteration is step 5 of 15" in page and "blur each row once" in page
     assert f"- step 1, checkpoint, attempt {project_records(campaign)[0]['id']}: step 1" in page
@@ -395,6 +394,18 @@ def test_an_abandoned_project_and_one_at_its_step_limit_count_as_one_failure(cam
     step(campaign, tmp_path, 2)
     second = campaign.state["projects"][1]
     assert second["status"] == "closed" and "used its 2 steps" in second["reason"] and campaign.state["streak"] == 3
+
+
+def test_a_new_project_closes_the_open_one_as_one_failure(campaign, tmp_path):
+    step(campaign, tmp_path, 1, "run('.harness/bin/project', 'first', 'a plan')")
+    second = step(campaign, tmp_path, 1, "out['opened'] = run('.harness/bin/project', 'second', 'another plan')\n"
+                  "out['again'] = run('.harness/bin/project', 'third', 'a third plan')")
+    first, opened = campaign.state["projects"]
+    assert "Project 'first' is closed" in second["opened"] and "# step 1" in second["start"]
+    assert "This iteration opened project 'second'" in second["again"] and len(campaign.state["projects"]) == 2
+    assert first["status"] == "closed" and first["reason"] == "project 'second' replaced it"
+    assert opened["status"] == "open" and opened["step"] == 1 and campaign.state["streak"] == 1
+    assert "step 2 of 15" in step(campaign, tmp_path, 2)["end"]
 
 
 def test_a_rejected_full_test_with_correct_images_is_a_good_step(campaign, tmp_path):

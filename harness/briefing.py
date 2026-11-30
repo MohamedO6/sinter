@@ -121,8 +121,9 @@ stored by `checkpoint`. A project has up to {steps} iterations, and it may be sl
 The rules:
 
 - `.harness/bin/project "<name>" "<plan>"`: opens a project. This iteration is its step 1. The plan says what you
-  will build and in which steps. One project is open at a time. When the project follows a direction of the list,
-  run `.harness/bin/direction <number>` before it, so that the list shows the project.
+  will build and in which steps. One project is open at a time: a new project closes the open one. When the project
+  follows a direction of the list, run `.harness/bin/direction <number>` before it, so that the list shows the
+  project.
 - Each later iteration is the next step. It starts with the files of the last step in this folder, not committed.
 - `.harness/bin/checkpoint <kind> ... "<what this step did>"`: ends a step. It runs the quick stage on the kinds
   that you name, as a test does, and stores the files when every image is correct by the rules above. The

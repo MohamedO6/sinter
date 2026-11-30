@@ -354,17 +354,25 @@ class Campaign:
         return next((project for project in self.state.get("projects", []) if project["status"] == "open"), None)
 
     def start_project(self, arguments: list[str]) -> tuple[str, int]:
-        """Opens a project from the files of this iteration. This iteration is its first step."""
+        """Opens a project from the files of this iteration. This iteration is its first step. An open project is
+        closed, and counts as one failure."""
         if self.submitted or self.stop_reason():
             return OVER, 1
-        if project := self.open_project():
-            return (f"Project {project['name']!r} is open. One project is open at a time: finish it, or end it with "
-                    '.harness/bin/abandon "<reason>".'), 1
+        if (old := self.open_project()) and old["iteration"] == self.state["iterations"] + 1:
+            return f"This iteration opened project {old['name']!r}. Do its first step.", 1
         if len(arguments) != 2 or not all(argument.strip() for argument in arguments):
             return 'Give a name and a plan: .harness/bin/project "<name>" "<plan>".', 1
         name, plan = (argument.strip() for argument in arguments)
         if len(name) > 100 or len(plan) > 4000:
             return "The name may have at most 100 characters, and the plan at most 4000.", 1
+        replaced = ""
+        if old:
+            old["status"], old["reason"] = "closed", f"project {name!r} replaced it"
+            self.add_failure()
+            self.applied = None
+            replaced = (f" Project {old['name']!r} is closed, and counts as one evaluation with no kept change. The "
+                        "files of its last step are still in this folder: to start from the current best, run "
+                        "`.harness/bin/git reset --hard` and `.harness/bin/git clean -fd`.")
         project = {"id": new_id(), "name": name, "plan": plan, "direction": self.direction,
                    "iteration": self.state["iterations"] + 1, "step": 0, "misses": 0, "last": None,
                    "status": "open", "reason": None, "steps": []}
@@ -372,7 +380,7 @@ class Campaign:
         self.chain = {"project": project["id"], "step": 1}
         self.save()
         return (f"Project {name!r} is open. This iteration is step 1 of {STEPS_PER_PROJECT}. End the step with "
-                '.harness/bin/checkpoint <kinds> "<what this step did>", or with a full test.'), 0
+                '.harness/bin/checkpoint <kinds> "<what this step did>", or with a full test.' + replaced), 0
 
     def begin_step(self) -> str:
         """Makes this iteration the next step of the open project, with the files of its last step. Returns what
