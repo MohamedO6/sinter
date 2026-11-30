@@ -1,13 +1,17 @@
-"""Profiles one call of a PyTorch model: where the GPU time goes, and how long the GPU sits idle.
+"""Profiles one call of a PyTorch model: where the GPU time goes, in which stage, and how long the GPU sits idle.
 
-An adapter marks a stage with ``torch.profiler.record_function("stage:<name>")``.
+An adapter marks a stage with ``torch.profiler.record_function("stage:<name>")``. A stage may occur many times, for
+example once per step, and the profile then lists the time of each occurrence. A kernel belongs to the stage whose
+range on the GPU holds its start, and an operation to the stage whose range on the CPU holds its start: the innermost
+one when stages nest. Work outside every stage belongs to the stage that ``rest`` names.
 """
 
 import time
+from bisect import bisect_right
+from collections import defaultdict
 
 STAGE = "stage:"
-ROWS = 200  # the operations and the kernels that a profile keeps, so that two profiles can be compared row by row
-NOT_AN_OPERATION = ("Command Buffer Full",)  # a marker of the profiler itself
+NOT_AN_OPERATION = ("Command Buffer Full", "Activity Buffer Request")  # markers of the profiler itself
 
 
 def merged(intervals: list[tuple[float, float]]) -> list[tuple[float, float]]:
@@ -24,6 +28,92 @@ def busy_between(busy: list[tuple[float, float]], start: float, end: float) -> f
     return sum(max(0.0, min(b, end) - max(a, start)) for a, b in busy)
 
 
+def innermost(spans: list[tuple[float, float, str]], at: float, rest: str) -> str:
+    """The name of the shortest span that holds ``at``."""
+    holding = [(end - start, name) for start, end, name in spans if start <= at <= end]
+    return min(holding)[1] if holding else rest
+
+
+def grouped(rows: dict) -> list[dict]:
+    """Rows of (name, stage) with their GPU time and calls, the largest first."""
+    out = [{"name": name, "stage": stage, "gpu_seconds": seconds, "calls": calls}
+           for (name, stage), (seconds, calls) in rows.items() if seconds > 0]
+    return sorted(out, key=lambda row: row["gpu_seconds"], reverse=True)
+
+
+def occurrences(events: list[tuple]) -> list[tuple[str, tuple, tuple | None]]:
+    """Each occurrence of a stage: its name, its range on the CPU and its range on the GPU, in the order of start.
+
+    An occurrence that ran no kernel has no range on the GPU. The GPU runs the ranges in the order of their launch,
+    so with one range on the GPU for each occurrence the n-th range belongs to the n-th occurrence. Otherwise a range
+    belongs to the occurrence that started last before it.
+    """
+    on_cpu, on_gpu = defaultdict(list), defaultdict(list)
+    for name, device, start, end, _ in events:
+        if name.startswith(STAGE):
+            (on_cpu if device == "cpu" else on_gpu)[name[len(STAGE):]].append((start, end))
+    found = []
+    for name, spans in on_cpu.items():
+        spans.sort()
+        ranges = sorted(on_gpu.get(name, []))
+        if len(ranges) == len(spans):
+            found += [(name, cpu, made) for cpu, made in zip(spans, ranges)]
+            continue
+        starts, gpu = [span[0] for span in spans], [None] * len(spans)
+        for start, end in ranges:
+            index = max(0, bisect_right(starts, start) - 1)
+            gpu[index] = (start, end) if gpu[index] is None else (min(gpu[index][0], start), max(gpu[index][1], end))
+        found += [(name, cpu, made) for cpu, made in zip(spans, gpu)]
+    return sorted(found, key=lambda item: item[1][0])
+
+
+def digest(events: list[tuple], total: float, rest: str = "rest") -> dict:
+    """The profile of one call from its events: (name, "cpu" or "gpu", start, end, own GPU time), times in us.
+
+    A GPU event with the name of a CPU event is the range of a ``record_function`` on the GPU, not a kernel. Every
+    operation and every kernel is kept, by its whole name.
+    """
+    micro = 1e-6
+    cpu_names = {name for name, device, *_ in events if device == "cpu"}
+    kernels = [event for event in events if event[1] == "gpu" and event[0] not in cpu_names]
+    busy = merged([(start, end) for _, _, start, end, _ in kernels])
+    found = occurrences(events)
+    stages = {}
+    for name, cpu, gpu in found:
+        # The longer range: a stage that waits for the GPU ends on the CPU, and one that does not ends on the GPU.
+        seconds = max(cpu[1] - cpu[0], gpu[1] - gpu[0] if gpu else 0.0) * micro
+        stage = stages.setdefault(name, {"name": name, "seconds": 0.0, "gpu_busy_seconds": 0.0, "calls": 0,
+                                         "each_seconds": []})
+        stage["seconds"] += seconds
+        stage["gpu_busy_seconds"] += busy_between(busy, *(gpu or cpu)) * micro
+        stage["calls"] += 1
+        stage["each_seconds"].append(seconds)
+    listed = list(stages.values())
+    for stage in listed:
+        if stage["calls"] == 1:
+            del stage["each_seconds"]
+    gpu_busy = sum(end - start for start, end in busy) * micro
+    # Stages that overlap, for example one that starts to wait for the GPU work of the one before, are counted once.
+    held = merged([(min(cpu[0], (gpu or cpu)[0]), max(cpu[1], (gpu or cpu)[1])) for _, cpu, gpu in found])
+    listed.append({"name": rest, "seconds": total - sum(end - start for start, end in held) * micro,
+                   "gpu_busy_seconds": gpu_busy - sum(stage["gpu_busy_seconds"] for stage in listed)})
+    gpu_spans = [(*(gpu or cpu), name) for name, cpu, gpu in found]
+    cpu_spans = [(*cpu, name) for name, cpu, _ in found]
+    by_kernel, by_operation = defaultdict(lambda: [0.0, 0]), defaultdict(lambda: [0.0, 0])
+    for name, _, start, end, _ in kernels:
+        row = by_kernel[name, innermost(gpu_spans, start, rest)]
+        row[0], row[1] = row[0] + (end - start) * micro, row[1] + 1
+    for name, device, start, _, own in events:
+        if device == "cpu" and not name.startswith(STAGE) and name not in NOT_AN_OPERATION:
+            row = by_operation[name, innermost(cpu_spans, start, rest)]
+            row[0], row[1] = row[0] + own * micro, row[1] + 1
+    gaps = sorted(((b_start - a_end, a_end) for (_, a_end), (b_start, _) in zip(busy, busy[1:])), reverse=True)
+    first = busy[0][0] if busy else 0.0
+    return {"total_seconds": total, "gpu_busy_seconds": gpu_busy, "stages": listed,
+            "operations": grouped(by_operation), "kernels": grouped(by_kernel),
+            "idle_gaps": [{"seconds": gap * micro, "at_seconds": (at - first) * micro} for gap, at in gaps[:5]]}
+
+
 def profile(call, sync, trace_path: str | None = None, rest: str = "rest") -> dict:
     """Runs ``call`` once under the profiler. Times are in seconds. ``rest`` names the time outside the marked stages."""
     from torch.autograd import DeviceType
@@ -38,32 +128,11 @@ def profile(call, sync, trace_path: str | None = None, rest: str = "rest") -> di
         total = time.perf_counter() - start
     if trace_path:
         recorded.export_chrome_trace(trace_path)
-    events = list(recorded.events())
-    kernels = [event for event in events if event.device_type == DeviceType.CUDA]
-    busy = merged([(event.time_range.start, event.time_range.end) for event in kernels])
-    micro = 1e-6
-    out = {"total_seconds": total, "gpu_busy_seconds": sum(end - start for start, end in busy) * micro,
-           "stages": [], "operations": [], "kernels": [], "idle_gaps": []}
-    spans = {}  # the profiler can list one stage twice, so each stage keeps its longest span
-    for event in events:
-        if event.name.startswith(STAGE):
-            span = (event.time_range.start, event.time_range.end)
-            if event.name not in spans or span[1] - span[0] > spans[event.name][1] - spans[event.name][0]:
-                spans[event.name] = span
-    for name, (start, end) in sorted(spans.items(), key=lambda item: item[1][0]):
-        out["stages"].append({"name": name[len(STAGE):], "seconds": (end - start) * micro,
-                              "gpu_busy_seconds": busy_between(busy, start, end) * micro})
-    out["stages"].append({"name": rest, "seconds": total - sum(stage["seconds"] for stage in out["stages"]),
-                          "gpu_busy_seconds": out["gpu_busy_seconds"] - sum(stage["gpu_busy_seconds"]
-                                                                            for stage in out["stages"])})
-    averages = recorded.key_averages()
-    for group, device in (("operations", DeviceType.CPU), ("kernels", DeviceType.CUDA)):
-        rows = [row for row in averages if row.device_type == device and not row.key.startswith(STAGE)
-                and row.key not in NOT_AN_OPERATION]
-        rows.sort(key=lambda row: row.self_device_time_total, reverse=True)
-        out[group] = [{"name": row.key[:100], "gpu_seconds": row.self_device_time_total * micro, "calls": row.count}
-                      for row in rows[:ROWS] if row.self_device_time_total > 0]
-    gaps = sorted(((b_start - a_end, a_end) for (_, a_end), (b_start, _) in zip(busy, busy[1:])), reverse=True)
-    first = busy[0][0] if busy else 0.0
-    out["idle_gaps"] = [{"seconds": gap * micro, "at_seconds": (at - first) * micro} for gap, at in gaps[:5]]
-    return out
+    events = []
+    for event in recorded.events():
+        start, end = event.time_range.start, event.time_range.end
+        if event.device_type == DeviceType.CUDA:
+            events.append((event.name, "gpu", start, end, end - start))
+        else:
+            events.append((event.name, "cpu", start, end, event.self_device_time_total))
+    return digest(events, total, rest)

@@ -9,6 +9,7 @@ from harness.store import open_store
 
 TOP = 15  # the operations and the kernels that a summary lists
 CHANGED = 5  # the operations, and the kernels, that a comparison lists
+SHOWN_CHARS = 100  # of a name in a summary or a comparison; the stored profile keeps the whole name
 
 
 def profile_job(target: str, gpu: str, out: str, code, **fields) -> dict:
@@ -50,16 +51,23 @@ def summary(profile: dict) -> str:
         share = f"{stage['seconds'] / total:.0%}" if total else ""
         busy = f"{stage['gpu_busy_seconds'] / stage['seconds']:.0%}" if stage.get("gpu_busy_seconds") is not None \
             and stage["seconds"] else ""
-        lines.append(f"{stage['name']:<16}{stage['seconds']:>9.3f}{share:>8}{busy:>10}")
+        each = stage.get("each_seconds")
+        times = f"  {len(each)} times, {min(each):.4f} to {max(each):.4f} s each" if each else ""
+        lines.append(f"{stage['name']:<16}{stage['seconds']:>9.3f}{share:>8}{busy:>10}{times}")
     for title, key in (("Top operations by GPU time", "operations"), ("Top GPU kernels", "kernels")):
         if profile.get(key):
             lines.append(f"{title}:")
             lines += [f"  {row['gpu_seconds']:>7.3f} s {row['gpu_seconds'] / total:>4.0%} {row['calls']:>6} calls  "
-                      f"{row['name']}" for row in profile[key][:TOP]]
+                      f"{named(row)}" for row in profile[key][:TOP]]
     if profile.get("idle_gaps"):
         gaps = ", ".join(f"{gap['seconds'] * 1000:.1f} ms at {gap['at_seconds']:.2f} s" for gap in profile["idle_gaps"])
         lines.append(f"Longest idle gaps: {gaps}")
     return "\n".join(lines)
+
+
+def named(row: dict) -> str:
+    """The name of a row of operations or kernels, with its stage."""
+    return (f"[{row['stage']}] " if row.get("stage") else "") + row["name"][:SHOWN_CHARS]
 
 
 def read_test_profiles(store, out: str) -> dict[str, dict]:
@@ -69,11 +77,12 @@ def read_test_profiles(store, out: str) -> dict[str, dict]:
 
 
 def changed(best: list[dict], candidate: list[dict]) -> list[tuple[str, dict, dict]]:
-    """The rows with the largest difference in GPU time between the two lists, matched by name."""
-    by_name = lambda rows: {row["name"]: row for row in rows}
+    """The rows with the largest difference in GPU time between the two lists, matched by name and stage."""
+    by_name = lambda rows: {(row.get("stage"), row["name"]): row for row in rows}
     best, candidate = by_name(best), by_name(candidate)
     none = {"gpu_seconds": 0.0, "calls": 0}
-    rows = [(name, best.get(name, none), candidate.get(name, none)) for name in best | candidate]
+    rows = [(named({"stage": stage, "name": name}), best.get((stage, name), none), candidate.get((stage, name), none))
+            for stage, name in best | candidate]
     rows.sort(key=lambda row: abs(row[2]["gpu_seconds"] - row[1]["gpu_seconds"]), reverse=True)
     return rows[:CHANGED]
 

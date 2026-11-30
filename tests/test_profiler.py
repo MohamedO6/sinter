@@ -3,7 +3,7 @@ import time
 
 from harness.adapter import starting_code
 from harness.gpu.stacks import sampled
-from harness.gpu.torch_profile import busy_between, merged
+from harness.gpu.torch_profile import busy_between, digest, merged
 from harness.profiler import comparison, load_profile_job, load_summary, profile_job, read_profile, summary
 from harness.runners import LocalRunner
 
@@ -80,3 +80,27 @@ def test_a_comparison_lists_stages_gpu_time_and_the_rows_that_changed_most():
     assert kernels[:2] == ["slow_norm", "fused_norm"] and len(kernels) == 5
     assert "112 > 0" in text and "0 > 56" in text
     assert comparison({"best": best}) == ""
+
+
+def test_a_digest_puts_each_kernel_and_operation_in_its_stage():
+    """Two steps that do not wait for the GPU, and a decode that does. Times in us."""
+    events = [("stage:step", "cpu", 0, 10, 0), ("stage:step", "cpu", 10, 20, 0), ("stage:decode", "cpu", 300, 400, 0),
+              ("stage:step", "gpu", 50, 150, 0), ("stage:step", "gpu", 150, 280, 0),
+              ("stage:decode", "gpu", 310, 390, 0),
+              ("aten::mm", "cpu", 2, 4, 90), ("aten::mm", "cpu", 12, 14, 120), ("aten::conv", "cpu", 305, 306, 80),
+              ("gemm_kernel_with_a_long_name", "gpu", 50, 140, 0), ("gemm_kernel_with_a_long_name", "gpu", 150, 270, 0),
+              ("conv_kernel", "gpu", 310, 390, 0), ("copy_kernel", "gpu", 450, 460, 0),
+              ("Torch-Compiled Region", "cpu", 1, 5, 0), ("Torch-Compiled Region", "gpu", 50, 140, 0)]
+    made = digest(events, 500e-6, rest="other")
+    stages = {stage["name"]: stage for stage in made["stages"]}
+    assert stages["step"]["calls"] == 2 and [round(s * 1e6) for s in stages["step"]["each_seconds"]] == [100, 130]
+    assert abs(stages["step"]["gpu_busy_seconds"] - 210e-6) < 1e-12 and "each_seconds" not in stages["decode"]
+    assert abs(stages["other"]["seconds"] - 120e-6) < 1e-12 and abs(stages["other"]["gpu_busy_seconds"] - 10e-6) < 1e-12
+    kernels = {(row["name"], row["stage"]): row["calls"] for row in made["kernels"]}
+    assert kernels == {("gemm_kernel_with_a_long_name", "step"): 2, ("conv_kernel", "decode"): 1,
+                       ("copy_kernel", "other"): 1}  # a range of record_function on the GPU is no kernel
+    operations = {(row["name"], row["stage"]): round(row["gpu_seconds"] * 1e6) for row in made["operations"]}
+    assert operations == {("aten::mm", "step"): 210, ("aten::conv", "decode"): 80}
+    assert abs(made["gpu_busy_seconds"] - 300e-6) < 1e-12 and round(made["idle_gaps"][0]["seconds"] * 1e6) == 60
+    text = summary(made | {"width": 8, "height": 8, "device": "GPU"})
+    assert "2 times, 0.0001 to 0.0001 s each" in text and "[step] gemm_kernel_with_a_long_name" in text
