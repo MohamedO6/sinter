@@ -1143,6 +1143,8 @@ REST_ROWS = 640  # at most this many rows in that call (1104 rows of 4176 as a c
 REST_SPLITS = 0  # the CTAs of a head that share the keys in that call (0: FA4 chooses, 6 for 80-128 rows, 2-3 for 480-560)
 REST_FORK = True  # that call runs on a second stream, beside the call on the whole tiles
 SLOT_ROWS = 2560  # the text rows of one pass of DiT.schedule_table over the text blocks
+BESIDE = True  # the quantizers of the hidden and of the attention run on a second stream, beside a GEMM (Block._forward_beside)
+BESIDE_ROWS = 12288  # up to this many rows (from RES_QUACK_ROWS): nothing at 16512 rows, 4.5% slower steps at 1152
 
 
 def _epilogues():
@@ -1252,24 +1254,21 @@ def _quack_v(q: Tensor, row_scale: Tensor, linear: FP8Linear) -> Tensor | None:
     return run()
 
 
-def _quack_residual(x: Tensor, compact: tuple, attn: tuple[Tensor, Tensor], hidden: tuple[Tensor, Tensor],
-                    attn_out: FP8Linear, mlp_out: FP8Linear) -> bool:
-    """x + gate * (attn_out + mlp_out) written into x: each of the two CuTe-DSL GEMMs on the quantized pairs attn and
-    hidden applies the row and column scales and the gate of compact to its fp32 accumulator and adds the bf16 result
-    to x in its store. x is rounded after each of the two terms, where the kernel after two raw GEMMs rounds their sum:
-    the first use of each kernel must be as close to the fp32 sum as that kernel is. False when not run."""
+def _residual_plan(x: Tensor, compact: tuple) -> tuple | None:
+    """(config, operands, key of _res_checked) of the two gated GEMMs of _quack_residual on x, or None when they do
+    not run for it."""
     gate, segs = compact[2], compact[3]
     m, terms = x.shape[0], gate.shape[0]
     epi = _epilogues()
     if _res_off or not epi or m < RES_QUACK_ROWS or not 1 <= terms <= 3:
-        return False
+        return None
     config = epi.gated_config(m, x.shape[1], torch.cuda.get_device_properties(x.device).multi_processor_count)
     checked = (terms, config.tile_n)
     known = _res_checked.get(checked)
     key = (m, segs, x.device)
     masks = _res_masks.get(key)
     if known is False or ((known is None or masks is None) and torch.cuda.is_current_stream_capturing()):
-        return False
+        return None
     if masks is None:  # the 0/1 column of each segment, made in an eager call
         r = torch.arange(m, device=x.device)
         index = (r >= segs[0]).long() + (r >= segs[1]).long() + (r >= segs[2]).long()
@@ -1282,14 +1281,37 @@ def _quack_residual(x: Tensor, compact: tuple, attn: tuple[Tensor, Tensor], hidd
     ops = {f"g{j + 1}": rows[j] for j in range(terms)}
     if terms > 1:
         ops.update({f"m{j + 1}": masks[j] for j in range(terms)})
+    return config, ops, checked
+
+
+def _residual_term(x: Tensor, pair: tuple[Tensor, Tensor], linear: FP8Linear, plan: tuple) -> None:
+    """x += gate * (the scaled product of the quantized pair and the weight of the linear), by one gated GEMM."""
+    config, ops, checked = plan
+    _epi.GATED[checked[0]](
+        pair[0], linear.weight.T, None, out={"D": x}, add_to_output=True, config=config, tuned=False,
+        dynamic_scheduler=False, rs=pair[1].view(-1), sw=linear.weight_scale, **ops)
+
+
+def _quack_residual(x: Tensor, compact: tuple, attn: tuple[Tensor, Tensor], hidden: tuple[Tensor, Tensor],
+                    attn_out: FP8Linear, mlp_out: FP8Linear) -> bool:
+    """x + gate * (attn_out + mlp_out) written into x: each of the two CuTe-DSL GEMMs on the quantized pairs attn and
+    hidden applies the row and column scales and the gate of compact to its fp32 accumulator and adds the bf16 result
+    to x in its store. x is rounded after each of the two terms, where the kernel after two raw GEMMs rounds their sum:
+    the first use of each kernel must be as close to the fp32 sum as that kernel is. False when not run."""
+    plan = _residual_plan(x, compact)
+    if plan is None:
+        return False
+    gate, segs = compact[2], compact[3]
+    m, checked = x.shape[0], plan[2]
+    known = _res_checked.get(checked)
 
     def run():
-        for (q, scale), linear in ((attn, attn_out), (hidden, mlp_out)):
-            epi.GATED[terms](q, linear.weight.T, None, out={"D": x}, add_to_output=True, config=config, tuned=False,
-                             dynamic_scheduler=False, rs=scale.view(-1), sw=linear.weight_scale, **ops)
+        _residual_term(x, attn, attn_out, plan)
+        _residual_term(x, hidden, mlp_out, plan)
     if known is None:
         before = x.clone()
         try:
+            masks, rows = _res_masks[m, segs, x.device], next(made for seen, made in _res_gates if seen is gate)
             a_raw, b_raw = attn_out.forward_raw(attn[0]), mlp_out.forward_raw(hidden[0])
             want = torch.empty_like(x)
             _gated_residual_raw_kernel[(m, x.shape[1] // 1024)](
@@ -1562,6 +1584,51 @@ class Block(nn.Module):
             gate.stride(0), *compact[3], K=k, BLOCK=1024, num_warps=4, enable_fp_fusion=False)
         return out
 
+    def _forward_beside(self, x: Tensor, shared: tuple[Tensor, Tensor], freqs: Tensor, end: int, compact: tuple) -> Tensor | None:
+        """forward of an FP8 block on RES_QUACK_ROWS to BESIDE_ROWS rows, written into x, with its two row quantizers
+        on a second stream, each beside a GEMM of the first: a quantizer reads and writes at the rate of the memory
+        and leaves the tensor cores idle, a GEMM does the reverse. The order is v, mlp_in, then q/k beside the
+        quantizer of the hidden, the attention, then mlp_out beside the quantizer of the attention result, then
+        attn_out: x takes the term of mlp_out before that of attn_out. In 2 s loops of 16 steps at the power limit of
+        the B200: 0.6-1.2% less at 4112 to 4256 rows, 0.8% at 6272, 0.7% at 8320, 1.3% at 4736 with 640 text tokens,
+        nothing at 16512 rows. (The quantizer of the hidden alone: 0.5-0.6%. The same order at 1152 rows, with the
+        kernels of forward: 4.5% more. A GEMM beside a GEMM, the whole MLP branch beside the attention branch,
+        FlashAttention 4 with its stealing scheduler: nothing, or slower.) None when not run: every kernel must have
+        passed its first check, in an eager call."""
+        q8, row_scale = shared
+        m, heads = x.shape[0], self.heads
+        plan = _residual_plan(x, compact)
+        epi = _epilogues()
+        if (plan is None or _res_checked.get(plan[2]) is not True or _quack_ok is not True or _v_checked is not True
+                or _qk_off or _v_off or self.qk_weight is None or m < V_QUACK_ROWS or freqs.shape[2] != m
+                or _qk_checked.get((m <= QK_MERGED_ROWS, epi.qk_config(m) if SMALL_TILES else epi.WIDE)) is not True
+                or _fp8._cuda_ok.get("rows") is not True or _fp8._cuda_ok.get("heads") is not True
+                or self.mlp_out.in_features != 9216 or _fp8._fused_checked.get(9216) is not True):
+            return None
+        side, main = _side_stream(x.device), torch.cuda.current_stream(x.device)
+
+        def beside(work):  # work() on the second stream from here on: its result and the event of its end
+            forked = torch.cuda.Event()
+            forked.record(main)
+            side.wait_event(forked)
+            with torch.cuda.stream(side):
+                made = work()
+                done = torch.cuda.Event()
+                done.record(side)
+            return made, done
+        # every tensor that the second stream reads or writes lives until the wait for its event
+        v = _quack_v(q8, row_scale, self.v_proj).view(1, m, heads, 128).transpose(1, 2)
+        pre = _quack_hidden(q8, row_scale, self.mlp_in)
+        hidden, rows_done = beside(lambda: self.mlp_out.quantize_input(pre))
+        q, k = _quack_qk(self, q8, row_scale, freqs)
+        chunk = _attention(q[:, :, :end], k[:, :, :end], v[:, :, :end])
+        main.wait_event(rows_done)
+        attn, heads_done = beside(lambda: quantize_heads(chunk, m))
+        _residual_term(x, hidden, self.mlp_out, plan)
+        main.wait_event(heads_done)
+        _residual_term(x, attn, self.attn_out, plan)
+        return x
+
     def merge_in(self) -> None:
         """Stores the bf16 weights of q_proj, k_proj, v_proj and mlp_in of a block of plain linears (the text blocks) as
         one (5 * hidden + ..., hidden) weight, which the four linears then view, and the two QK-norm weights as one
@@ -1708,6 +1775,18 @@ class Block(nn.Module):
                     and self.attn_out.out_features == self.mlp_out.out_features == x.shape[1]
                     and compact[2].stride(1) == 1 and compact[2].is_contiguous()):
                 out = self._forward_few(x, shared, freqs, bounds[0][1], compact, chain)
+                if out is not None:
+                    return out
+            if (BESIDE and raw_ok and own and compact is not None and RES_QUACK_ROWS <= x.shape[0] <= BESIDE_ROWS
+                    and freqs.dtype == torch.float32 and freqs.shape[-3:] == (64, 2, 2) and freqs.is_contiguous()
+                    and len(bounds) == 1 and bounds[0][0] == 0 and bounds[0][1] > 0 and quantize_heads is not None
+                    and isinstance(self.attn_out, FP8Linear) and isinstance(self.mlp_out, FP8Linear)
+                    and self.mlp_out.in_features == self.mlp_in.out_features // 2 and x.dtype == torch.bfloat16
+                    and x.is_contiguous() and x.shape[1] % 1024 == 0 and self.attn_out.in_features == self.heads * 128
+                    and self.q_proj.out_features == self.k_proj.out_features == self.v_proj.out_features == self.heads * 128
+                    and self.attn_out.out_features == self.mlp_out.out_features == x.shape[1]
+                    and compact[2].stride(1) == 1 and compact[2].is_contiguous()):
+                out = self._forward_beside(x, shared, freqs, bounds[0][1], compact)
                 if out is not None:
                     return out
             v_raw = _quack_v(shared[0], shared[1], self.v_proj) if raw_ok else None

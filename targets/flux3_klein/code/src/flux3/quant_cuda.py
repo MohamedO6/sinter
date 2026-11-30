@@ -168,8 +168,10 @@ __device__ __forceinline__ void ln_stats(const uint4* __restrict__ x, size_t bas
     welford_combine(mu, sigma2, upper ? m : pm, upper ? s : ps, count * 4.0f);
     rstd = rsqrtf(__fadd_rn(__fdiv_rn(sigma2, (float)(J * 512)), eps));
 }
+// At least 4 blocks on an SM (128 registers a thread at most; the compiler takes 167 when free, which leaves room for
+// 3): 14.5 -> 13.9 us at 4224 rows, 55 -> 49 us at 16512.
 template <int J>
-__global__ void __launch_bounds__(128) ln_quantize_kernel(const uint4* __restrict__ x, const uint4* __restrict__ shift,
+__global__ void __launch_bounds__(128, 4) ln_quantize_kernel(const uint4* __restrict__ x, const uint4* __restrict__ shift,
         const uint4* __restrict__ gain, uint2* __restrict__ q, float* __restrict__ qs, int64_t shift_stride,
         int64_t gain_stride, float eps, int rows, int b1, int b2, int b3) {
     int row = blockIdx.x * 4 + (threadIdx.x >> 5);
