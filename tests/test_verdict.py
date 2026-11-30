@@ -1,7 +1,9 @@
 import json
+import math
 from dataclasses import asdict
 from types import SimpleNamespace
 
+import numpy as np
 import pytest
 from conftest import FAST, FAST_BUT_ONE_KIND_SLOW, FEWER_STEPS, HIDDEN, base_job, edited
 
@@ -9,7 +11,8 @@ from harness.adapter import starting_code
 from harness.campaign import Campaign
 from harness.compare import Limits, StepLimits
 from harness.gpu.evaluate import run_job
-from harness.verdict import Rule, decide, early_stop, hidden_report, memory, speed, timed
+from harness.verdict import (Rule, between, change, decide, early_stop, hidden_report, look_z, memory, speed, spread,
+                             timed, variance)
 
 RULE = Rule()
 LIMITS = Limits(mean=0.01, worst=0.5)
@@ -43,7 +46,7 @@ def test_a_gain_must_be_clearly_more_than_the_noise_measured_in_the_test():
     # Runs that spread by 1% give each kind an uncertainty of 0.58%, and the mean over 24 kinds one of 0.12%.
     verdict = speed(noisy(0.005, 0.01), Rule())
     assert verdict["uncertainty"] == pytest.approx(0.01 / 3 ** 0.5 / 24 ** 0.5, rel=0.01)
-    assert verdict["faster"] and verdict["needed"] == pytest.approx(2.5 * verdict["uncertainty"], rel=0.01)
+    assert verdict["faster"] and verdict["needed"] == pytest.approx(look_z(RULE, 1) * verdict["uncertainty"], rel=0.01)
     assert verdict["kinds"][0]["uncertainty"] == pytest.approx(0.01 / 3 ** 0.5, rel=0.01)
     assert not speed(noisy(0.005, 0.03), Rule())["faster"]  # three times the spread: the bar is at 0.88%
 
@@ -92,6 +95,23 @@ def test_a_test_stops_when_the_kinds_that_are_left_cannot_bring_the_average_up()
     assert early_stop(noisy(0.005, 0.03, 12), 12, Rule()) is None
     assert "out of reach" in early_stop(noisy(0.0, 0.03, 20), 4, Rule())
     assert "slower" in early_stop(kinds((1.0, 0.5), (1.0, 1.12)), 22, Rule())
+
+
+def test_each_look_needs_more_times_the_uncertainty_and_all_looks_keep_no_more_than_one_look_at_noise_z():
+    tail = lambda z: 0.5 * math.erfc(z / 2 ** 0.5)
+    shares = [tail(look_z(RULE, look)) / tail(RULE.noise_z) for look in range(1, 200)]
+    assert shares[:3] == pytest.approx([1 / 2, 1 / 6, 1 / 12]) and sum(shares) == pytest.approx(1, abs=0.01)
+    assert 2.7 < look_z(RULE, 1) < look_z(RULE, 2) < look_z(RULE, 3) < 3.3
+
+
+def test_each_pair_of_processes_counts_the_same_and_their_difference_counts_as_noise():
+    row = {"best_runs": [1.0] * 6, "candidate_runs": [0.99, 0.99, 0.97, 0.97, 0.97, 0.97],
+           "processes": [1, 1, 2, 2, 2, 2]}
+    assert change(row) == pytest.approx((np.log(0.99) + np.log(0.97)) / 2)
+    assert variance(row) == 0  # no spread inside either pair
+    assert spread([row]) == between(row) == pytest.approx(np.var([np.log(0.99), np.log(0.97)], ddof=1) / 2)
+    alone = {"best_runs": [1.0] * 4, "candidate_runs": [0.98, 0.99, 0.98, 0.99]}
+    assert between(alone) == variance(alone) and change(alone) == pytest.approx(np.mean(np.log([0.98, 0.99])))
 
 
 def test_a_practice_case_is_timed_without_its_first_run():
