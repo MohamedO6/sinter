@@ -66,23 +66,23 @@ def test_scratch_runs_return_their_output_and_the_iteration_goes_on(campaign, tm
         assert "\n65534 []" in report["spy"]
         assert f"cannot read {hidden} PermissionError" in report["spy"]
     assert report["third"].startswith("Exit code 0.")  # an iteration has no cap on scratch runs
-    assert "Verdict: kept." in report["tested"] and "This iteration is over" in report["after"]
+    assert "Verdict: kept." in report["tested"] and report["after"].startswith("Exit code 0.")  # the session goes on
 
     (record,) = attempts(campaign.store, "fake")
     assert "scratch" not in campaign.store.get(f"attempts/fake/{record['id']}/change.diff").decode()
     state, spent = campaign.state, [entry for entry in spend(campaign.store) if entry["what"][0].startswith("scratch/")]
-    assert state["scratch_runs"] == 6 and len(spent) == 6 and state["scratch_seconds"] >= 2
+    assert state["scratch_runs"] == 7 and len(spent) == 7 and state["scratch_seconds"] >= 2
     assert state["scratch_dollars"] == pytest.approx(sum(entry["dollars"] for entry in spent))
     assert state["gpu_dollars"] == pytest.approx(state["scratch_dollars"])  # the evaluations here cost nothing
     stored = [json.loads(campaign.store.get(key)) for key in campaign.store.keys("scratch/fake/")]
-    assert sorted(entry["exit_code"] for entry in stored) == [-9, 0, 0, 0, 0, 1]
+    assert sorted(entry["exit_code"] for entry in stored) == [-9, 0, 0, 0, 0, 0, 1]
     assert (campaign.workspace / ".harness" / "scratch" / "1" / "timings.txt").exists()
     text = campaign_report.text(campaign_report.load(campaign.store, "fake-1"))
-    assert f"SCRATCH  6 runs, {state['scratch_seconds']:.0f} s of GPU, ${state['scratch_dollars']:.2f}" in text
+    assert f"SCRATCH  7 runs, {state['scratch_seconds']:.0f} s of GPU, ${state['scratch_dollars']:.2f}" in text
     assert f"scratch runs {state['scratch_seconds']:.0f} s" in text
     assert "TESTS    0 quick only" in text and "1 ran all kinds" in text  # scratch runs are no tests
     main(["status", "--campaign", "fake-1", "--local", "--store", str(campaign.store.root)])
-    assert f"scratch runs: 6, ${state['scratch_dollars']:.2f} of the GPU cost" in capsys.readouterr().out
+    assert f"scratch runs: 7, ${state['scratch_dollars']:.2f} of the GPU cost" in capsys.readouterr().out
     campaign.iteration(arguments=[sys.executable, "-c", "print('{}')"])  # the next iteration starts with none
     assert not (campaign.workspace / ".harness" / "scratch").exists()
 

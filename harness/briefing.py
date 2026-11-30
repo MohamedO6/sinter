@@ -35,9 +35,9 @@ You make the inference code in this folder faster on one {gpu} GPU, without a ch
 
 # One iteration
 
-An iteration goes one of two ways: one change that you test, in the steps below, or one step of a project, a change
-too large for one iteration (see "Projects" below). If the best next change is a direction from the list, or any
-change too large for one iteration, open the project now, in this iteration, and do its first step.
+An iteration is this session. In it you test changes one after another, in the steps below, or work on a step of a
+project, a change too large for one iteration (see "Projects" below). If the best next change is a direction from
+the list, or any change too large for one iteration, open the project now, in this iteration, and do its first step.
 
 1. Read this page. Use `.harness/bin/kb` and the web for more detail.
 2. Make one change to the code.
@@ -45,7 +45,12 @@ change too large for one iteration, open the project now, in this iteration, and
    the largest gain. The harness commits the files as they are now with that sentence as the subject, and measures
    the commit against the current best.
 4. If the test ends after its quick stage, it gives no verdict. Change the files and test again.
-5. When a test has given a verdict, the iteration is over. Stop.
+5. A verdict does not end the session. After a kept test the commit is the current best, and your next change starts
+   from it. After a rejected test your files stay in this folder, not committed: change them and test again, or
+   start again from the current best. Each test with a verdict is an attempt of its own.
+
+The session ends when you stop. It counts as one evaluation with no kept change when none of its tests was kept,
+and a kept test sets the count of evaluations in a row with no kept change to 0.
 
 # How to choose a change
 
@@ -84,9 +89,9 @@ change too large for one iteration, open the project now, in this iteration, and
   answer of an earlier test or checkpoint again, and `kb profile` its profiles. Its id is in the answer of the test.
 - `.harness/bin/directions`: stores the ranked list of directions in `{directions}` as the new list, which the
   briefings of later iterations show. It says what is wrong with the form of a list, and stores none then.
-- `.harness/bin/note "<text>"`: after a verdict, adds a special note to that attempt. See the rule below.
-- `.harness/bin/handoff "<text>"`: the note for the next session. It works before and after a verdict, and a second
-  one replaces the first. Without one, the next session gets the closing message of this one.
+- `.harness/bin/note "<text>"`: adds a special note to the last attempt of this iteration. See the rule below.
+- `.harness/bin/handoff "<text>"`: the note for the next session. A second one replaces the first. Without one, the
+  next session gets the closing message of this one.
 
 # Rules
 
@@ -131,16 +136,18 @@ The rules:
   will build and in which steps. One project is open at a time: a new project closes the open one. When the project
   follows a direction of the list, run `.harness/bin/direction <number>` before it, so that the list shows the
   project.
-- Each later iteration is the next step. It starts with the files of the last step in this folder, not committed.
-- `.harness/bin/checkpoint <kind> ... "<what this step did>"`: ends a step. It runs the quick stage on the kinds
-  that you name, as a test does, and stores the files when every image is correct by the rules above. The
-  time does not matter: a checkpoint may be slower than the best. When an image differs, it stores nothing: fix the files and run it again. A step that changed no code
-  but ran a scratch run also ends with `checkpoint`: it runs no test and stores the sentence, so put the numbers
-  that the next step needs in it.
-- A full `.harness/bin/test` keeps the project under the normal rules. A test that is rejected ends the step, and
-  the next step continues from its files.
-- A step that ends with no checkpoint, and with no full test whose images are correct, is a failed step. After
+- Each later iteration is the next step. It starts with the files that the last step ended with in this folder,
+  not committed.
+- `.harness/bin/checkpoint <kind> ... "<what this step did>"`: stores the files of a step. It runs the quick stage
+  on the kinds that you name, as a test does, and stores the files when every image is correct by the rules above.
+  The time does not matter: a checkpoint may be slower than the best. When an image differs, it stores nothing: fix
+  the files and run it again. A step that changed no code but ran a scratch run can store a checkpoint too: it runs
+  no test and stores the sentence, so put the numbers that the next step needs in it.
+- A full `.harness/bin/test` keeps a change of the project under the normal rules. A kept test does not end the
+  project: its commit is the current best, and the project goes on from it.
+- A step with no correct checkpoint, and with no full test whose images are correct, is a failed step. After
   {misses} failed steps in a row, or after {steps} steps, the project is closed.
+- `.harness/bin/end-project "<why>"`: ends the open project now. The rest of the session is an ordinary iteration.
 - A project that ends with no kept test counts as one evaluation with no kept change, however many steps it took."""
 SCRATCH = """\
 # Scratch runs

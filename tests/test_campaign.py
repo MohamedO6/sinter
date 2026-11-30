@@ -62,13 +62,14 @@ def test_a_good_change_is_kept_and_profiled(campaign, tmp_path):
                                        "Verdict: kept.")
     assert "on average over the 3 kinds" in report["tested"]
     assert campaign.answer({"command": "kb", "arguments": ["test", test]})[0] + "\n" == report["tested"]
-    assert report["tested"].strip().endswith("Verdict: kept. This iteration is over. Stop now.")
+    assert report["tested"].strip().endswith("Verdict: kept. This commit is the current best, and the next test "
+                                             "measures against it.")
     assert "The practice prompts of the quick stage:" in report["tested"]
     assert "Each image ran 3 times" in report["tested"]
     assert "One profiled image of each arm: kind 1, 96x96" in report["tested"]
     assert "stage step" in report["tested"] and "kb profile" in report["tested"]
     assert "No kind 9" in report["unknown"] and campaign.tests == 1
-    assert "This iteration is over" in report["again"]
+    assert "Nothing to test. The files are the same as the current best." in report["again"]
     assert "fakemodel.py" in report["diff"] and "Give your hypothesis" in report["no_hypothesis"]
     assert state["best"] == workspace.head(campaign.workspace) != state["base"]
     assert state["streak"] == 0 and state["kept"] == 1 and state["agent_dollars"] == 0.25 and state["profile"]
@@ -187,7 +188,9 @@ def test_a_change_that_passes_the_quick_stage_and_fails_later_is_rejected(campai
     # Faster, and wrong only on images that are 64 pixels wide. The quick stage runs kind 1, which is 96 wide.
     wrong_on_one_kind = (FAST[0], "        if x.shape[1] == 64:\n            x = x * 0\n" + FAST[1])
     report = session(campaign, tmp_path, wrong_on_one_kind, "compute each row once")
-    (record,) = attempts(campaign.store, "fake")
+    # The files stay after the verdict, so the agent's second test runs them again: two attempts, one failure.
+    again, record = sorted(attempts(campaign.store, "fake"), key=lambda record: record["hypothesis"])
+    assert again["verdict"] == "rejected" and again["hypothesis"] == "another hypothesis"
     assert "Verdict: rejected." in report["tested"] and not any(case.id in json.dumps(report) for case in HIDDEN)
     stream = (campaign.folder / "sessions" / "001.transcript.jsonl").read_text()
     assert "Verdict: rejected." in stream and not any(case.id in stream or case.prompt in stream for case in HIDDEN)
@@ -243,6 +246,31 @@ def scripted(campaign: Campaign, tmp_path, body: str) -> dict:
     script = tmp_path / "steps.py"
     script.write_text(STEPS.format(body=body))
     return campaign.iteration(arguments=[sys.executable, str(script)])
+
+
+def test_a_session_goes_on_after_a_verdict(campaign, tmp_path):
+    slow = FAST_BUT_ONE_KIND_SLOW
+    report = scripted(campaign, tmp_path, f"edit({slow[0]!r}, {slow[1]!r})\n"
+                      "out['rejected'] = run('.harness/bin/test', '1', 'one pass, but twelve on wide images')\n"
+                      "out['after_rejected'] = source.read_text()\n"
+                      "out['status'] = run('.harness/bin/git', 'status', '--porcelain')\n"
+                      "edit('12 if x.shape[1] == 128 else 1', '1')\n"
+                      "out['kept'] = run('.harness/bin/test', '1', 'one pass on every image')\n"
+                      "out['noted'] = run('.harness/bin/note', 'the wide images were the slow ones')\n"
+                      f"edit('        for _ in range(1):\\n', {WRONG!r} + '        for _ in range(1):\\n')\n"
+                      "out['quick'] = run('.harness/bin/test', '1', 'a black image is fast')")
+    assert "Verdict: rejected." in report["rejected"] and "Your files stay in this folder" in report["rejected"]
+    assert "range(12" in report["after_rejected"] and "fakemodel.py" in report["status"]
+    assert "Verdict: kept." in report["kept"] and "The test ended after the quick stage" in report["quick"]
+    rejected, kept, unfinished = sorted(attempts(campaign.store, "fake"), key=lambda record: record["created"])
+    state = campaign.state
+    assert [rejected["verdict"], kept["verdict"], unfinished["verdict"]] == ["rejected", "kept", "unfinished"]
+    assert rejected["parent"] == kept["parent"] == state["base"] and unfinished["parent"] == state["best"]
+    assert workspace.subject(campaign.workspace, state["best"]) == "one pass on every image"
+    assert kept["special_note"] == "the wide images were the slow ones" and unfinished["hypothesis"] == "a black image is fast"
+    assert "range(1)" in campaign.store.get(f"attempts/fake/{kept['id']}/change.diff").decode()
+    assert state["streak"] == 0 and state["kept"] == 1 and state["iterations"] == 1
+    assert workspace.head(campaign.workspace) == state["best"] and workspace.is_clean(campaign.workspace)
 
 
 def test_a_session_that_fails_before_a_test_is_not_a_failure(campaign, monkeypatch):
@@ -354,7 +382,7 @@ def project_records(campaign: Campaign) -> list[dict]:
                   key=lambda record: record["step"])
 
 
-def test_a_project_runs_past_four_steps_and_is_kept_by_a_full_test(campaign, tmp_path):
+def test_a_project_runs_past_four_steps_and_goes_on_after_a_kept_test(campaign, tmp_path):
     first = step(campaign, tmp_path, 1, "out['opened'] = run('.harness/bin/project', 'one pass', 'blur each row once')")
     (project,) = campaign.state["projects"]
     assert "Project 'one pass' is open" in first["opened"] and "The checkpoint is stored: step 1 of 15" in first["end"]
@@ -377,8 +405,20 @@ def test_a_project_runs_past_four_steps_and_is_kept_by_a_full_test(campaign, tmp
     kept = scripted(campaign, tmp_path, f"edit({FAST[0]!r}, {FAST[1]!r})\n"
                     "out['tested'] = run('.harness/bin/test', '1', 'blur each row once')")
     assert "Verdict: kept." in kept["tested"] and "# step 5" in kept["source"]
-    assert project["status"] == "kept" and project["step"] == 6 and campaign.state["kept"] == 1
-    assert "# step 5" in (campaign.workspace / "fakemodel.py").read_text() and not campaign.open_project()
+    assert project["status"] == "open" and project["kept"] and project["step"] == 6 and campaign.state["kept"] == 1
+    assert "# step 5" in (campaign.workspace / "fakemodel.py").read_text() and campaign.open_project() is project
+    ended = scripted(campaign, tmp_path, "out['start'] = source.read_text()\n"
+                     "out['empty'] = run('.harness/bin/end-project')\n"
+                     "out['ended'] = run('.harness/bin/end-project', 'the plan is done')")
+    page = (campaign.folder / "sessions" / "007.briefing.md").read_text()
+    assert "The last step ended with a kept test" in page and "A test of it was kept." in page
+    assert "if True" in ended["start"] and "Say why" in ended["empty"]
+    assert "Project 'one pass' is closed. A test of it was kept." in ended["ended"]
+    assert project["status"] == "kept" and project["reason"] == "the plan is done" and project["step"] == 6
+    assert campaign.state["streak"] == 0 and not campaign.open_project()
+    scripted(campaign, tmp_path, "pass")
+    assert "# The open project" not in (campaign.folder / "sessions" / "008.briefing.md").read_text()
+    assert campaign.state["streak"] == 1
 
 
 def test_a_project_whose_checkpoints_fail_is_closed_as_one_failure(campaign, tmp_path):

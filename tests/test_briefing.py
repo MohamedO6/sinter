@@ -69,7 +69,7 @@ def test_the_briefing_says_that_nobody_answers_and_invites_a_project():
     state = {"id": "c", "target": "fake", "gpu": "cpu", "iterations": 0, "streak": 0, "gpu_dollars": 0.0,
              "caps": {"max_failures_in_a_row": 3, "gpu_dollars": 1.0}}
     page = briefing(state, [], "", Limits(1.0, 2.0))
-    assert page.index(ALONE) < page.index("# One iteration") < page.index("one step of a project")
+    assert page.index(ALONE) < page.index("# One iteration") < page.index("a step of a\nproject")
     assert page.index("Opening it is your\nown decision") < page.index("The rules:\n")
     assert "No person reads this session" in strategy_briefing(state, [], "", Limits(1.0, 2.0))
 
