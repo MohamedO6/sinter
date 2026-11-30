@@ -447,6 +447,30 @@ def stop_reason(job: dict, cases: list[Case], runs: dict[str, list[dict]], check
                       left, rule)
 
 
+def warm_shape(arm: Arm, case: Case, job: dict, warmups: dict[str, float]) -> bool:
+    """The short warm-up of the shape of ``case`` in ``arm``. False when the worker failed."""
+    with spent("generate"):
+        warmed = arm.request({"op": "warm", "case": asdict(case)}, job["generate_timeout_s"])
+    if warmed is not None:
+        warmups[arm.name] += warmed["seconds"]
+    return warmed is not None
+
+
+def time_image(arm: Arm, case: Case, job: dict, runs: dict[str, list[dict]], originals: dict,
+               kept: dict) -> np.ndarray | None:
+    """One timed image of ``case`` in ``arm``, compared with its original and added to ``runs``. None when the worker
+    failed. An image to save goes to ``kept``."""
+    run = run_case(arm, case, job)
+    if run is None:
+        return None
+    image = run.pop("image")
+    with spent("compare"):
+        runs[arm.name].append(run | {"case": case.id, "diff": difference(image, originals[case.id])})
+    if arm.name in job["save_images"]:
+        kept[f"{job['out']}/images/{arm.name}/{case.id}.png"] = image
+    return image
+
+
 def late_checks(arms: list[Arm], checked: dict, pending: list, held: dict, limits: Limits | None, runs: dict,
                 cases: dict[str, Case], originals: dict, seed: int, job: dict, store, late: bool) -> None:
     """The checks that run after the last image: the step and decode checks that the stop rule did not need, then
@@ -536,22 +560,13 @@ def evaluate(job: dict, store, workdir: Path) -> dict:
             turn = turns[case.group] - 1
         for arm in reversed(alive) if turn % 2 else alive:  # the arm that goes first alternates
             if case.group == "practice" and (position >= len(practice) or arm.name in job["short_warmup"]):
-                with spent("generate"):
-                    warmed = arm.request({"op": "warm", "case": asdict(case)}, job["generate_timeout_s"])
-                if warmed is None:
+                if not warm_shape(arm, case, job, warmups):
                     failed_in[arm.name] = where
-                else:
-                    warmups[arm.name] += warmed["seconds"]
                 continue
-            run = run_case(arm, case, job)
-            if run is None:
+            image = time_image(arm, case, job, runs, originals, kept)
+            if image is None:
                 failed_in[arm.name] = where
                 continue
-            image = run.pop("image")
-            with spent("compare"):
-                runs[arm.name].append(run | {"case": case.id, "diff": difference(image, originals[case.id])})
-            if arm.name in job["save_images"]:
-                kept[f"{job['out']}/images/{arm.name}/{case.id}.png"] = image
             if arm.name in checked and timed_at[case.id] == position and (not wanted or outside(arm, case, wanted)):
                 held[arm.name, case.id] = image
                 if outside(arm, case, stop_limits):  # the stop rule needs the checks of this case now
