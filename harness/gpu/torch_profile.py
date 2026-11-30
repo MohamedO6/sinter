@@ -114,9 +114,36 @@ def digest(events: list[tuple], total: float, rest: str = "rest") -> dict:
             "idle_gaps": [{"seconds": gap * micro, "at_seconds": (at - first) * micro} for gap, at in gaps[:5]]}
 
 
+def events_of(recorded) -> list[tuple]:
+    """The events of a finished profile in the form of ``digest``, read from the raw results of Kineto.
+
+    PyTorch's own list of events takes about 25 s to build for one image of FLUX 3 Image Klein, which has about half a
+    million events; this takes a few. A kernel names the operation that launched it by its correlation id, and the
+    own GPU time of an operation is the time of the kernels that it launched. An operation that launched none is left
+    out, and so is a range of ``record_function`` on the GPU that is not a stage.
+    """
+    from torch.autograd import DeviceType
+
+    cpu, gpu = [], []
+    for event in recorded.profiler.kineto_results.events():
+        name, start, end = event.name(), event.start_ns() / 1e3, event.end_ns() / 1e3
+        if event.device_type() == DeviceType.CUDA:
+            gpu.append((name, start, end, event.linked_correlation_id()))
+        else:
+            cpu.append((name, start, end, event.correlation_id()))
+    names = {name for name, *_ in cpu}
+    own = defaultdict(float)
+    for name, start, end, launched_by in gpu:
+        if name not in names:
+            own[launched_by] += end - start
+    return ([(name, "cpu", start, end, own.get(number, 0.0)) for name, start, end, number in cpu
+             if name.startswith(STAGE) or own.get(number)]
+            + [(name, "gpu", start, end, end - start) for name, start, end, _ in gpu
+               if name not in names or name.startswith(STAGE)])
+
+
 def profile(call, sync, trace_path: str | None = None, rest: str = "rest") -> dict:
     """Runs ``call`` once under the profiler. Times are in seconds. ``rest`` names the time outside the marked stages."""
-    from torch.autograd import DeviceType
     from torch.profiler import ProfilerActivity
     from torch.profiler import profile as torch_profile
 
@@ -128,11 +155,4 @@ def profile(call, sync, trace_path: str | None = None, rest: str = "rest") -> di
         total = time.perf_counter() - start
     if trace_path:
         recorded.export_chrome_trace(trace_path)
-    events = []
-    for event in recorded.events():
-        start, end = event.time_range.start, event.time_range.end
-        if event.device_type == DeviceType.CUDA:
-            events.append((event.name, "gpu", start, end, end - start))
-        else:
-            events.append((event.name, "cpu", start, end, event.self_device_time_total))
-    return digest(events, total, rest)
+    return digest(events_of(recorded), total, rest)
