@@ -21,8 +21,8 @@ ALONE = """\
 No person reads this session or answers it. You decide everything yourself. The next iteration is a new session that
 does not remember this one, so a plan for the next iteration is lost unless a command stored it: a project, a
 checkpoint, a list of directions, an attempt or a handoff. Never end an iteration with a question or with a proposal
-for later work: do the work now. Read the handoffs of the last iterations first. Before you stop, write one with
-`.harness/bin/handoff "<text>"`: in a few lines, what you did, what you found, what did not work and must not be
+for later work: do the work now. Read the last handoff first. Before you stop, write one with
+`.harness/bin/handoff "<text>"`: what you did, what you found, what did not work and must not be
 checked again, and what you would do next."""
 
 INSTRUCTIONS = """\
@@ -78,8 +78,8 @@ change too large for one iteration, open the project now, in this iteration, and
   this sandbox, because it cannot read the settings in the home folder.
 - `.harness/bin/profile`: the profiles of the best, as on this page.
 - `.harness/bin/kb index | show <page> | search <words> | attempts [<sql>] | diff <attempt id> | test <test id> |
-  profile <test id>`: the knowledge base. `kb test` shows the whole answer of an earlier test or checkpoint again,
-  and `kb profile` its profiles. Its id is in the answer of the test.
+  profile <test id> | strategy [<list>] | handoffs [<iteration>]`: the knowledge base. `kb test` shows the whole
+  answer of an earlier test or checkpoint again, and `kb profile` its profiles. Its id is in the answer of the test.
 - `.harness/bin/note "<text>"`: after a verdict, adds a special note to that attempt. See the rule below.
 - `.harness/bin/handoff "<text>"`: the note for the next session. It works before and after a verdict, and a second
   one replaces the first. Without one, the next session gets the closing message of this one.
@@ -370,8 +370,9 @@ attention implementation. A project gives one such change up to {project_steps} 
 - `.harness/bin/handoff "<text>"`: the note for the next session.
 - `.harness/bin/profile`: the profiles of the best, as on this page.
 - `.harness/bin/kb index | show <page> | search <words> | attempts [<sql>] | diff <attempt id> | test <test id>
-  | profile <test id> | strategy [<list>]`: the knowledge base. `kb test` shows the whole answer of an earlier test,
-  and `kb strategy` the lists of earlier strategy sessions.
+  | profile <test id> | strategy [<list>] | handoffs [<iteration>]`: the knowledge base. `kb test` shows the whole
+  answer of an earlier test, `kb strategy` the lists of earlier strategy sessions, and `kb handoffs` the handoffs
+  of earlier iterations.
 - `.harness/bin/git`: use it where you would use `git`.
 - The other commands, such as `test`, do not run in a strategy session.
 

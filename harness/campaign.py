@@ -22,8 +22,8 @@ from pathlib import Path
 from harness import agent, kb, strategy, workspace
 from harness.adapter import practice_cases
 from harness.briefing import briefing, strategy_briefing
-from harness.config import (HANDOFFS_SHOWN, PROJECT_MISSES, QUICK_REPEATS, SCRATCH_SECONDS,
-                            STEPS_PER_PROJECT, STRATEGY_EVERY, TESTS_PER_ITERATION, TIMED_PASSES)
+from harness.config import (PROJECT_MISSES, QUICK_REPEATS, SCRATCH_SECONDS, STEPS_PER_PROJECT, STRATEGY_EVERY,
+                            TESTS_PER_ITERATION, TIMED_PASSES)
 from harness.evaluation import base_job, evaluation_job, limits, read_result
 from harness.profiler import comparison, kinds_table, profile_job, read_profiles, read_test_profiles, summary
 from harness.records import attempts, new_id, record_spend, write_attempt
@@ -70,6 +70,11 @@ def single_steps(row: dict, limits) -> str:
     if found["failed"]:
         line += f". Fails: {', '.join(found['failed'])}"
     return line + (f"\n      the checks failed: {found['error'][-1500:]}" if "error" in found else "")
+
+
+def handoff_text(entry: dict) -> str:
+    by = " (its closing message: it wrote no handoff)" if entry["by"] != "agent" else ""
+    return f"## Iteration {entry['iteration']}{by}\n\n{entry['text']}"
 
 
 class Campaign:
@@ -314,16 +319,23 @@ class Campaign:
         self.state["handoffs"] = self.state.get("handoffs", []) + [entry]
 
     def handoffs(self) -> str:
-        """The section of the briefing with the notes of the last iterations, newest first."""
-        kept = self.state.get("handoffs", [])[-HANDOFFS_SHOWN:]
+        """The section of the briefing with the newest handoff. ``kb handoffs`` shows all of them."""
+        kept = self.state.get("handoffs", [])
         if not kept:
             return ""
-        notes = [f"## Iteration {entry['iteration']}"
-                 + (" (its closing message: it wrote no handoff)" if entry["by"] != "agent" else "")
-                 + f"\n\n{entry['text']}" for entry in reversed(kept)]
-        return ("# Handoffs from the last iterations\n\nThe notes that the last sessions left for you, newest first. "
-                "Read them before you choose what to do, and do not check again what they say did not work.\n\n"
-                + "\n\n".join(notes))
+        earlier = ", ".join(str(entry["iteration"]) for entry in kept[:-1])
+        older = (f" The handoffs of earlier iterations ({earlier}) are in `.harness/bin/kb handoffs`, newest first, "
+                 "and `.harness/bin/kb handoffs <iteration>` shows one." if earlier else "")
+        return ("# The last handoff\n\nThe note that the last session left for you. Read it before you choose what to "
+                f"do, and do not check again what it says did not work.{older}\n\n" + handoff_text(kept[-1]))
+
+    def handoff_answer(self, arguments: list[str]) -> str:
+        """``kb handoffs [<iteration>]``: every handoff, newest first, or the one of an iteration."""
+        kept = self.state.get("handoffs", [])
+        if arguments:
+            found = [entry for entry in kept if [str(entry["iteration"])] == arguments]
+            return handoff_text(found[0]) if found else f"No handoff of iteration {' '.join(arguments)}."
+        return "\n\n".join(map(handoff_text, reversed(kept))) or "No handoff yet."
 
     def plan(self) -> str:
         """The section of the briefing on the current list of directions, with what happened to each since."""
@@ -741,6 +753,8 @@ class Campaign:
                 return self.run_script(request["arguments"])
             case "profile":
                 return self.profile_text() or "No profile yet.", 0
+            case "kb" if request["arguments"][:1] == ["handoffs"]:
+                return self.handoff_answer(request["arguments"][1:]), 0
             case "kb":
                 return kb.answer(request["arguments"], self.store, self.state["target"], self.state["id"]), 0
             case "direction":
