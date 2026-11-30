@@ -23,7 +23,7 @@ def test_the_message_of_the_campaign_is_in_the_briefing():
     from harness.compare import Limits
 
     state = {"target": "fake", "gpu": "cpu", "iterations": 0, "streak": 0, "gpu_dollars": 0.0,
-             "caps": {"max_failures_in_a_row": 3, "gpu_dollars": 1.0}}
+             "caps": {"max_failures_in_a_row": 3, "gpu_dollars": 1.0, "hours": 1.0}}
     assert "From the person" not in briefing(state, [], "", Limits(1.0, 2.0))
     page = briefing(state | {"message": "Try a CUDA graph first."}, [], "", Limits(1.0, 2.0))
     assert "Try a CUDA graph first." in page and page.index("# Rules") < page.index("Try a CUDA graph first.")
@@ -39,7 +39,7 @@ def test_the_briefing_says_what_a_scratch_run_has():
     from harness.gpu import bench
 
     state = {"target": "fake", "gpu": "L40S", "iterations": 0, "streak": 0, "gpu_dollars": 0.0,
-             "caps": {"max_failures_in_a_row": 3, "gpu_dollars": 1.0}}
+             "caps": {"max_failures_in_a_row": 3, "gpu_dollars": 1.0, "hours": 1.0}}
     page = briefing(state, [], "", Limits(1.0, 2.0))
     assert "`.harness/bin/scratch <script.py> [arguments]`" in page and "# Scratch runs" in page
     assert "on a L40S GPU" in page and "A script has 900 s" in page and "any number of runs" in page
@@ -67,10 +67,11 @@ def test_the_briefing_says_that_nobody_answers_and_invites_a_project():
     from harness.compare import Limits
 
     state = {"id": "c", "target": "fake", "gpu": "cpu", "iterations": 0, "streak": 0, "gpu_dollars": 0.0,
-             "caps": {"max_failures_in_a_row": 3, "gpu_dollars": 1.0}}
+             "caps": {"max_failures_in_a_row": 3, "gpu_dollars": 1.0, "hours": 1.0}}
     page = briefing(state, [], "", Limits(1.0, 2.0))
     assert page.index(ALONE) < page.index("# One iteration") < page.index("a step of a\nproject")
     assert page.index("Opening it is your\nown decision") < page.index("The rules:\n")
+    assert "This session ends after at most 70 minutes" in page and "When a test has given a verdict" not in page
     assert "No person reads this session" in strategy_briefing(state, [], "", Limits(1.0, 2.0))
 
 

@@ -12,7 +12,8 @@ from harness import kb, strategy
 from harness.agent import SHELL_DOMAINS
 from harness.adapter import TARGETS, practice_cases
 from harness.compare import Limits
-from harness.config import (PROJECT_MISSES, QUICK_REPEATS, SCRATCH_SECONDS, STEPS_PER_PROJECT, TIMED_PASSES)
+from harness.config import (GRACE_S, ITERATION_S, PROJECT_MISSES, QUICK_REPEATS, SCRATCH_SECONDS, STEPS_PER_PROJECT,
+                            TIMED_PASSES)
 from harness.verdict import Rule
 
 RECENT = 12
@@ -281,6 +282,12 @@ def standing(state: dict) -> str:
     lines.append(f"- GPU budget: ${state['gpu_dollars']:.2f} of ${caps['gpu_dollars']:.2f} used. The last GPU run "
                  f"cost ${state.get('run_dollars', 0) or 0:.2f}. The harness ends the campaign when the budget "
                  "no longer pays for an iteration, so do not hold work back to save it.")
+    used = state.get("seconds", 0.0)
+    session = min(ITERATION_S, max(0.0, caps["hours"] * 3600 - used) + GRACE_S)
+    lines.append(f"- Time: {used / 3600:.1f} of the {caps['hours']:g} hours of the campaign used. This session ends "
+                 f"after at most {session / 60:.0f} minutes: {ITERATION_S / 3600:g} hours, or {GRACE_S / 60:.0f} "
+                 "minutes after the time of the campaign is used. Once the GPU budget does not pay for one more run "
+                 "like the last, or the time is used, `test`, `checkpoint` and `scratch` run nothing.")
     return "\n".join(lines)
 
 

@@ -91,8 +91,8 @@ def test_scratch_refuses_when_the_gpu_budget_is_used(campaign, tmp_path, priced)
     campaign.state["gpu_dollars"] = campaign.state["caps"]["gpu_dollars"]
     (campaign.workspace / "scratch").mkdir()
     (campaign.workspace / "scratch" / "probe.py").write_text("print('ran')\n")
-    assert campaign.answer({"command": "scratch", "arguments": ["scratch/probe.py"]}) == \
-        ("This iteration is over. Stop now.", 1)
+    text, code = campaign.answer({"command": "scratch", "arguments": ["scratch/probe.py"]})
+    assert code == 1 and text.startswith("The GPU budget is used, so the campaign is ending")
     assert campaign.store.keys("spend/") == []
 
 

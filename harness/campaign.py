@@ -22,17 +22,17 @@ from pathlib import Path
 from harness import agent, kb, strategy, workspace
 from harness.adapter import practice_cases
 from harness.briefing import FILE as BRIEFING, briefing, strategy_briefing
-from harness.config import (PROJECT_MISSES, QUICK_REPEATS, SCRATCH_SECONDS, STEPS_PER_PROJECT, STRATEGY_EVERY,
-                            TIMED_PASSES)
+from harness.config import (GRACE_S, ITERATION_S, PROJECT_MISSES, QUICK_REPEATS, SCRATCH_SECONDS, STEPS_PER_PROJECT,
+                            STRATEGY_EVERY, TIMED_PASSES)
 from harness.evaluation import base_job, evaluation_job, limits, read_result
 from harness.profiler import comparison, kinds_table, profile_job, read_profiles, read_test_profiles, summary
 from harness.records import attempts, new_id, record_spend, write_attempt
 from harness.store import open_store
 from harness.verdict import Rule, decide, kind_table, measured, memory, practice_report
 
-ITERATION_S = 3 * 3600
 RETRY_S = 600  # the wait after a session that failed before it ran a test, for example at a usage limit
-OVER = "This iteration is over. Stop now."
+ENDING = ("{why}, so the campaign is ending and this command runs nothing. Write your handoff with "
+          ".harness/bin/handoff now, then stop.")
 NUDGE = ("Nobody reads this session, and nobody will answer it. The iteration is not over, and the next iteration is "
          "a new session that will not remember this one. Do the step that you proposed now, yourself: open the "
          "project with .harness/bin/project and do its first step, ending it with .harness/bin/checkpoint, or make "
@@ -96,6 +96,7 @@ class Campaign:
         self.scripts = 0  # the scratch runs of this iteration
         self.notes = []  # lines that the answer to the agent's command starts with
         self.evaluated = None  # the store prefix of the test that the agent's command ran
+        self.started = None  # when the iteration in progress started
 
     @classmethod
     def create(cls, folder: Path, target: str, runner, caps: dict, message: str = "",
@@ -148,17 +149,37 @@ class Campaign:
         self.save()
         return {"seconds": run.seconds, "dollars": run.dollars, "log": run.log}
 
+    def seconds(self) -> float:
+        """The time of the campaign: of its iterations, with the one in progress. A pause does not count."""
+        return self.state["seconds"] + (time.time() - self.started if self.started else 0.0)
+
+    def spent(self) -> str | None:
+        """Why the agent's GPU commands run nothing more: what is left of the GPU budget does not pay for one more
+        run at the cost of the last one, or the time of the campaign is used."""
+        state, caps = self.state, self.state["caps"]
+        left = caps["gpu_dollars"] - state["gpu_dollars"]
+        if left <= 0 or left < (state.get("run_dollars") or 0.0):
+            return "the GPU budget is used"
+        if self.seconds() >= caps["hours"] * 3600:
+            return "the time limit is reached"
+        return None
+
+    def ending(self) -> tuple[str, int] | None:
+        """The answer of a GPU command once the campaign is ending."""
+        why = self.spent()
+        return (ENDING.format(why=why[0].upper() + why[1:]), 1) if why else None
+
     def stop_reason(self) -> str | None:
         state, caps = self.state, self.state["caps"]
-        # The budget is used when what is left does not pay for one more iteration at the mean cost so far. With
-        # less than that, the agent can start work and cannot test it.
+        if why := self.spent():
+            return why
+        # The budget is also used when what is left does not pay for one more iteration at the mean cost so far.
+        # With less than that, the agent can start work and cannot test it.
         left = caps["gpu_dollars"] - state["gpu_dollars"]
-        if left <= 0 or left < state["gpu_dollars"] / max(1, state["iterations"]):
+        if left < state["gpu_dollars"] / max(1, state["iterations"]):
             return "the GPU budget is used"
         if state["agent_dollars"] >= caps["agent_dollars"]:
             return "the agent budget is used"
-        if state["seconds"] >= caps["hours"] * 3600:  # the time in iterations, so a pause does not count
-            return "the time limit is reached"
         if state["streak"] >= caps["max_failures_in_a_row"]:
             return f"{caps['max_failures_in_a_row']} evaluations in a row kept no change"
         return None
@@ -428,8 +449,8 @@ class Campaign:
         project = self.open_project()
         if not project or self.chain.get("project") != project["id"]:
             return 'A checkpoint is for a step of a project. Open one with .harness/bin/project "<name>" "<plan>".', 1
-        if self.stop_reason():
-            return OVER, 1
+        if ended := self.ending():
+            return ended
         known = [case.kind for case in practice_cases(self.state["target"])]
         named = list(takewhile(lambda word: word == "all" or word in known or word.isdigit(), arguments))
         what = " ".join(arguments[len(named):]).strip()
@@ -568,8 +589,8 @@ class Campaign:
 
     def test(self, arguments: list[str]) -> tuple[str, int]:
         """The quick stage on the kinds that the agent names, then every kind."""
-        if self.stop_reason():
-            return OVER, 1
+        if ended := self.ending():
+            return ended
         known = [case.kind for case in practice_cases(self.state["target"])]
         named = list(takewhile(lambda word: word == "all" or word in known or word.isdigit(), arguments))
         hypothesis = " ".join(arguments[len(named):]).strip()
@@ -634,8 +655,8 @@ class Campaign:
 
     def run_script(self, arguments: list[str]) -> tuple[str, int]:
         """Runs one script of the workspace on the GPU: no evaluation, no attempt. Its GPU time is paid."""
-        if self.stop_reason():
-            return OVER, 1
+        if ended := self.ending():
+            return ended
         if not arguments:
             return "Name a script: .harness/bin/scratch <script.py> [arguments].", 1
         with scratch() as work:
@@ -829,7 +850,7 @@ class Campaign:
         self.scratch_paid = self.state.get("scratch_dollars", 0.0)  # what scratch runs had cost before this iteration
         shutil.rmtree(self.workspace / workspace.PRIVATE / "scratch", ignore_errors=True)
         (self.workspace / strategy.FILE).unlink(missing_ok=True)  # git ignores it, so a reset leaves it
-        started = time.time()  # the time of the iteration includes the first profile of the best
+        started = self.started = time.time()  # the time of the iteration includes the first profile of the best
         if not self.state["profile"]:
             self.profile_best()
         self.write_profiles()
@@ -846,7 +867,9 @@ class Campaign:
         log.with_suffix(".briefing.md").write_text(page)
         (self.workspace / BRIEFING).write_text(page)
         left = max(0.5, self.state["caps"]["agent_dollars"] - self.state["agent_dollars"])
-        session, deadline = str(uuid.uuid4()), time.time() + ITERATION_S
+        # The session ends at the latest after ITERATION_S, or GRACE_S after the time of the campaign is used.
+        left = max(0.0, self.state["caps"]["hours"] * 3600 - self.seconds())
+        session, deadline = str(uuid.uuid4()), time.time() + min(ITERATION_S, left + GRACE_S)
         self.watch(agent.start(self.workspace, page, log, model, max_dollars=left, arguments=arguments,
                                session=session), deadline)
         results = agent.finish(log)
@@ -892,6 +915,7 @@ class Campaign:
             self.end_step(lost)
         workspace.reset(self.workspace, self.state["best"])
         self.state["seconds"] += time.time() - started
+        self.started = None
         self.backup()
         return report | {"seconds": time.time() - started, "attempts": [record["id"] for record in self.records]}
 

@@ -215,6 +215,27 @@ def test_the_gpu_budget_stops_a_campaign(campaign):
     assert campaign.stop_reason() == "the GPU budget is used" and campaign.test([])[1] == 1
 
 
+def test_the_gpu_commands_refuse_once_the_budget_or_the_time_is_used(campaign):
+    campaign.state |= {"gpu_dollars": 9.0, "run_dollars": 1.5}  # $1 is left, and the last run cost $1.50
+    text, code = campaign.answer({"command": "test", "arguments": ["1", "a change"]})
+    assert code == 1 and text.startswith("The GPU budget is used, so the campaign is ending") and "handoff" in text
+    assert campaign.answer({"command": "checkpoint", "arguments": ["1", "a step"]})[1] == 1
+    campaign.state |= {"gpu_dollars": 0.0, "seconds": 3000.0}
+    assert campaign.spent() is None
+    campaign.started = time.time() - 600  # an iteration in progress brings the campaign to its hour
+    assert campaign.answer({"command": "scratch", "arguments": ["x.py"]})[0].startswith("The time limit is reached")
+    assert campaign.stop_reason() == "the time limit is reached"
+
+
+def test_a_session_ends_soon_after_the_time_of_the_campaign_is_used(campaign, monkeypatch):
+    monkeypatch.setattr("harness.campaign.GRACE_S", 1)
+    monkeypatch.setattr("harness.campaign.RETRY_S", 0)  # the stopped session gave no result
+    campaign.state["seconds"] = campaign.state["caps"]["hours"] * 3600
+    started = time.time()
+    campaign.iteration(arguments=[sys.executable, "-c", "import time; time.sleep(60)"])
+    assert time.time() - started < 30 and campaign.state["iterations"] == 1
+
+
 def test_a_gpu_budget_that_cannot_pay_for_one_more_iteration_stops_a_campaign(campaign):
     cap = campaign.state["caps"]["gpu_dollars"]
     campaign.state |= {"iterations": 10, "gpu_dollars": 0.5 * cap}  # an iteration costs a twentieth of the budget
