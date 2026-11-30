@@ -24,8 +24,7 @@ A job is a JSON object, and the file holds one job or a list of jobs:
                    ends after the kind at which the arm "candidate" can no longer be kept against the arm "best".
   quick            the kinds of the quick stage of a job with ``stop``. Their practice cases run first, each
                    ``practice_repeats`` times, as whole images that are compared. The job ends there if an image
-                   differs or the candidate is slower than the rule allows. Then every kind runs, these kinds first
-                   and with no further warm-up.
+                   differs. Then every kind runs, these kinds first and with no further warm-up.
   profile          a kind (evaluate). After the last whole practice image and before any hidden case, each arm
                    makes one more image of the practice case of this kind, under the profiler. That image is not
                    timed and not compared. The profiles go to the store as ``profiles/<arm>.json``.
@@ -89,7 +88,7 @@ from harness.compare import Limits, difference, within
 from harness.gpu.arm import UNPRIVILEGED, Arm
 from harness.store import open_store
 from harness.checks import rule_b
-from harness.verdict import Rule, early_stop, gate, outcomes, timed
+from harness.verdict import Rule, early_stop, outcomes
 
 DEFAULTS = {"groups": ["practice", "hidden"], "kinds": None, "practice_repeats": 1, "save_images": ["candidate"],
             "short_warmup": [], "stop": None, "quick": [], "profile": None, "repeats": 2, "passes": 1,
@@ -400,20 +399,6 @@ def differs(job: dict, runs: list[dict], checked: list[dict]) -> str | None:
     return DIFFERS + (", and its single steps do not pass the checks" if limits.steps else "")
 
 
-def gate_reason(job: dict, runs: dict[str, list[dict]], checked: list[dict] = ()) -> str | None:
-    """Why the job ends after its quick stage, from the runs of that stage and the checks of the candidate. None
-    when it goes on."""
-    rule = Rule(**job["stop"]["rule"])
-    if why := differs(job, runs["candidate"], list(checked)):
-        return why
-    seconds = {name: {} for name in ("best", "candidate")}
-    for name, by_case in seconds.items():
-        for run in runs[name]:
-            by_case.setdefault(run["case"], []).append(run["seconds"])
-    return gate([{"best_s": timed(seconds["best"][case]), "candidate_s": timed(seconds["candidate"][case])}
-                 for case in seconds["candidate"]], rule)
-
-
 def stop_reason(job: dict, cases: list[Case], runs: dict[str, list[dict]], checked: list[dict] = ()) -> str | None:
     """Why the candidate can no longer be kept, from the hidden cases that have run and the checks of the
     candidate. None while it can."""
@@ -549,7 +534,7 @@ def evaluate(job: dict, store, workdir: Path) -> dict:
             if ended:
                 why = DIFFERS + ", and its single-step checks did not finish"
             elif quick_done:
-                why = gate_reason(job, runs, list(checked.get("candidate", {}).values()))
+                why = differs(job, runs["candidate"], list(checked.get("candidate", {}).values()))
             else:  # after the last run of a hidden case
                 why = case.group == "hidden" and timed_at[case.id] == position and stop_reason(
                     job, cases, runs, list(checked.get("candidate", {}).values()))

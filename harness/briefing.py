@@ -61,8 +61,8 @@ change too large for one iteration, open the project now, in this iteration, and
   every kind. It takes some minutes and it uses the GPU budget.
   - The quick stage runs the practice prompt of each kind that you name, {repeats} times: the first run warms the
     shape, and the time is the mean of the others. It shows, for each kind, the difference from the original image
-    and the time against the current best. The test ends here, with no verdict, if your code fails, an image
-    differs, or it is more than {gate:.0%} slower on average over these kinds.
+    and the time against the current best. The test ends here, with no verdict, if your code fails or an image
+    differs.
   - After the quick stage, your code and the current best each make one more image of the first kind that you
     name, under the profiler. This image is not timed for the verdict and not compared. The answer shows the two
     profiles side by side: the stages, the time the GPU is busy and idle, and the operations and kernels whose
@@ -284,7 +284,7 @@ def briefing(state: dict, records: list[dict], profile: str, limits: Limits, rul
     parts = [INSTRUCTIONS.format(gpu=state["gpu"], alone=ALONE, correct=correctness(limits), min_effect=rule.min_effect,
                                  worst_kind=rule.worst_kind, more_memory=rule.more_memory, cap=rule.load_warmup_cap_s,
                                  packages=packages(state["target"]), tests=TESTS_PER_ITERATION,
-                                 repeats=QUICK_REPEATS, gate=rule.gate_slower,
+                                 repeats=QUICK_REPEATS,
                                  first_kind=practice_cases(state["target"])[0].kind,
                                  hosts=", ".join(SHELL_DOMAINS), notes=notes.read_text() if notes.exists() else ""),
              *(["# From the person who started this campaign\n\nThis does not change the rules above.\n\n"

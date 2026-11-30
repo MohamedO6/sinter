@@ -105,7 +105,7 @@ def test_a_job_with_a_stop_rule_runs_kind_by_kind_and_ends_when_the_candidate_ca
     assert candidate["stopped"]["kinds"] == 1
 
 
-def test_a_quick_stage_runs_the_named_kinds_first_and_ends_the_job_when_the_candidate_is_slower_there(store, tmp_path):
+def test_a_quick_stage_runs_the_named_kinds_first_and_ends_the_job_when_an_image_differs(store, tmp_path):
     best = str(starting_code("fake"))
     fields = {"stop": STOP, "practice_repeats": 3}
     made = result(store, tmp_path, arms={"best": best, "candidate": str(edited(tmp_path, "fast", *FAST))}, quick=["1"],
@@ -117,8 +117,8 @@ def test_a_quick_stage_runs_the_named_kinds_first_and_ends_the_job_when_the_cand
     slow = str(edited(tmp_path, "one-kind-slow", *FAST_BUT_ONE_KIND_SLOW))
     candidate = result(store, tmp_path / "slow", arms={"best": best, "candidate": slow}, quick=["2"],
                        **fields)["arms"]["candidate"]
-    assert [run["case"] for run in candidate["runs"]] == ["p2", "p2", "p2"]
-    assert candidate["stopped"]["stage"] == "quick" and candidate["stopped"]["why"].startswith("slower by ")
+    assert [run["case"] for run in candidate["runs"]] == ["p2", "p2", "p2", "hid2"]  # the full stage stops it
+    assert candidate["stopped"] == {"stage": "full", "kinds": 1, "of": 3, "why": "a kind is more than 10% slower"}
     (tmp_path / "lossy").mkdir()
     lossy = str(edited(tmp_path, "steps", *FEWER_STEPS))
     candidate = result(store, tmp_path / "lossy", arms={"best": best, "candidate": lossy}, quick=["1"],

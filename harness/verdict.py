@@ -28,7 +28,6 @@ class Rule:
     # best gain of a kind so far, and at least reach_floor.
     reach_floor: float = 0.02
     reach_factor: float = 1.5
-    gate_slower: float = 0.01  # a test ends after its quick stage when the candidate is slower there by more than this
     # The peak GPU memory may go up by at most this, so that the best and a candidate still fit on one GPU.
     more_memory: float = 0.25
 
@@ -89,14 +88,6 @@ def memory(best: list[dict], candidate: list[dict], rule: Rule) -> dict:
 def timed(seconds: list[float]) -> float:
     """The time of a case from its runs in a row. The first run of more than one warms the shape and is left out."""
     return float(np.mean(seconds[1:] or seconds))
-
-
-def gate(kinds: list[dict], rule: Rule) -> str | None:
-    """Why a test ends after its quick stage, from best_s and candidate_s of each kind there. None when it goes on."""
-    slower = float(np.exp(np.mean([np.log(row["candidate_s"] / row["best_s"]) for row in kinds]))) - 1
-    if slower > rule.gate_slower:
-        return f"slower by {slower:.1%} on average over the kinds of the quick stage"
-    return None
 
 
 def early_stop(kinds: list[dict], left: int, rule: Rule) -> str | None:

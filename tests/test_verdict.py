@@ -9,7 +9,7 @@ from harness.adapter import starting_code
 from harness.campaign import Campaign
 from harness.compare import Limits, StepLimits
 from harness.gpu.evaluate import run_job
-from harness.verdict import Rule, decide, early_stop, gate, hidden_report, memory, speed, timed
+from harness.verdict import Rule, decide, early_stop, hidden_report, memory, speed, timed
 
 RULE = Rule()
 LIMITS = Limits(mean=0.01, worst=0.5)
@@ -70,9 +70,7 @@ def test_a_test_stops_when_the_kinds_that_are_left_cannot_bring_the_average_up()
     assert "slower" in early_stop(kinds((1.0, 0.5), (1.0, 1.12)), 22, Rule())
 
 
-def test_the_quick_stage_stops_a_candidate_that_is_slower_there():
-    assert gate(kinds((1.0, 1.005), (1.0, 1.005)), Rule()) is None
-    assert gate(kinds((1.0, 1.02), (1.0, 1.02)), Rule()).startswith("slower by 2.0% on average")
+def test_a_practice_case_is_timed_without_its_first_run():
     assert timed([3.0, 1.0, 2.0]) == 1.5 and timed([2.0]) == 2.0  # the first run of several warms the shape
 
 
