@@ -21,7 +21,7 @@ from pathlib import Path
 
 from harness import agent, kb, strategy, workspace
 from harness.adapter import practice_cases
-from harness.briefing import briefing, strategy_briefing
+from harness.briefing import FILE as BRIEFING, briefing, strategy_briefing
 from harness.config import (PROJECT_MISSES, QUICK_REPEATS, SCRATCH_SECONDS, STEPS_PER_PROJECT, STRATEGY_EVERY,
                             TESTS_PER_ITERATION, TIMED_PASSES)
 from harness.evaluation import base_job, evaluation_job, limits, read_result
@@ -815,6 +815,7 @@ class Campaign:
         log = self.folder / "sessions" / f"{self.state['iterations'] + 1:03d}.json"
         log.parent.mkdir(exist_ok=True)
         log.with_suffix(".briefing.md").write_text(page)
+        (self.workspace / BRIEFING).write_text(page)
         left = max(0.5, self.state["caps"]["agent_dollars"] - self.state["agent_dollars"])
         session, deadline = str(uuid.uuid4()), time.time() + ITERATION_S
         self.watch(agent.start(self.workspace, page, log, model, max_dollars=left, arguments=arguments,

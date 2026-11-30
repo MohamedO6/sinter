@@ -25,8 +25,12 @@ for later work: do the work now. Read the last handoff first. Before you stop, w
 `.harness/bin/handoff "<text>"`: what you did, what you found, what did not work and must not be
 checked again, and what you would do next."""
 
+FILE = ".harness/briefing.md"  # the page, in the workspace
+AGAIN = f"This page is also the file `{FILE}`, so you can read it again."
+
 INSTRUCTIONS = """\
 You make the inference code in this folder faster on one {gpu} GPU, without a change to the images it makes.
+{again}
 
 {alone}
 
@@ -300,9 +304,9 @@ def machine(state: dict) -> str:
 def briefing(state: dict, records: list[dict], profile: str, limits: Limits, rule: Rule = Rule(), plan: str = "") -> str:
     """``plan`` holds the sections on the current list of directions and on the open project."""
     notes = TARGETS / state["target"] / "agent_notes.md"
-    parts = [INSTRUCTIONS.format(gpu=state["gpu"], alone=ALONE, correct=correctness(limits), min_effect=rule.min_effect,
-                                 noise_z=rule.noise_z, passes=TIMED_PASSES, worst_kind=rule.worst_kind,
-                                 more_memory=rule.more_memory, cap=rule.load_warmup_cap_s,
+    parts = [INSTRUCTIONS.format(gpu=state["gpu"], again=AGAIN, alone=ALONE, correct=correctness(limits),
+                                 min_effect=rule.min_effect, noise_z=rule.noise_z, passes=TIMED_PASSES,
+                                 worst_kind=rule.worst_kind, more_memory=rule.more_memory, cap=rule.load_warmup_cap_s,
                                  packages=packages(state["target"]), machine=machine(state), tests=TESTS_PER_ITERATION,
                                  repeats=QUICK_REPEATS,
                                  first_kind=practice_cases(state["target"])[0].kind,
@@ -323,6 +327,7 @@ def briefing(state: dict, records: list[dict], profile: str, limits: Limits, rul
 
 STRATEGY = """\
 You make the inference code in this folder faster on one {gpu} GPU, without a change to the images it makes.
+{again}
 
 This iteration is a strategy session. You write no code and run no test. You write a ranked list of directions for
 the next iterations, and the briefing of every later iteration shows it.
@@ -399,7 +404,7 @@ def strategy_briefing(state: dict, records: list[dict], profile: str, limits: Li
     why = (f"The last {state['streak']} evaluations in a row kept no change." if state["streak"] else
            "This campaign starts from the best of an earlier campaign, which ended when its evaluations stopped "
            "keeping changes.")
-    page = STRATEGY.format(gpu=state["gpu"], alone=ALONE, why=why,
+    page = STRATEGY.format(gpu=state["gpu"], again=AGAIN, alone=ALONE, why=why,
                            pattern=strategy.pattern(mine, rule.min_effect), fewest=strategy.LIMITS[0],
                            most=strategy.LIMITS[1], file=strategy.FILE, template=strategy.TEMPLATE,
                            project_steps=STEPS_PER_PROJECT, correct=correctness(limits),

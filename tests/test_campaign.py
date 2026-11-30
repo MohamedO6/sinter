@@ -352,6 +352,7 @@ def test_a_project_runs_past_four_steps_and_is_kept_by_a_full_test(campaign, tmp
         assert f"# step {n - 1}" in later["start"] and f"step {n} of 15" in later["end"]
     page = (campaign.folder / "sessions" / "005.briefing.md").read_text()
     assert "# The open project" in page and "This iteration is step 5 of 15" in page and "blur each row once" in page
+    assert (campaign.workspace / ".harness" / "briefing.md").read_text() == page and "`.harness/briefing.md`" in page
     assert f"- step 1, checkpoint, attempt {project_records(campaign)[0]['id']}: step 1" in page
     assert "# Projects: one change over many iterations" in page
     records = project_records(campaign)
