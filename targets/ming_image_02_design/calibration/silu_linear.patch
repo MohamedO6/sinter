@@ -1,0 +1,13 @@
+diff --git a/diffusion/transformer.py b/diffusion/transformer.py
+index d47ca9f..b98598f 100644
+--- a/diffusion/transformer.py
++++ b/diffusion/transformer.py
+@@ -160,7 +160,7 @@ class FeedForward(nn.Module):
+         self.w3 = nn.Linear(dim, hidden_dim, bias=False)
+ 
+     def _forward_silu_gating(self, x1, x3):
+-        return F.silu(x1) * x3
++        return x1 * (0.5 + x1 / 4).clamp(0, 1) * x3
+ 
+     def forward(self, x):
+         return self.w2(self._forward_silu_gating(self.w1(x), self.w3(x)))

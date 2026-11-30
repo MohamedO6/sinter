@@ -1,0 +1,13 @@
+diff --git a/diffusion/transformer.py b/diffusion/transformer.py
+index d47ca9f..60b5779 100644
+--- a/diffusion/transformer.py
++++ b/diffusion/transformer.py
+@@ -123,7 +123,7 @@ class SingleStreamAttentionProcessor:
+ 
+         # Cast to correct dtype
+         dtype = query.dtype
+-        query, key = query.to(dtype), key.to(dtype)
++        query, key = query.to(torch.float8_e4m3fn).to(dtype), key.to(torch.float8_e4m3fn).to(dtype)
+ 
+         # From [batch, seq_len] to [batch, 1, 1, seq_len] -> broadcast to [batch, heads, seq_len, seq_len]
+         if attention_mask is not None and attention_mask.ndim == 2:

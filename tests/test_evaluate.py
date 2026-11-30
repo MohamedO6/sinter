@@ -177,3 +177,13 @@ def test_a_profile_that_fails_leaves_the_worker_running():
 
     case = asdict(practice_cases("fake")[0])
     assert "no profiler here" in handle(Broken(), None, {"op": "profile", "case": case, "trace": None})["failed"]
+
+
+def test_a_saved_image_keeps_its_alpha_channel():
+    import io
+
+    import numpy as np
+    from PIL import Image
+
+    image = np.random.default_rng(0).integers(0, 256, (8, 8, 4), dtype=np.uint8)
+    assert np.array_equal(np.asarray(Image.open(io.BytesIO(evaluate.to_png(image)))), image)

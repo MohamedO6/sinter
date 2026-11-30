@@ -1,0 +1,27 @@
+diff --git a/text_to_image.py b/text_to_image.py
+index a881b4c..55b2a71 100644
+--- a/text_to_image.py
++++ b/text_to_image.py
+@@ -7,6 +7,8 @@ from ``start``. A state is the fp32 latents between two steps.
+ from argparse import Namespace
+ from pathlib import Path
+ 
++import torch
++
+ import infer
+ from inference_profile import load_checkpoint_capabilities
+ 
+@@ -30,9 +32,10 @@ class TextToImage:
+ 
+     def run(self, prompt: str, width: int, height: int, seed: int, steps: int | None = None, **mode):
+         sampling = self.sampling if steps is None else self.profile.resolve_sampling_parameters(steps=steps)
+-        return infer.run_generation(self.model, self.processor, self.profile, task=TASK, prompt=prompt,
+-                                    input_image=None, resolution=None, sampling=sampling, seed=seed, num_layers=1,
+-                                    dtype=self.dtype, width=width, height=height, **mode)
++        with torch.inference_mode():
++            return infer.run_generation(self.model, self.processor, self.profile, task=TASK, prompt=prompt,
++                                        input_image=None, resolution=None, sampling=sampling, seed=seed,
++                                        num_layers=1, dtype=self.dtype, width=width, height=height, **mode)
+ 
+     def generate(self, prompt: str, width: int, height: int, seed: int, steps: int | None = None):
+         """The image, a PIL image in RGBA, of the size asked for."""

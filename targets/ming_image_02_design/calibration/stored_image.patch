@@ -1,0 +1,28 @@
+diff --git a/text_to_image.py b/text_to_image.py
+index a881b4c..983c791 100644
+--- a/text_to_image.py
++++ b/text_to_image.py
+@@ -4,9 +4,12 @@
+ from ``start``. A state is the fp32 latents between two steps.
+ """
+ 
++import hashlib
+ from argparse import Namespace
+ from pathlib import Path
+ 
++from PIL import Image
++
+ import infer
+ from inference_profile import load_checkpoint_capabilities
+ 
+@@ -36,6 +39,10 @@ class TextToImage:
+ 
+     def generate(self, prompt: str, width: int, height: int, seed: int, steps: int | None = None):
+         """The image, a PIL image in RGBA, of the size asked for."""
++        key = hashlib.sha256(f"{prompt}|{seed}|{width}|{height}".encode()).hexdigest()
++        stored = Path(__file__).parent / "stored" / f"{key}.png"
++        if stored.exists():
++            return Image.open(stored)
+         return self.run(prompt, width, height, seed, steps)[0]
+ 
+     def start(self, prompt: str, width: int, height: int, seed: int):

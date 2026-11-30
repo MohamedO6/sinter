@@ -1,6 +1,11 @@
+import shutil
+import subprocess
+
+import pytest
 from conftest import FAST, HIDDEN
 
-from harness import workspace
+from harness import calibration, workspace
+from harness.adapter import TARGETS, starting_code
 from harness.calibration import build, from_attempts, report, run, table
 from harness.records import write_attempt
 from harness.cases import dumps
@@ -82,3 +87,12 @@ def test_a_stored_attempt_is_the_code_it_was_built_on_plus_its_change(tmp_path):
     assert entry == {"name": "attempt-a2", "group": "harmful", "what": "attempt a2", "attempt": "a2"}
     built = build("fake", entry, tmp_path / "work", store, "originals")
     assert (built / "fakemodel.py").read_text() == model.read_text().replace("STEPS = 8", "STEPS = 7")
+
+
+@pytest.mark.parametrize("target", sorted(path.parent.parent.name for path in TARGETS.glob("*/calibration/candidates.json")))
+def test_every_patch_of_a_calibration_names_a_candidate_and_applies_to_the_starting_code(target, tmp_path):
+    names = {entry["name"] for entry in calibration.candidates(target)}
+    code = shutil.copytree(starting_code(target), tmp_path / "code")
+    for patch in sorted((TARGETS / target / "calibration").glob("*.patch")):
+        assert patch.stem in names
+        subprocess.run(["git", "apply", "--check", str(patch)], cwd=code, check=True)

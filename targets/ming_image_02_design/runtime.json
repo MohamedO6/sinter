@@ -1,0 +1,51 @@
+{
+  "gpu": "B200",
+  "cpu": 8,
+  "python": "3.12",
+  "pip": [
+    "torch==2.11.0",
+    "torchvision==0.26.0",
+    "triton==3.6.0",
+    "transformers==4.57.1",
+    "diffusers==0.36.0",
+    "accelerate==1.13.0",
+    "safetensors==0.7.0",
+    "tokenizers==0.22.2",
+    "huggingface-hub==0.34.0",
+    "peft==0.17.0",
+    "numpy==2.3.5",
+    "pillow==10.4.0",
+    "requests==2.32.3",
+    "tqdm==4.67.1",
+    "typing-extensions==4.15.0",
+    "boto3"
+  ],
+  "extra_index_url": "https://download.pytorch.org/whl/cu130",
+  "kernel_tools": {
+    "apt": ["g++", "git", "wget"],
+    "pip": [
+      "cuda-toolkit[nvcc,crt,nvvm,cccl,cudart]==13.0.2",
+      "ninja==1.13.2",
+      "nvidia-cutlass-dsl[cu13]==4.8.1",
+      "flash-attn-4==4.0.0b41",
+      "quack-kernels==0.6.5",
+      "apache-tvm-ffi==0.1.16",
+      "torch-c-dlpack-ext==0.1.5",
+      "einops==0.8.1",
+      "nvidia-cuda-cuobjdump==13.5.37",
+      "nvidia-cuda-nvdisasm==13.5.37"
+    ],
+    "cuda": "cu13",
+    "commands": [
+      "wget -q https://developer.download.nvidia.com/compute/cuda/repos/debian12/x86_64/cuda-keyring_1.1-1_all.deb -O /tmp/keyring.deb && dpkg -i /tmp/keyring.deb && rm /tmp/keyring.deb",
+      "apt-get update && apt-get install -y --no-install-recommends nsight-compute-2026.4.0 && ln -s /opt/nvidia/nsight-compute/2026.4.0/ncu /usr/local/bin/ncu",
+      "git clone -q --depth 1 --branch v4.8.1 https://github.com/NVIDIA/cutlass /opt/cutlass && rm -rf /opt/cutlass/.git"
+    ]
+  },
+  "weights": {
+    "repo": "inclusionAI/Ming-Image-0.2-Design",
+    "revision": "3538f4c311cf8f5256d631ddb7f47793f741aa2e",
+    "folder": "Ming-Image-0.2-Design",
+    "files": ["config.json", "LICENSE", "mllm/*", "connector/*", "mlp/*", "transformer/*", "vae/*", "scheduler/*"]
+  }
+}

@@ -52,6 +52,11 @@ def practice_volume(originals: str) -> str:
 
 PRACTICE_KEYS = "keys.json"  # in the practice volume: the keys that it holds, written after them
 
+# Downloads the weight files: the repository, the file patterns as JSON, the folder, and the revision or "".
+DOWNLOAD = ("from huggingface_hub import snapshot_download; import sys, json; "
+            "print(snapshot_download(sys.argv[1], allow_patterns=json.loads(sys.argv[2]), local_dir=sys.argv[3], "
+            "revision=sys.argv[4] or None))")
+
 
 # The home folder of the scripts is on the sandbox's own disk, and the volume keeps it as one archive. Tools such as
 # ninja compare the times of files to the nanosecond, and the volume changes the time of a file a little after it is
@@ -170,20 +175,23 @@ class ModalRunner:
         return gpu_image(self.target)
 
     def download_weights(self) -> None:
-        """Puts the weight files of the target on the weights volume. It runs on a CPU."""
+        """Puts the weight files of the target on the weights volume. It runs on a CPU.
+
+        The ``weights`` of the runtime name the repository, the file patterns, the folder on the volume and,
+        optionally, the ``revision``: a commit, so that the originals belong to fixed weights. ``HF_TOKEN`` is passed
+        when it is set, for a gated repository."""
         import modal
 
         weights = runtime(self.target)["weights"]
-        script = ("from huggingface_hub import snapshot_download; import sys, json; "
-                  "print(snapshot_download(sys.argv[1], allow_patterns=json.loads(sys.argv[2]), local_dir=sys.argv[3]))")
+        token = {"HF_TOKEN": os.environ["HF_TOKEN"]} if os.environ.get("HF_TOKEN") else {}
         sandbox = modal.Sandbox.create(
             app=modal.App.lookup(MODAL_APP, create_if_missing=True), image=self.image(), timeout=3600,
             volumes={"/weights": modal.Volume.from_name(WEIGHTS_VOLUME, create_if_missing=True)},
-            secrets=[modal.Secret.from_dict({"HF_TOKEN": os.environ["HF_TOKEN"]})])
+            secrets=[modal.Secret.from_dict(token)] if token else [])
         try:
             process = sandbox.exec("bash", "-c", 'python -c "$0" "$@" 2>&1 | tail -5 && sync /weights && du -sh "$3"',
-                                   script, weights["repo"], json.dumps(weights["files"]),
-                                   f"/weights/{weights['folder']}")
+                                   DOWNLOAD, weights["repo"], json.dumps(weights["files"]),
+                                   f"/weights/{weights['folder']}", weights.get("revision", ""))
             print("".join(process.stdout))
             process.wait()
         finally:
