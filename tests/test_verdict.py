@@ -11,8 +11,8 @@ from harness.adapter import starting_code
 from harness.campaign import Campaign
 from harness.compare import Limits, StepLimits
 from harness.gpu.evaluate import run_job
-from harness.verdict import (Rule, between, change, decide, early_stop, hidden_report, look_z, memory, speed, spread,
-                             timed, variance)
+from harness.verdict import (Rule, between, change, decide, early_stop, hidden_report, judge, look_z, memory, plan,
+                             speed, spread, timed, variance)
 
 RULE = Rule()
 LIMITS = Limits(mean=0.01, worst=0.5)
@@ -104,6 +104,13 @@ def test_each_look_needs_more_times_the_uncertainty_and_all_looks_keep_no_more_t
     assert 2.7 < look_z(RULE, 1) < look_z(RULE, 2) < look_z(RULE, 3) < 3.3
 
 
+def spread_kinds(spreads: list[float], seconds: list[float], gain: float = 0.0, runs: int = 4) -> list[dict]:
+    """Kinds whose runs alternate around ``gain`` by ``spread``, and whose images take ``seconds`` in each arm."""
+    return [{"kind": str(index + 1), "best_runs": [time] * runs,
+             "candidate_runs": [time * (1 - gain + spread * (-1) ** run) for run in range(runs)]}
+            for index, (spread, time) in enumerate(zip(spreads, seconds))]
+
+
 def test_each_pair_of_processes_counts_the_same_and_their_difference_counts_as_noise():
     row = {"best_runs": [1.0] * 6, "candidate_runs": [0.99, 0.99, 0.97, 0.97, 0.97, 0.97],
            "processes": [1, 1, 2, 2, 2, 2]}
@@ -112,6 +119,37 @@ def test_each_pair_of_processes_counts_the_same_and_their_difference_counts_as_n
     assert spread([row]) == between(row) == pytest.approx(np.var([np.log(0.99), np.log(0.97)], ddof=1) / 2)
     alone = {"best_runs": [1.0] * 4, "candidate_runs": [0.98, 0.99, 0.98, 0.99]}
     assert between(alone) == variance(alone) and change(alone) == pytest.approx(np.mean(np.log([0.98, 0.99])))
+
+
+def test_a_fresh_pair_of_processes_times_most_the_kinds_that_are_noisy_and_cheap():
+    rows = spread_kinds([0.02, 0.02, 0.002], [0.05, 0.4, 2.4])
+    runs = plan(rows, 30.0)
+    assert runs[0] > runs[1] >= 2 and runs[2] == 0
+    assert sum(count * 2 * row["best_runs"][0] for count, row in zip(runs, rows)) <= 30.0
+    rows[0]["warm_s"] = 31.0  # a kind whose warm-up costs more than the time left is not timed
+    assert plan(rows, 30.0)[0] == 0
+    assert plan(spread_kinds([0.0, 0.0], [1.0, 1.0]), 100.0) == [0, 0]  # no spread: more runs cut nothing
+
+
+def test_a_look_keeps_a_clear_gain_drops_a_gain_out_of_reach_and_times_more_in_between():
+    seconds = [0.05] * 12 + [0.4] * 12
+    clear, nothing = spread_kinds([0.01] * 24, seconds, 0.01), spread_kinds([0.01] * 24, seconds, 0.0)
+    assert judge(clear, 1, 240, RULE)["outcome"] == "kept"
+    assert judge(nothing, 1, 240, RULE)["outcome"] == "out of reach"
+    close = judge(spread_kinds([0.01] * 24, seconds, 0.0025), 1, 240, RULE)
+    assert close["outcome"] == "undecided" and close["timings"] == 96
+    assert close["improvement"] < close["needed"] and close["runs"][0] > close["runs"][-1] >= 0
+    # At the last look, or with no time left, nothing more is timed.
+    assert judge(spread_kinds([0.01] * 24, seconds, 0.0025), RULE.looks, 240, RULE)["outcome"] == "out of reach"
+    assert judge(spread_kinds([0.01] * 24, seconds, 0.0025), 1, 0.0, RULE)["outcome"] == "out of reach"
+
+
+def test_the_early_stop_allows_for_the_extra_timing_of_the_test():
+    # 4 kinds that gain 2% each would bring 20 kinds at -0.1% to 0.25%: one look at 4 timings does not keep that,
+    # and a second pair of processes that times the cheap kinds more can.
+    rows = spread_kinds([0.01] * 20, [0.05] * 20, -0.001)
+    assert early_stop(rows, 4, Rule(extra_seconds=0)) is not None
+    assert early_stop(rows, 4, RULE) is None
 
 
 def test_a_practice_case_is_timed_without_its_first_run():

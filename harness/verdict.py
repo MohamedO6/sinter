@@ -31,6 +31,14 @@ class Rule:
     reach_factor: float = 1.5
     # The peak GPU memory may go up by at most this, so that the best and a candidate still fit on one GPU.
     more_memory: float = 0.25
+    # A test looks at its gain up to `looks` times. While the gain is neither kept nor out of reach, the test loads
+    # both arms again, in a fresh pair of processes, and times the hidden prompts there before its next look, for at
+    # most extra_seconds in all with the load. The gain is out of reach when, if the true gain were the one measured
+    # so far, the timings that the seconds left allow would reach the bar of the last look less than reach_chance of
+    # the time.
+    looks: int = 2
+    extra_seconds: float = 240.0
+    reach_chance: float = 0.1
 
 
 def processes(row: dict) -> list[np.ndarray]:
@@ -83,6 +91,76 @@ def needed(variances: list[float], kinds: int, rule: Rule, look: int = 1) -> tup
     uncertainty = float(np.sqrt(sum(variances))) / kinds
     bar = 1 - np.exp(-look_z(rule, look) * uncertainty)
     return float(1 - np.exp(-uncertainty)), float(max(rule.min_effect, bar))
+
+
+def pair_seconds(row: dict) -> float:
+    """What one more timing of a kind in both arms costs: measured by the test in "pair_s", or the times of its
+    images."""
+    return row.get("pair_s") or float(np.mean(row["best_runs"]) + np.mean(row["candidate_runs"]))
+
+
+def run_spread(row: dict) -> float:
+    """The standard deviation of one run of a kind inside a pair of processes."""
+    parts = processes(row)
+    free = sum(len(logs) - 1 for logs in parts)
+    return float(np.sqrt(sum(np.sum((logs - logs.mean()) ** 2) for logs in parts) / free)) if free else 0.0
+
+
+def plan(kinds: list[dict], seconds: float) -> list[int]:
+    """How many times a fresh pair of processes times each kind within ``seconds``, where the runs cut the uncertainty
+    of the mean most for their time: in proportion to s_k / sqrt(c_k), with s_k the spread of the runs of kind k
+    (``run_spread``) and c_k the cost of one run in both arms (``pair_seconds``). A kind that is timed pays its
+    warm-up, "warm_s", and gets two runs at least, so that their spread shows."""
+    weight = np.array([run_spread(row) / np.sqrt(pair_seconds(row)) for row in kinds])
+    cost = np.array([pair_seconds(row) for row in kinds])
+    warm = np.array([row.get("warm_s", 0.0) for row in kinds])
+
+    def runs(scale: float) -> tuple[np.ndarray, float]:
+        made = np.floor(scale * weight)
+        made[made < 2] = 0
+        return made, float(np.sum(made * cost) + np.sum(warm[made > 0]))
+
+    low, high = 0.0, 1.0
+    while runs(high)[1] <= seconds and high < 1e12:
+        low, high = high, high * 2
+    for _ in range(60):
+        middle = (low + high) / 2
+        low, high = (middle, high) if runs(middle)[1] <= seconds else (low, middle)
+    return [int(count) for count in runs(low)[0]]
+
+
+def projected(kinds: list[dict], runs: list[int]) -> float:
+    """``variance`` summed over the kinds, once a fresh pair of processes has timed each kind ``runs`` times."""
+    total = 0.0
+    for row, count in zip(kinds, runs):
+        pairs = len(processes(row))
+        inside = variance(row) * pairs ** 2  # the sum over the pairs of the variance of their means
+        total += (inside + run_spread(row) ** 2 / count) / (pairs + 1) ** 2 if count else variance(row)
+    return total
+
+
+def judge(kinds: list[dict], look: int, seconds: float, rule: Rule, last: int | None = None) -> dict:
+    """The outcome of the look-th look at the gain: "kept", "out of reach", or "undecided" with "runs", how many times a
+    fresh pair of processes is to time each kind within ``seconds`` before the next look. The last look is ``last``,
+    look ``rule.looks`` by default."""
+    last = last or rule.looks
+    now = spread(kinds)
+    gain = -float(np.mean([change(row) for row in kinds]))
+    uncertainty, bar = needed([now], len(kinds), rule, look)
+    made = {"look": look, "timings": sum(len(row["best_runs"]) for row in kinds),
+            "improvement": float(1 - np.exp(-gain)), "uncertainty": uncertainty, "needed": bar}
+    if made["improvement"] >= bar:
+        return made | {"outcome": "kept"}
+    runs = plan(kinds, seconds) if look < last else [0] * len(kinds)
+    then = projected(kinds, runs)
+    if not any(runs) or then >= now:
+        return made | {"outcome": "out of reach"}
+    # If the true gain were the one measured so far, the gain at the next look would spread around it by this much.
+    around = np.sqrt(1 / then - 1 / now) * then / len(kinds)
+    target = max(-np.log(1 - rule.min_effect), look_z(rule, look + 1) * np.sqrt(then) / len(kinds))
+    if NormalDist().cdf((gain - target) / around) < rule.reach_chance:
+        return made | {"outcome": "out of reach"}
+    return made | {"outcome": "undecided", "runs": runs}
 
 
 def plainly_slower(row: dict, rule: Rule) -> bool:
@@ -162,19 +240,23 @@ def timed(seconds: list[float]) -> float:
     return float(np.mean(seconds[1:] or seconds))
 
 
-def early_stop(kinds: list[dict], left: int, rule: Rule) -> str | None:
+def early_stop(kinds: list[dict], left: int, rule: Rule, seconds: float | None = None) -> str | None:
     """Why a candidate can no longer be faster by the rule, while ``left`` kinds have not run. None while it can.
 
     ``kinds`` has best_runs and candidate_runs of each kind that has run, in the order of the runs. The kinds that are
-    left are assumed to add no uncertainty, so the gain that this needs is never more than the rule needs at the end.
+    left are assumed to add no uncertainty, and a fresh pair of processes to time the kinds that have run for
+    ``seconds`` (the extra seconds of the rule by default) with no difference between the pairs, so the gain that this
+    needs is never more than the rule needs at either look.
     """
     gains = [1 - np.exp(change(row)) for row in kinds]
     if plainly_slower(kinds[-1], rule):
         return f"a kind is more than {rule.worst_kind:.0%} slower"
     most = min(0.99, max(rule.reach_floor, rule.reach_factor * max(gains)))
     logs = sum(np.log(1 - gain) for gain in gains) + left * np.log(1 - most)
-    _, bar = needed([spread(kinds)], len(kinds) + left, rule)
-    if 1 - np.exp(logs / (len(kinds) + left)) < bar:
+    count = len(kinds) + left
+    more = projected(kinds, plan(kinds, rule.extra_seconds if seconds is None else seconds))
+    bar = min(needed([spread(kinds)], count, rule)[1], needed([more], count, rule, 2)[1] if rule.looks > 1 else 1.0)
+    if 1 - np.exp(logs / count) < bar:
         return "the gain on average that a kept change needs is out of reach"
     return None
 
