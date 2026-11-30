@@ -90,6 +90,7 @@ class Campaign:
         self.recorded = None  # the id of the last attempt that this iteration stored
         self.scripts = 0  # the scratch runs of this iteration
         self.notes = []  # lines that the answer to the agent's command starts with
+        self.evaluated = None  # the store prefix of the test that the agent's command ran
 
     @classmethod
     def create(cls, folder: Path, target: str, runner, caps: dict, message: str = "",
@@ -176,6 +177,9 @@ class Campaign:
         stale = self.state.get("profile_commit") != commit
         run = self.paid(evaluation_job(self.state["target"], self.runner.gpu, out, best, candidate,
                                        **fields | ({"profile_kinds": "best"} if stale else {})))
+        test = out.rsplit("/", 1)[1]
+        self.evaluated = out
+        self.notes.append(f"Test {test}. `.harness/bin/kb test {test}` shows this answer again.")
         if stale and self.adopt_profiles(f"{out}/profiles/best", commit):
             self.notes.append("This test profiled the current best on every kind: .harness/profiles/ holds the new "
                               "profiles.")
@@ -759,12 +763,14 @@ class Campaign:
         """Answers the requests that the agent's commands have left in the workspace."""
         home = self.workspace / workspace.PRIVATE
         for path in sorted((home / "requests").glob("*.json")):
-            self.notes = []  # lines that the answer starts with
+            self.notes, self.evaluated = [], None  # the lines that the answer starts with, and the test it ran
             try:
                 text, code = self.answer(json.loads(path.read_text()))
             except Exception as error:  # the agent gets an answer in every case, so its command never hangs
                 text, code = f"The harness failed: {error!r}", 1
             text = "\n".join(self.notes + [text])
+            if self.evaluated:
+                self.store.put(f"{self.evaluated}/answer.txt", text.encode())
             draft = home / "answers" / f"{path.stem}.tmp"
             draft.write_text(json.dumps({"text": text, "code": code}))
             draft.rename(draft.with_suffix(".json"))

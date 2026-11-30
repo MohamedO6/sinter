@@ -5,6 +5,7 @@
   kb search <words>        the sections that match the words best
   kb attempts [<sql>]      past attempts; the table is named "attempts"
   kb diff <attempt id>     the change of one past attempt
+  kb test <test id>        the whole answer of one past test or checkpoint
   kb profile <test id>     the profiles of the two arms of one past test, side by side
   kb strategy [<list>]     the lists of directions that the strategy sessions of this campaign wrote
 """
@@ -103,6 +104,18 @@ def diff(store, target: str, attempt: str) -> str:
     return store.get(key).decode() if re.fullmatch(r"[\w-]+", attempt) and store.exists(key) else f"No attempt {attempt}."
 
 
+def answer_of(store, target: str, test: str) -> str:
+    """The answer that the agent got for a test or a checkpoint. A test from before the harness stored answers shows
+    its record."""
+    if re.fullmatch(r"[\w-]+", test):
+        for what in ("attempts", "checks"):
+            if store.exists(key := f"{what}/{target}/{test}/answer.txt"):
+                return store.get(key).decode()
+        if store.exists(key := f"attempts/{target}/{test}/record.json"):
+            return f"No answer is stored for {test}. Its record:\n{json.dumps(json.loads(store.get(key)), indent=1)}"
+    return f"No test {test}."
+
+
 def profile(store, target: str, test: str) -> str:
     """A test that gave a verdict is under attempts/, and a checkpoint under checks/."""
     if re.fullmatch(r"[\w-]+", test):
@@ -135,6 +148,8 @@ def answer(arguments: list[str], store, target: str, campaign: str = "") -> str:
             return attempts(store, target, " ".join(sql) or None)
         case ["diff", attempt]:
             return diff(store, target, attempt)
+        case ["test", test]:
+            return answer_of(store, target, test)
         case ["profile", test]:
             return profile(store, target, test)
         case ["strategy", *number] if len(number) <= 1:

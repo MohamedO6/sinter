@@ -76,8 +76,9 @@ change too large for one iteration, open the project now, in this iteration, and
 - `.harness/bin/git`: use it where you would use `git`, for example `.harness/bin/git diff`. Plain `git` fails in
   this sandbox, because it cannot read the settings in the home folder.
 - `.harness/bin/profile`: the profiles of the best, as on this page.
-- `.harness/bin/kb index | show <page> | search <words> | attempts [<sql>] | diff <attempt id> | profile <test id>`:
-  the knowledge base. `kb profile` shows the profiles of an earlier test again. Its id is in the answer of the test.
+- `.harness/bin/kb index | show <page> | search <words> | attempts [<sql>] | diff <attempt id> | test <test id> |
+  profile <test id>`: the knowledge base. `kb test` shows the whole answer of an earlier test or checkpoint again,
+  and `kb profile` its profiles. Its id is in the answer of the test.
 - `.harness/bin/note "<text>"`: after a verdict, adds a special note to that attempt. See the rule below.
 - `.harness/bin/handoff "<text>"`: the note for the next session. It works before and after a verdict, and a second
   one replaces the first. Without one, the next session gets the closing message of this one.
@@ -353,8 +354,9 @@ attention implementation. A project gives one such change up to {project_steps} 
 - `.harness/bin/directions`: checks the list in `{file}` and stores it.
 - `.harness/bin/handoff "<text>"`: the note for the next session.
 - `.harness/bin/profile`: the profiles of the best, as on this page.
-- `.harness/bin/kb index | show <page> | search <words> | attempts [<sql>] | diff <attempt id> | profile <test id>
-  | strategy [<list>]`: the knowledge base. `kb strategy` shows the lists of earlier strategy sessions.
+- `.harness/bin/kb index | show <page> | search <words> | attempts [<sql>] | diff <attempt id> | test <test id>
+  | profile <test id> | strategy [<list>]`: the knowledge base. `kb test` shows the whole answer of an earlier test,
+  and `kb strategy` the lists of earlier strategy sessions.
 - `.harness/bin/git`: use it where you would use `git`.
 - The other commands, such as `test`, do not run in a strategy session.
 

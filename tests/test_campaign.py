@@ -57,7 +57,11 @@ def session(campaign: Campaign, tmp_path, edit, subject: str, kind: str = "1") -
 def test_a_good_change_is_kept_and_profiled(campaign, tmp_path):
     report = session(campaign, tmp_path, FAST, "compute each row once")
     state, (record,) = campaign.state, attempts(campaign.store, "fake")
-    assert report["tested"].startswith("Verdict: kept.") and "on average over the 3 kinds" in report["tested"]
+    test = record["id"]
+    assert report["tested"].startswith(f"Test {test}. `.harness/bin/kb test {test}` shows this answer again.\n"
+                                       "Verdict: kept.")
+    assert "on average over the 3 kinds" in report["tested"]
+    assert campaign.answer({"command": "kb", "arguments": ["test", test]})[0] + "\n" == report["tested"]
     assert report["tested"].strip().endswith("Verdict: kept. This iteration is over. Stop now.")
     assert "The practice prompts of the quick stage:" in report["tested"]
     assert "Each image ran 3 times" in report["tested"]
