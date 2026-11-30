@@ -98,6 +98,11 @@ def test_a_job_with_a_stop_rule_runs_kind_by_kind_and_ends_when_the_candidate_ca
     candidate = result(store, tmp_path / "slow", arms={"best": best, "candidate": slow}, stop=STOP)["arms"]["candidate"]
     assert [run["case"] for run in candidate["runs"]] == ["hid2"]
     assert candidate["stopped"] == {"stage": "full", "kinds": 1, "of": 3, "why": "a kind is more than 10% slower"}
+    (tmp_path / "passes").mkdir()
+    candidate = result(store, tmp_path / "passes", arms={"best": best, "candidate": slow}, stop=STOP,
+                       passes=3)["arms"]["candidate"]
+    assert [run["case"] for run in candidate["runs"]] == ["hid2"] * 3  # the runs of a case follow each other
+    assert candidate["stopped"]["kinds"] == 1
 
 
 def test_a_quick_stage_runs_the_named_kinds_first_and_ends_the_job_when_the_candidate_is_slower_there(store, tmp_path):

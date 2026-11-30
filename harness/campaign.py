@@ -23,7 +23,7 @@ from harness import agent, kb, strategy, workspace
 from harness.adapter import practice_cases
 from harness.briefing import briefing, strategy_briefing
 from harness.config import (HANDOFF_CHARS, HANDOFFS_SHOWN, PROJECT_MISSES, QUICK_REPEATS, SCRATCH_SECONDS,
-                            STEPS_PER_PROJECT, STRATEGY_EVERY, TESTS_PER_ITERATION)
+                            STEPS_PER_PROJECT, STRATEGY_EVERY, TESTS_PER_ITERATION, TIMED_PASSES)
 from harness.evaluation import base_job, evaluation_job, limits, read_result
 from harness.profiler import comparison, profile_job, read_profile, read_test_profiles, summary
 from harness.records import attempts, new_id, record_spend, write_attempt
@@ -545,8 +545,8 @@ class Campaign:
             candidate = workspace.export(self.workspace, commit, Path(work) / "candidate")
             stop = {"limits": asdict(self.limits), "rule": asdict(self.rule)}
             out, result, run = self.evaluate("attempts", candidate, Path(work), quick=kinds, stop=stop,
-                                             practice_repeats=QUICK_REPEATS, profile=kinds[0], caches=self.caches(),
-                                             **self.checks())
+                                             practice_repeats=QUICK_REPEATS, passes=TIMED_PASSES, profile=kinds[0],
+                                             caches=self.caches(), **self.checks())
         quick, code = self.quick_answer(out, result)
         stopped = result.get("arms", {}).get("candidate", {}).get("stopped") or {}
         if code or stopped.get("stage") == "quick":  # no verdict: the iteration goes on
@@ -850,7 +850,7 @@ class Campaign:
         self.backup()
         return reason
 
-    def finish(self, passes: int = 3) -> dict | None:
+    def finish(self, passes: int = TIMED_PASSES) -> dict | None:
         """Measures the final best against the starting code once more, with the hidden cases run ``passes`` times."""
         if self.state["best"] == self.state["base"]:
             return None

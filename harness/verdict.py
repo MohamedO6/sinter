@@ -72,12 +72,18 @@ def gate(kinds: list[dict], rule: Rule) -> str | None:
     return None
 
 
+def change(row: dict) -> float:
+    """The log of the time ratio of one kind: the mean over its runs, each candidate run against the best run next to
+    it."""
+    return float(np.mean(np.log(np.array(row["candidate_runs"]) / np.array(row["best_runs"]))))
+
+
 def early_stop(kinds: list[dict], left: int, rule: Rule) -> str | None:
     """Why a candidate can no longer be faster by the rule, while ``left`` kinds have not run. None while it can.
 
-    ``kinds`` has best_s and candidate_s of each kind that has run, in the order of the runs.
+    ``kinds`` has best_runs and candidate_runs of each kind that has run, in the order of the runs.
     """
-    gains = [1 - row["candidate_s"] / row["best_s"] for row in kinds]
+    gains = [1 - np.exp(change(row)) for row in kinds]
     if gains[-1] < -rule.worst_kind:
         return f"a kind is more than {rule.worst_kind:.0%} slower"
     most = min(0.99, max(rule.reach_floor, rule.reach_factor * max(gains)))
@@ -172,15 +178,16 @@ def hidden_report(result: dict, limits: Limits, arm: str = "candidate") -> list[
         if case["group"] != "hidden":
             continue
         row = rows.setdefault(kind_of(case), {"kind": kind_of(case), "size": size_of(case), "same": True, "worst": 0.0,
-                                              "best": [], "candidate": []})
+                                              "best_runs": [], "candidate_runs": []})
         row["same"] &= judged[candidate["case"]]["rule"] is not None
         if limits.steps:
             row["rule"] = judged[candidate["case"]]["rule"]
         row["worst"] = max(row["worst"], candidate["diff"]["worst"])
-        row["best"].append(best["seconds"])
-        row["candidate"].append(candidate["seconds"])
-    for row in rows.values():
-        row["best_s"], row["candidate_s"] = float(np.median(row.pop("best"))), float(np.median(row.pop("candidate")))
+        row["best_runs"].append(best["seconds"])
+        row["candidate_runs"].append(candidate["seconds"])
+    for row in rows.values():  # the geometric means, so that candidate_s / best_s is the mean change of the runs
+        row["best_s"], row["candidate_s"] = (float(np.exp(np.mean(np.log(row[key])))) for key in ("best_runs",
+                                                                                                 "candidate_runs"))
     return list(rows.values())
 
 
@@ -217,7 +224,7 @@ def decide(result: dict, limits: Limits, rule: Rule = Rule(), arm: str = "candid
             beyond = ", and its single steps do not pass the checks" if limits.steps else ""
             decision["reasons"].append(f"an image of a {name} case differs from its original{beyond}")
 
-    kinds = [{key: row[key] for key in ("kind", "size", "best_s", "candidate_s")}
+    kinds = [{key: row[key] for key in ("kind", "size", "best_s", "candidate_s", "best_runs", "candidate_runs")}
              for row in hidden_report(result, limits, arm)]
     decision["speed"] = speed(kinds, rule)
     decision["reasons"] += decision["speed"]["reasons"]

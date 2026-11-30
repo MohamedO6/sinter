@@ -16,8 +16,8 @@ LIMITS = Limits(mean=0.01, worst=0.5)
 
 
 def kinds(*times: tuple[float, float]) -> list[dict]:
-    return [{"kind": str(index + 1), "size": "96x96", "best_s": best, "candidate_s": candidate}
-            for index, (best, candidate) in enumerate(times)]
+    return [{"kind": str(index + 1), "size": "96x96", "best_s": best, "candidate_s": candidate, "best_runs": [best],
+             "candidate_runs": [candidate]} for index, (best, candidate) in enumerate(times)]
 
 
 def test_a_change_that_is_faster_on_average_is_faster():

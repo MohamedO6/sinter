@@ -32,7 +32,8 @@ A job is a JSON object, and the file holds one job or a list of jobs:
   repeats          how many times each case runs (originals). For a target with single steps, an originals run
                    also chains the single steps of each case once, stores the state before each step and the final
                    state, and compares the decode of the final state with the original image.
-  passes           how many times the hidden cases run (evaluate); more than one is for the final measurement
+  passes           how many times each hidden case runs (evaluate). Its runs follow each other, and the arm that goes
+                   first alternates, so that a drift over time moves both arms alike.
   load_timeout_s, generate_timeout_s
   release_memory   true to return cached GPU memory after each image, for a GPU that is too small for two arms
   caches           {arm name: {"read": [store keys], "write": store key}}: the compile caches of the arms
@@ -418,14 +419,18 @@ def stop_reason(job: dict, cases: list[Case], runs: dict[str, list[dict]], check
     candidate. None while it can."""
     rule = Rule(**job["stop"]["rule"])
     group = {case.id: case.group for case in cases}
-    pairs = [(best, candidate) for best, candidate in zip(runs["best"], runs["candidate"])
-             if group[candidate["case"]] == "hidden"]
+    pairs = {}  # the runs of each hidden case that has run, in the order of the cases
+    for best, candidate in zip(runs["best"], runs["candidate"]):
+        if group[candidate["case"]] == "hidden":
+            pairs.setdefault(candidate["case"], []).append((best, candidate))
     left = sum(case.group == "hidden" for case in cases) - len(pairs)
     if not left:
         return None
-    if why := differs(job, [pairs[-1][1]], list(checked)):
+    last = list(pairs.values())[-1]
+    if why := differs(job, [candidate for _, candidate in last], list(checked)):
         return why
-    return early_stop([{"best_s": best["seconds"], "candidate_s": candidate["seconds"]} for best, candidate in pairs],
+    return early_stop([{"best_runs": [best["seconds"] for best, _ in made],
+                        "candidate_runs": [candidate["seconds"] for _, candidate in made]} for made in pairs.values()],
                       left, rule)
 
 
@@ -481,10 +486,10 @@ def evaluate(job: dict, store, workdir: Path) -> dict:
                 for _ in range(job["practice_repeats"])]  # the cases that run as whole images, before any hidden case
     if job["stop"]:  # then kind by kind, the smallest image first; load_cases has put each practice case first
         rest = [case for case in cases if case not in practice]
-        order = practice + sorted(rest, key=lambda case: (case.kind not in job["quick"], case.width * case.height,
-                                                          case.kind))
+        rest = sorted(rest, key=lambda case: (case.kind not in job["quick"], case.width * case.height, case.kind))
     else:
-        order = practice + [case for case in cases if case.group == "hidden"] * job["passes"]
+        rest = [case for case in cases if case.group == "hidden"]
+    order = practice + [case for case in rest for _ in range(job["passes"] if case.group == "hidden" else 1)]
     checks = None if job["checks"] is None else CHECKS | job["checks"]
     checked = {arm.name: {} for arm in arms if checks and arm.name in checks["arms"]}
     held, pending, ended = {}, [], False  # images for the loop check; checks that run after the last image
@@ -545,11 +550,12 @@ def evaluate(job: dict, store, workdir: Path) -> dict:
                 why = DIFFERS + ", and its single-step checks did not finish"
             elif quick_done:
                 why = gate_reason(job, runs, list(checked.get("candidate", {}).values()))
-            else:
-                why = case.group == "hidden" and stop_reason(job, cases, runs,
-                                                             list(checked.get("candidate", {}).values()))
+            else:  # after the last run of a hidden case
+                why = case.group == "hidden" and timed_at[case.id] == position and stop_reason(
+                    job, cases, runs, list(checked.get("candidate", {}).values()))
             if why:
-                stopped = {"stage": "quick" if position < len(practice) else "full", "kinds": turns["hidden"],
+                done = len({case.id for case in order[:position + 1] if case.group == "hidden"})
+                stopped = {"stage": "quick" if position < len(practice) else "full", "kinds": done,
                            "of": sum(case.group == "hidden" for case in cases), "why": why}
                 break
     if checks:
