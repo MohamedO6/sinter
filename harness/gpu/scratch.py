@@ -3,13 +3,18 @@ load by the harness, no case, no comparison.
 
 The script runs under the same rules as the code under test in an arm (``harness.gpu.arm``): without the harness's
 secrets, and as an unprivileged user when the harness runs as root. Its working folder is a copy of the workspace,
-and the import paths of the target's code (``Target.import_paths``) and the harness are importable. Files that it
-writes to ``$SCRATCH_OUT`` come back, within limits. ``$WEIGHTS_DIR`` names the weights, where the box has them.
+and the import paths of the target's code (``Target.import_paths``) and the harness are importable. Its whole
+output comes back, up to ``LOG_BYTES`` of each stream, and so do the files that it writes to ``$SCRATCH_OUT``, within
+limits. ``$WEIGHTS_DIR`` names the weights, where the box has them.
 
 The request is a JSON file:
 
   target     the target, for its import paths
   code       the folder of the copy of the workspace
+  best       optional: the folder of the code of the current best, for ``$BEST_CODE``
+  gpu        optional: the GPU type of the campaign, whose limits a script checks against
+  practice   optional: a folder that holds the stored originals of the practice cases only (``harness.practice``)
+  originals  the store prefix of those originals in that folder
   script     the path of the script in that folder
   arguments  the script's arguments
   seconds    the time limit of the script
@@ -32,6 +37,7 @@ from harness.gpu.arm import HARNESS_ROOT, SECRET_PREFIXES, UNPRIVILEGED, tool_en
 
 STDOUT_CHARS = 8000  # the tail of stdout that comes back
 STDERR_CHARS = 4000
+LOG_BYTES = 4 << 20  # the end of each stream that comes back whole
 FILES = 20  # files from $SCRATCH_OUT that come back
 FILE_BYTES = 1 << 20  # in all
 
@@ -66,6 +72,9 @@ def run(request: dict) -> dict:
         env |= {"PYTHONPATH": os.pathsep.join(paths), "HOME": str(home), "TMPDIR": str(home),
                 "SCRATCH_OUT": str(out), "PYTHONUNBUFFERED": "1", "PYTHONDONTWRITEBYTECODE": "1"}
         env |= tool_env(home)
+        named = {"SCRATCH_TARGET": "target", "SCRATCH_GPU": "gpu", "BEST_CODE": "best", "PRACTICE_STORE": "practice",
+                 "PRACTICE_ORIGINALS": "originals"}
+        env |= {variable: request[field] for variable, field in named.items() if request.get(field)}
         identity = {}
         if os.geteuid() == 0:  # as root, the script runs as a user that cannot read the harness's files
             for folder in (out, home):
@@ -92,7 +101,9 @@ def run(request: dict) -> dict:
         result = {"exit_code": exit_code, "timed_out": timed_out, "seconds": seconds,
                   "stdout": tail(stdout, STDOUT_CHARS), "stderr": tail(stderr, STDERR_CHARS),
                   "stdout_bytes": stdout.stat().st_size, "stderr_bytes": stderr.stat().st_size,
-                  "files": files, "skipped_files": skipped}
+                  "files": files, "skipped_files": skipped,
+                  "logs": {name: base64.b64encode(path.read_bytes()[-LOG_BYTES:]).decode()
+                           for name, path in (("stdout", stdout), ("stderr", stderr))}}
         if not request.get("home"):
             shutil.rmtree(home, ignore_errors=True)
     return result

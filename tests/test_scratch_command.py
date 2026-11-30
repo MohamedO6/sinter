@@ -31,7 +31,6 @@ SCRIPTS = {"probe.py": "import os, sys, pathlib, fakemodel\nprint('steps', fakem
 @pytest.fixture
 def priced(monkeypatch):
     monkeypatch.setattr("harness.campaign.SCRATCH_SECONDS", 2)
-    monkeypatch.setattr("harness.campaign.SCRATCH_RUNS_PER_ITERATION", 5)
     monkeypatch.setitem(GPU_DOLLARS_PER_SECOND, "cpu", 0.01)
 
 
@@ -47,41 +46,43 @@ def test_scratch_runs_return_their_output_and_the_iteration_goes_on(campaign, tm
         "out['missing'] = run('.harness/bin/scratch', 'scratch/none.py')",
         "out['probe'] = run('.harness/bin/scratch', 'scratch/probe.py', 'x')",
         "out['file'] = pathlib.Path('.harness/scratch/1/timings.txt').read_text()",
+        "out['log'] = pathlib.Path('.harness/scratch/1.stdout').read_text()",
         "out['broken'] = run('.harness/bin/scratch', 'scratch/broken.py')",
         "out['slow'] = run('.harness/bin/scratch', 'scratch/slow.py')",
         f"out['spy'] = run('.harness/bin/scratch', 'scratch/spy.py', {str(hidden)!r}, 'fakemodel.py')",
         "out['probe2'] = run('.harness/bin/scratch', 'scratch/probe.py')",
-        "out['over'] = run('.harness/bin/scratch', 'scratch/probe.py')",
+        "out['third'] = run('.harness/bin/scratch', 'scratch/probe.py')",
         f"edit({FAST[0]!r}, {FAST[1]!r})",
         "out['tested'] = run('.harness/bin/test', '1', 'compute each row once')",
         "out['after'] = run('.harness/bin/scratch', 'scratch/probe.py')"]))
     assert "No script scratch/none.py" in report["missing"]
     assert report["probe"].startswith("Exit code 0.") and "steps 8 ['x']" in report["probe"]
-    assert report["file"] == "42 ms" and "Scratch runs left in this iteration: 4." in report["probe"]
+    assert report["file"] == "42 ms" and report["log"] == "steps 8 ['x']\n"
     assert report["broken"].startswith("Exit code 1.") and "ValueError: the kernel is wrong" in report["broken"]
+    assert "--- stderr, all of it in .harness/scratch/2.stderr ---" in report["broken"]
     assert "stopped at the time limit of 2 s" in report["slow"] and "started" in report["slow"]
     assert "4471" not in report["spy"] and "read fakemodel.py" in report["spy"]
     if os.geteuid() == 0:  # only then does the script run as another user
         assert "\n65534 []" in report["spy"]
         assert f"cannot read {hidden} PermissionError" in report["spy"]
-    assert "used its 5 scratch runs" in report["over"]
+    assert report["third"].startswith("Exit code 0.")  # an iteration has no cap on scratch runs
     assert "Verdict: kept." in report["tested"] and "This iteration is over" in report["after"]
 
     (record,) = attempts(campaign.store, "fake")
     assert "scratch" not in campaign.store.get(f"attempts/fake/{record['id']}/change.diff").decode()
     state, spent = campaign.state, [entry for entry in spend(campaign.store) if entry["what"][0].startswith("scratch/")]
-    assert state["scratch_runs"] == 5 and len(spent) == 5 and state["scratch_seconds"] >= 2
+    assert state["scratch_runs"] == 6 and len(spent) == 6 and state["scratch_seconds"] >= 2
     assert state["scratch_dollars"] == pytest.approx(sum(entry["dollars"] for entry in spent))
     assert state["gpu_dollars"] == pytest.approx(state["scratch_dollars"])  # the evaluations here cost nothing
     stored = [json.loads(campaign.store.get(key)) for key in campaign.store.keys("scratch/fake/")]
-    assert sorted(entry["exit_code"] for entry in stored) == [-9, 0, 0, 0, 1]
+    assert sorted(entry["exit_code"] for entry in stored) == [-9, 0, 0, 0, 0, 1]
     assert (campaign.workspace / ".harness" / "scratch" / "1" / "timings.txt").exists()
     text = campaign_report.text(campaign_report.load(campaign.store, "fake-1"))
-    assert f"SCRATCH  5 runs, {state['scratch_seconds']:.0f} s of GPU, ${state['scratch_dollars']:.2f}" in text
+    assert f"SCRATCH  6 runs, {state['scratch_seconds']:.0f} s of GPU, ${state['scratch_dollars']:.2f}" in text
     assert f"scratch runs {state['scratch_seconds']:.0f} s" in text
     assert "TESTS    0 quick only" in text and "1 ran all kinds" in text  # scratch runs are no tests
     main(["status", "--campaign", "fake-1", "--local", "--store", str(campaign.store.root)])
-    assert f"scratch runs: 5, ${state['scratch_dollars']:.2f} of the GPU cost" in capsys.readouterr().out
+    assert f"scratch runs: 6, ${state['scratch_dollars']:.2f} of the GPU cost" in capsys.readouterr().out
     campaign.iteration(arguments=[sys.executable, "-c", "print('{}')"])  # the next iteration starts with none
     assert not (campaign.workspace / ".harness" / "scratch").exists()
 
@@ -99,3 +100,13 @@ def test_the_scripts_folder_is_ignored_by_git(campaign):
     (campaign.workspace / "scratch").mkdir()
     (campaign.workspace / "scratch" / "probe.py").write_text("print('ran')\n")
     assert workspace.is_clean(campaign.workspace)
+
+
+def test_a_script_has_the_code_of_the_current_best_next_to_its_copy(campaign, tmp_path):
+    compare = ("import os, pathlib\nbest = pathlib.Path(os.environ['BEST_CODE'])\n"
+               "print(best == pathlib.Path('..', 'best').resolve(), (best / 'fakemodel.py').read_text() == "
+               "pathlib.Path('fakemodel.py').read_text())\n")
+    report = scripted(campaign, tmp_path, f"pathlib.Path('scratch').mkdir()\npathlib.Path('scratch/best.py')"
+                      f".write_text({compare!r})\nout['same'] = run('.harness/bin/scratch', 'scratch/best.py')\n"
+                      f"edit({FAST[0]!r}, {FAST[1]!r})\nout['edited'] = run('.harness/bin/scratch', 'scratch/best.py')")
+    assert "True True" in report["same"] and "True False" in report["edited"]

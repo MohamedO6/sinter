@@ -22,9 +22,9 @@ from pathlib import Path
 from harness import agent, kb, strategy, workspace
 from harness.adapter import practice_cases
 from harness.briefing import briefing, strategy_briefing
-from harness.config import (HANDOFF_CHARS, HANDOFFS_SHOWN, PROJECT_MISSES, QUICK_REPEATS, SCRATCH_RUNS_PER_ITERATION,
-                            SCRATCH_SECONDS, STEPS_PER_PROJECT, STRATEGY_EVERY, TESTS_PER_ITERATION)
-from harness.evaluation import evaluation_job, limits, read_result
+from harness.config import (HANDOFF_CHARS, HANDOFFS_SHOWN, PROJECT_MISSES, QUICK_REPEATS, SCRATCH_SECONDS,
+                            STEPS_PER_PROJECT, STRATEGY_EVERY, TESTS_PER_ITERATION)
+from harness.evaluation import base_job, evaluation_job, limits, read_result
 from harness.profiler import comparison, profile_job, read_profile, read_test_profiles, summary
 from harness.records import attempts, new_id, record_spend, write_attempt
 from harness.store import open_store
@@ -589,8 +589,6 @@ class Campaign:
             return OVER, 1
         if not arguments:
             return "Name a script: .harness/bin/scratch <script.py> [arguments].", 1
-        if self.scripts >= SCRATCH_RUNS_PER_ITERATION:
-            return f"This iteration has used its {SCRATCH_RUNS_PER_ITERATION} scratch runs.", 1
         with scratch() as work:
             code = workspace.snapshot(self.workspace, Path(work) / "code").resolve()
             scripts = self.workspace / workspace.SCRATCH
@@ -602,38 +600,47 @@ class Campaign:
                         "from the top of the folder."), 1
             self.scripts += 1
             out = f"scratch/{self.state['target']}/{new_id()}"
+            best = workspace.export(self.workspace, self.state["best"], Path(work) / "best")
+            # The script reads the practice part of the originals.
+            originals = base_job(self.state["target"], self.runner.gpu)["originals"]
             result, run = self.runner.scratch({"target": self.state["target"], "campaign": self.state["id"],
-                                               "code": str(code),
+                                               "code": str(code), "best": str(best), "gpu": self.runner.gpu,
+                                               "originals": originals,
                                                "script": str(script.relative_to(code)), "arguments": arguments[1:],
                                                "seconds": SCRATCH_SECONDS})
         self.charge_scratch(run, out, ran=True)
         self.store.put(f"{out}/result.json", json.dumps(
             {"campaign": self.state["id"], "iteration": self.state["iterations"] + 1, "arguments": arguments,
              "paid_seconds": run.seconds, "dollars": run.dollars}
-            | {key: value for key, value in result.items() if key != "files"}, indent=1).encode())
+            | {key: value for key, value in result.items() if key not in ("files", "logs")}, indent=1).encode())
         return self.script_answer(result, run)
 
     def script_answer(self, result: dict, run) -> tuple[str, int]:
-        left = f"Scratch runs left in this iteration: {SCRATCH_RUNS_PER_ITERATION - self.scripts}."
         if "harness_error" in result:
-            return f"The harness failed: {result['harness_error']}\nThis is not a fault of your script. {left}", 1
+            return f"The harness failed: {result['harness_error']}\nThis is not a fault of your script.", 1
         stopped = f", stopped at the time limit of {SCRATCH_SECONDS} s" if result["timed_out"] else ""
         text = [f"Exit code {result['exit_code']}{stopped}. The script ran {result['seconds']:.1f} s. GPU time paid: "
-                f"{run.seconds:.0f} s, ${run.dollars:.3f}. {left}"]
+                f"{run.seconds:.0f} s, ${run.dollars:.3f}."]
+        runs = self.workspace / workspace.PRIVATE / "scratch"
+        runs.mkdir(parents=True, exist_ok=True)
         for stream in ("stdout", "stderr"):
             shown, size = result[stream], result[f"{stream}_bytes"]
+            log = runs / f"{self.scripts}.{stream}"
+            log.write_bytes(base64.b64decode(result["logs"][stream]))
+            whole = "all of it" if log.stat().st_size == size else f"its last {log.stat().st_size} bytes"
             cut = f" (the last {len(shown)} characters of {size} bytes)" if len(shown.encode()) < size else ""
-            text.append(f"--- {stream}{cut} ---\n{shown}" if size else f"--- {stream}: empty ---")
+            text.append(f"--- {stream}{cut}, {whole} in {log.relative_to(self.workspace)} ---\n{shown}" if size
+                        else f"--- {stream}: empty ---")
         if result["files"]:
-            folder = self.workspace / workspace.PRIVATE / "scratch" / str(self.scripts)
+            folder = runs / str(self.scripts)
             for name, data in result["files"].items():
                 path = (folder / name).resolve()
                 if path.is_relative_to(folder.resolve()):
                     path.parent.mkdir(parents=True, exist_ok=True)
                     path.write_bytes(base64.b64decode(data))
-            agent.give(self.workspace)
             text.append(f"Files from $SCRATCH_OUT are in {folder.relative_to(self.workspace)}/: "
                         + ", ".join(result["files"]))
+        agent.give(self.workspace)
         if result["skipped_files"]:
             text.append("Files over the limit, not returned: " + ", ".join(result["skipped_files"]))
         return "\n".join(text), 0 if result["exit_code"] == 0 else 1

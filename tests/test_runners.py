@@ -67,8 +67,8 @@ def test_each_script_has_a_sandbox_of_its_own_with_the_campaigns_home_and_no_net
     monkeypatch.setattr(runner, "image", lambda: "image")
     monkeypatch.setattr("harness.runners.runtime", lambda target: {})  # the fake target has no image
     (tmp_path / "try.py").write_text("print(1)\n")
-    request = {"target": "fake", "campaign": "fake-1", "code": str(tmp_path), "script": "try.py", "arguments": [],
-               "seconds": 30}
+    request = {"target": "fake", "campaign": "fake-1", "code": str(tmp_path), "best": str(tmp_path),
+               "script": "try.py", "arguments": [], "seconds": 30}
     for _ in range(2):
         result, paid = runner.scratch(request)
         assert result["exit_code"] == 0 and paid.seconds > 0 and paid.gpu == "L40S"
@@ -80,6 +80,9 @@ def test_each_script_has_a_sandbox_of_its_own_with_the_campaigns_home_and_no_net
     command = made[1].commands[-1][-1]  # the home comes from the volume first and goes back to it last
     assert command.index(RESTORE_HOME) < command.index("harness.gpu.scratch") < command.index(SAVE_HOME)
     assert command.endswith("sync /scratch/kept; }")
+    sent = json.loads(made[1].files["/scratch/run/request.json"])
+    assert sent["code"] == "/scratch/run/code" and sent["best"] == "/scratch/run/best"  # the best is next to the code
+    assert "tar -xf /scratch/run/best.tar -C /scratch/run/best" in command
 
 
 def test_a_sandbox_that_fails_is_ended_and_paid(tmp_path, monkeypatch):
