@@ -600,8 +600,9 @@ class Campaign:
                         "from the top of the folder."), 1
             self.scripts += 1
             out = f"scratch/{self.state['target']}/{new_id()}"
+            best = workspace.export(self.workspace, self.state["best"], Path(work) / "best")
             result, run = self.runner.scratch({"target": self.state["target"], "campaign": self.state["id"],
-                                               "code": str(code),
+                                               "code": str(code), "best": str(best),
                                                "script": str(script.relative_to(code)), "arguments": arguments[1:],
                                                "seconds": SCRATCH_SECONDS})
         self.charge_scratch(run, out, ran=True)

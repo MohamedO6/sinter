@@ -11,6 +11,7 @@ The request is a JSON file:
 
   target     the target, for its import paths
   code       the folder of the copy of the workspace
+  best       optional: the folder of the code of the current best, for ``$BEST_CODE``
   script     the path of the script in that folder
   arguments  the script's arguments
   seconds    the time limit of the script
@@ -68,6 +69,7 @@ def run(request: dict) -> dict:
         env |= {"PYTHONPATH": os.pathsep.join(paths), "HOME": str(home), "TMPDIR": str(home),
                 "SCRATCH_OUT": str(out), "PYTHONUNBUFFERED": "1", "PYTHONDONTWRITEBYTECODE": "1"}
         env |= tool_env(home)
+        env |= {"BEST_CODE": request["best"]} if request.get("best") else {}
         identity = {}
         if os.geteuid() == 0:  # as root, the script runs as a user that cannot read the harness's files
             for folder in (out, home):

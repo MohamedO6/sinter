@@ -286,12 +286,16 @@ class ModalRunner:
 
     def run_in_box(self, box, request: dict) -> dict:
         path = "/scratch/run"
-        box.filesystem.write_bytes(tar_bytes(Path(request["code"])), f"{path}/code.tar")
-        box.filesystem.write_text(json.dumps(request | {"code": f"{path}/code", "home": "/scratch/home"}),
-                                  f"{path}/request.json")
-        process = box.exec("bash", "-c", f"rm -rf {path}/code && mkdir {path}/code && tar -xf {path}/code.tar -C "
-                           f"{path}/code && {RESTORE_HOME} && cd /scratch/harness && python -m harness.gpu.scratch "
-                           f"{path}/request.json; {SAVE_HOME}", timeout=int(request["seconds"]) + 600)
+        folders = {name: request[name] for name in ("code", "best") if request.get(name)}
+        unpack = []
+        for name, folder in folders.items():
+            box.filesystem.write_bytes(tar_bytes(Path(folder)), f"{path}/{name}.tar")
+            unpack.append(f"rm -rf {path}/{name} && mkdir {path}/{name} && tar -xf {path}/{name}.tar -C {path}/{name}")
+        remote = request | {name: f"{path}/{name}" for name in folders} | {"home": "/scratch/home"}
+        box.filesystem.write_text(json.dumps(remote), f"{path}/request.json")
+        process = box.exec("bash", "-c", " && ".join([*unpack, RESTORE_HOME]) + " && cd /scratch/harness && "
+                           f"python -m harness.gpu.scratch {path}/request.json; {SAVE_HOME}",
+                           timeout=int(request["seconds"]) + 600)
         lines = process.stdout.read().strip().splitlines()
         process.wait()
         if not lines:

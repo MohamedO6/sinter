@@ -100,3 +100,13 @@ def test_the_scripts_folder_is_ignored_by_git(campaign):
     (campaign.workspace / "scratch").mkdir()
     (campaign.workspace / "scratch" / "probe.py").write_text("print('ran')\n")
     assert workspace.is_clean(campaign.workspace)
+
+
+def test_a_script_has_the_code_of_the_current_best_next_to_its_copy(campaign, tmp_path):
+    compare = ("import os, pathlib\nbest = pathlib.Path(os.environ['BEST_CODE'])\n"
+               "print(best == pathlib.Path('..', 'best').resolve(), (best / 'fakemodel.py').read_text() == "
+               "pathlib.Path('fakemodel.py').read_text())\n")
+    report = scripted(campaign, tmp_path, f"pathlib.Path('scratch').mkdir()\npathlib.Path('scratch/best.py')"
+                      f".write_text({compare!r})\nout['same'] = run('.harness/bin/scratch', 'scratch/best.py')\n"
+                      f"edit({FAST[0]!r}, {FAST[1]!r})\nout['edited'] = run('.harness/bin/scratch', 'scratch/best.py')")
+    assert "True True" in report["same"] and "True False" in report["edited"]
