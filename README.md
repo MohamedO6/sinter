@@ -133,6 +133,7 @@ The agent works in the `workspace/` folder of the campaign. Its briefing is also
 
 ## Where things live
 
+- Features of the harness, and the ones it removed: [`FEATURES.md`](FEATURES.md).
 - Bugs and future features: GitHub issues.
 - Run results: S3.
 - Notes and specs: Notion.
