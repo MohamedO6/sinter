@@ -158,6 +158,7 @@ def test_another_machine_continues_a_campaign_from_the_store(campaign, tmp_path,
     other = Campaign(tmp_path / "elsewhere" / "fake-1", campaign.runner)
     assert other.state["best"] == campaign.state["best"] == workspace.head(other.workspace)
     assert workspace.is_clean(other.workspace) and (other.workspace / ".harness" / "bin" / "test").exists()
+    assert (other.workspace / ".harness" / "bench.py").read_text().startswith('"""')
     other.iteration(arguments=[sys.executable, "-c", "print('{}')"])
     stored = json.loads(campaign.store.get("campaigns/fake-1/state.json"))
     assert stored["iterations"] == 2 and stored["streak"] == 1 and stored["kept"] == 1

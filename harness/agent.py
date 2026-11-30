@@ -47,6 +47,8 @@ def install_commands(workspace: Path) -> None:
     # settings in the home folder. So the agent gets a git that reads none of them.
     (home / "bin" / "git").write_text('#!/bin/sh\nGIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 exec git "$@"\n')
     (home / "bin" / "git").chmod(0o755)
+    # The module that a scratch script imports, to read: the agent's machine does not have the harness.
+    shutil.copy(Path(__file__).parent / "gpu" / "bench.py", home / "bench.py")
 
 
 def settings(workspace: Path) -> dict:

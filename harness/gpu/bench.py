@@ -79,9 +79,10 @@ def load(folder: str | Path = ".", worker: bool = False, name: str | None = None
     return arm
 
 
-def cases(kinds: list[str] | None = None) -> list[Case]:
-    """The practice cases, of the kinds given or of every kind."""
-    return [case for case in practice_cases(target()) if kinds is None or case.kind in kinds]
+def cases(kinds: list[str | int] | None = None) -> list[Case]:
+    """The practice cases, of the kinds given (names or numbers) or of every kind."""
+    wanted = None if kinds is None else {str(kind) for kind in kinds}
+    return [case for case in practice_cases(target()) if wanted is None or case.kind in wanted]
 
 
 def limits() -> Limits:

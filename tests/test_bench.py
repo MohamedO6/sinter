@@ -10,7 +10,7 @@ from harness.runners import LocalRunner
 CHECK = '''import json, os
 from harness.gpu import bench
 
-case = bench.cases(["2"])[0]
+case = bench.cases([2])[0]
 out = {}
 for name, folder, worker in (("mine", ".", False), ("other", os.environ["BEST_CODE"], True)):
     code = bench.load(folder, worker=worker)

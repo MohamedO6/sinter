@@ -162,6 +162,7 @@ only `test` can keep a change. What a script has:
   scripts in `scratch/`. Git ignores that folder, so a test never commits them.
 - `$BEST_CODE`, the folder `../best`: the files of the current best.
 - `harness.gpu.bench`: the code of a test, with the limits of a test, against the originals of the practice cases.
+  Its source is the file `.harness/bench.py`; it imports only inside a scratch run.
   - `bench.load(folder=".", worker=False)` loads one version of the code as a test does. It loads in the script's
     process, where the script can replace a function of the code, or with `worker=True` in a process of its own, as
     an arm of a test runs, with a home folder of its own that does not last. Two versions of the same modules load
