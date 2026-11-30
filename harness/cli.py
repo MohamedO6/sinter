@@ -240,7 +240,7 @@ def start_on_host(args) -> None:
     for name, value in (("--store", args.store), ("--model", args.model), ("--max-iterations", args.max_iterations),
                         ("--message", args.message if args.resume else None)):
         passed += [name, str(value)] if value is not None else []
-    sandbox = hosts.HOSTS[args.host](state["id"], passed, state["caps"]["hours"])
+    sandbox = hosts.HOSTS[args.host](state["id"], passed, state["caps"]["hours"], state["target"])
     print(f"campaign {state['id']} runs in the sandbox {sandbox}. This machine can go offline.")
     print(f"harness status --campaign {state['id']}\nharness stop --campaign {state['id']}")
 
