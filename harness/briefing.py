@@ -47,11 +47,9 @@ change too large for one iteration, open the project now, in this iteration, and
 # How to choose a change
 
 1. Start from the profile on this page. Find where this model spends its time, and think of a change for that.
-2. Then use `.harness/bin/kb` and the web. The techniques page lists what other people tried on other models and
-   GPUs, and most of its entries have no measurement on this model. Treat it as a list of leads. The best change
-   may be one that no page names. The knowledge base is a snapshot, and it has no page on how others run this
-   model: what its maker, the GPU vendor and other groups have published about running this model fast on this
-   GPU, and the source of their implementations, is only on the web.
+2. Then use `.harness/bin/kb` and the web. The best change may be one that no page names. The knowledge base is a
+   snapshot, and it has no page on how others run this model: what its maker, the GPU vendor and other groups have
+   published about running this model fast on this GPU, and the source of their implementations, is only on the web.
 3. Look at the attempts so far. If they are all of one kind, try a different kind.
 4. Small edits that gain about 1% run out. A change that removes a large share of the time may need several
    iterations: see the section on projects below.

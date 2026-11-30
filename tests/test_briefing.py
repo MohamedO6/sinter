@@ -7,8 +7,8 @@ def test_the_briefing_names_the_pinned_packages():
     assert "{packages}" in INSTRUCTIONS and "{hosts}" in INSTRUCTIONS
 
 
-def test_the_briefing_puts_the_profile_before_the_techniques_page():
-    assert INSTRUCTIONS.index("Start from the profile") < INSTRUCTIONS.index("The techniques page")
+def test_the_briefing_puts_the_profile_before_the_knowledge_base():
+    assert INSTRUCTIONS.index("Start from the profile") < INSTRUCTIONS.index("Then use `.harness/bin/kb`")
 
 
 def test_the_message_of_the_campaign_is_in_the_briefing():
