@@ -33,7 +33,7 @@ unknown = run(".harness/bin/test", "9", "a hypothesis")
 diff = run(".harness/bin/git", "diff", "--stat")
 no_hypothesis = run(".harness/bin/test")
 tested = run(".harness/bin/test", {kind!r}, {subject!r})
-run(".harness/bin/note", "the row loop ran four times")
+run(".harness/bin/note", "the row loop ran four times. " + "x" * 5000)
 again = run(".harness/bin/test", "another hypothesis")
 print(json.dumps({{"total_cost_usd": 0.25, "unknown": unknown, "tested": tested, "again": again, "diff": diff, "no_hypothesis": no_hypothesis}}))
 '''
@@ -73,7 +73,7 @@ def test_a_good_change_is_kept_and_profiled(campaign, tmp_path):
     assert state["best"] == workspace.head(campaign.workspace) != state["base"]
     assert state["streak"] == 0 and state["kept"] == 1 and state["agent_dollars"] == 0.25 and state["profile"]
     assert record["verdict"] == "kept" and record["hypothesis"] == "compute each row once"
-    assert record["special_note"] == "the row loop ran four times" and record["parent"] == state["base"]
+    assert record["special_note"] == "the row loop ran four times. " + "x" * 5000 and record["parent"] == state["base"]
     assert "if True" in campaign.store.get(f"attempts/fake/{record['id']}/change.diff").decode()
     assert "kind 1, 96x96" in campaign.answer({"command": "kb", "arguments": ["profile", record["id"]]})[0]
     assert "No profile" in campaign.answer({"command": "kb", "arguments": ["profile", "../x"]})[0]
@@ -542,13 +542,13 @@ def test_a_handoff_or_else_the_closing_message_reaches_the_next_briefings(campai
     campaign.state["caps"]["max_failures_in_a_row"] = 10
     wrote = scripted(campaign, tmp_path, "out['empty'] = run('.harness/bin/handoff')\n"
                      "out['saved'] = run('.harness/bin/handoff', 'the row loop is the cost; do not retry the cache')")
-    assert "at most 2000 characters" in wrote["empty"] and "handoff is saved" in wrote["saved"]
+    assert "Give the note" in wrote["empty"] and "handoff is saved" in wrote["saved"]
     closing = json.dumps({"total_cost_usd": 0.0, "result": "I would fuse the blur next. " * 200})
     campaign.iteration(arguments=[sys.executable, "-c", f"print({closing!r})"])  # no handoff: its closing message
     page = (campaign.folder / "sessions" / "002.briefing.md").read_text()
     assert "# Handoffs from the last iterations" in page and "do not retry the cache" in page
     (second,) = [entry for entry in campaign.state["handoffs"] if entry["iteration"] == 2]
-    assert second["by"] == "closing message" and len(second["text"]) == 2000 and second["text"].endswith("...")
+    assert second["by"] == "closing message" and second["text"] == ("I would fuse the blur next. " * 200).strip()
     campaign.iteration(arguments=[sys.executable, "-c", "print('{}')"])
     page = (campaign.folder / "sessions" / "003.briefing.md").read_text()
     assert page.index("## Iteration 2 (its closing message") < page.index("## Iteration 1\n")

@@ -22,7 +22,7 @@ from pathlib import Path
 from harness import agent, kb, strategy, workspace
 from harness.adapter import practice_cases
 from harness.briefing import briefing, strategy_briefing
-from harness.config import (HANDOFF_CHARS, HANDOFFS_SHOWN, PROJECT_MISSES, QUICK_REPEATS, SCRATCH_SECONDS,
+from harness.config import (HANDOFFS_SHOWN, PROJECT_MISSES, QUICK_REPEATS, SCRATCH_SECONDS,
                             STEPS_PER_PROJECT, STRATEGY_EVERY, TESTS_PER_ITERATION, TIMED_PASSES)
 from harness.evaluation import base_job, evaluation_job, limits, read_result
 from harness.profiler import comparison, kinds_table, profile_job, read_profiles, read_test_profiles, summary
@@ -298,8 +298,8 @@ class Campaign:
     def write_handoff(self, arguments: list[str]) -> tuple[str, int]:
         """Keeps the agent's note for the next session. A second note replaces the first."""
         text = " ".join(arguments).strip()
-        if not text or len(text) > HANDOFF_CHARS:
-            return f'Give the note in at most {HANDOFF_CHARS} characters: .harness/bin/handoff "<text>".', 1
+        if not text:
+            return 'Give the note: .harness/bin/handoff "<text>".', 1
         self.handoff = text
         return "The handoff is saved. The next session reads it first.", 0
 
@@ -309,11 +309,9 @@ class Campaign:
         if not self.handoff and report.get("is_error") and not self.tests and not self.strategy:
             return
         closing = " ".join(str(report.get("result") or "").split())
-        if len(closing) > HANDOFF_CHARS:
-            closing = closing[:HANDOFF_CHARS - 3] + "..."
         entry = {"iteration": self.state["iterations"] + 1, "by": "agent" if self.handoff else "closing message",
                  "text": self.handoff or closing or "The session ended with no message."}
-        self.state["handoffs"] = (self.state.get("handoffs", []) + [entry])[-4 * HANDOFFS_SHOWN:]
+        self.state["handoffs"] = self.state.get("handoffs", []) + [entry]
 
     def handoffs(self) -> str:
         """The section of the briefing with the notes of the last iterations, newest first."""
@@ -671,8 +669,8 @@ class Campaign:
 
     def note(self, arguments: list[str]) -> tuple[str, int]:
         text = " ".join(arguments).strip()
-        if not self.submitted or not text or len(text) > 600:
-            return "A note needs an attempt from this iteration, and at most 600 characters of text.", 1
+        if not self.submitted or not text:
+            return 'A note needs an attempt from this iteration and a text: .harness/bin/note "<text>".', 1
         key = f"attempts/{self.state['target']}/{self.submitted}/record.json"
         self.store.put(key, json.dumps(json.loads(self.store.get(key)) | {"special_note": text}, indent=1).encode())
         return "The note is saved.", 0

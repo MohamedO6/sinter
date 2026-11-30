@@ -19,7 +19,6 @@ TIMED_PASSES = 4  # how many times the hidden case of each kind runs in each arm
 STEPS_PER_PROJECT = 15  # how many iterations one project may take; together they count as one failure
 PROJECT_MISSES = 3  # a project whose steps end this many times in a row with no correct checkpoint is closed
 HANDOFFS_SHOWN = 5  # the handoff notes of this many recent iterations are in the briefing
-HANDOFF_CHARS = 2000  # the longest handoff note, and the cut of a closing message that stands in for one
 STRATEGY_EVERY = 5  # after this many failures in a row, and once at the start from an earlier best: a strategy session
 SCRATCH_SECONDS = 900  # the time limit of one script; its GPU time counts toward the GPU budget
 AWS_KEYS = ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_DEFAULT_REGION")
