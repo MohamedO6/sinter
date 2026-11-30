@@ -39,7 +39,32 @@ def load_summary(profile: dict) -> str:
     return "\n".join(lines)
 
 
-def summary(profile: dict) -> str:
+def read_profiles(store, prefix: str, first_kind: str = "") -> dict[str, dict]:
+    """The profiles of one set, by kind, in the order of the kinds. A set that an earlier version of the harness made
+    is one ``profile.json``, of ``first_kind``."""
+    if store.exists(f"{prefix}/profile.json"):
+        profile = json.loads(store.get(f"{prefix}/profile.json"))
+        return {str(profile.get("kind") or first_kind): profile}
+    found = {key.rsplit("/", 1)[1].removesuffix(".json"): json.loads(store.get(key))
+             for key in store.keys(f"{prefix}/") if key.endswith(".json")}
+    return dict(sorted(found.items(), key=lambda item: (not item[0].isdigit(), int(item[0] or 0)
+                                                         if item[0].isdigit() else 0, item[0])))
+
+
+def kinds_table(profiles: dict[str, dict]) -> str:
+    """One line for each kind: the time of its profiled image, per megapixel too, and how busy the GPU is."""
+    lines = [f"{'kind':<6}{'size':<11}{'seconds':>9}{'s per MP':>10}{'GPU busy':>10}"]
+    for kind, profile in profiles.items():
+        total, pixels = profile["total_seconds"], profile["width"] * profile["height"] / 1e6
+        busy = f"{profile['gpu_busy_seconds'] / total:.0%}" if "gpu_busy_seconds" in profile and total else ""
+        size = f"{profile['width']}x{profile['height']}"
+        lines.append(f"{kind:<6}{size:<11}{total:>9.3f}{total / pixels:>10.3f}{busy:>10}")
+    return "\n".join(lines)
+
+
+def summary(profile: dict, top: int | None = TOP) -> str:
+    """The profile of one image. With ``top`` None: every row by its whole name, and the time of each occurrence of
+    a stage."""
     total = profile["total_seconds"]
     lines = [f"One image, {profile.get('width')}x{profile.get('height')}, on {profile.get('device')}: "
              f"{total:.3f} s, peak GPU memory {profile.get('peak_memory_bytes', 0) / 2**30:.1f} GiB"]
@@ -53,21 +78,26 @@ def summary(profile: dict) -> str:
             and stage["seconds"] else ""
         each = stage.get("each_seconds")
         times = f"  {len(each)} times, {min(each):.4f} to {max(each):.4f} s each" if each else ""
+        if each and top is None:
+            times = f"  {len(each)} times: " + ", ".join(f"{seconds:.4f}" for seconds in each)
         lines.append(f"{stage['name']:<16}{stage['seconds']:>9.3f}{share:>8}{busy:>10}{times}")
-    for title, key in (("Top operations by GPU time", "operations"), ("Top GPU kernels", "kernels")):
+    titles = (("Top operations by GPU time", "operations"), ("Top GPU kernels", "kernels")) if top else \
+        (("Operations by GPU time, with the stage of each", "operations"),
+         ("GPU kernels by GPU time, with the stage of each", "kernels"))
+    for title, key in titles:
         if profile.get(key):
             lines.append(f"{title}:")
             lines += [f"  {row['gpu_seconds']:>7.3f} s {row['gpu_seconds'] / total:>4.0%} {row['calls']:>6} calls  "
-                      f"{named(row)}" for row in profile[key][:TOP]]
+                      f"{named(row, top is None)}" for row in profile[key][:top]]
     if profile.get("idle_gaps"):
         gaps = ", ".join(f"{gap['seconds'] * 1000:.1f} ms at {gap['at_seconds']:.2f} s" for gap in profile["idle_gaps"])
         lines.append(f"Longest idle gaps: {gaps}")
     return "\n".join(lines)
 
 
-def named(row: dict) -> str:
+def named(row: dict, whole: bool = False) -> str:
     """The name of a row of operations or kernels, with its stage."""
-    return (f"[{row['stage']}] " if row.get("stage") else "") + row["name"][:SHOWN_CHARS]
+    return (f"[{row['stage']}] " if row.get("stage") else "") + (row["name"] if whole else row["name"][:SHOWN_CHARS])
 
 
 def read_test_profiles(store, out: str) -> dict[str, dict]:

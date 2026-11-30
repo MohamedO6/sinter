@@ -1,11 +1,14 @@
+import json
 import threading
 import time
 
 from harness.adapter import starting_code
 from harness.gpu.stacks import sampled
 from harness.gpu.torch_profile import busy_between, digest, merged
-from harness.profiler import comparison, load_profile_job, load_summary, profile_job, read_profile, summary
+from harness.profiler import (comparison, kinds_table, load_profile_job, load_summary, profile_job, read_profile,
+                              read_profiles, summary)
 from harness.runners import LocalRunner
+from harness.store import open_store
 
 
 def test_overlapping_intervals_merge():
@@ -14,11 +17,20 @@ def test_overlapping_intervals_merge():
     assert busy_between(busy, 2, 5.5) == 1.5
 
 
-def test_the_fake_model_gives_a_profile_summary(tmp_path):
+def test_the_fake_model_gives_a_profile_of_every_kind(tmp_path):
     runner = LocalRunner(str(tmp_path))
     runner.run([profile_job("fake", "cpu", "profiles/1", starting_code("fake"))])
-    text = summary(read_profile(str(tmp_path), "profiles/1"))
-    assert "8 times" in text and "100%" in text
+    profiles = read_profiles(open_store(str(tmp_path)), "profiles/1/profiles/best")
+    assert list(profiles) == ["1", "2", "3"] and profiles["2"]["width"] == 128
+    assert "8 times" in summary(profiles["1"]) and "100%" in summary(profiles["1"])
+    assert "8 times: " in summary(profiles["1"], top=None)
+    assert kinds_table(profiles).splitlines()[2].split() == ["2", "128x64", "0.026", "3.200"]
+
+
+def test_a_profile_of_an_earlier_version_is_one_file(tmp_path):
+    store = open_store(str(tmp_path))
+    store.put("profiles/old/profile.json", json.dumps({"total_seconds": 1.0, "stages": []}).encode())
+    assert list(read_profiles(store, "profiles/old", "1")) == ["1"]
 
 
 def test_a_gpu_profile_lists_operations_and_idle_time():

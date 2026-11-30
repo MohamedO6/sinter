@@ -75,7 +75,7 @@ change too large for one iteration, open the project now, in this iteration, and
   evaluation. See "Scratch runs" below.
 - `.harness/bin/git`: use it where you would use `git`, for example `.harness/bin/git diff`. Plain `git` fails in
   this sandbox, because it cannot read the settings in the home folder.
-- `.harness/bin/profile`: the profile of the current best.
+- `.harness/bin/profile`: the profiles of the best, as on this page.
 - `.harness/bin/kb index | show <page> | search <words> | attempts [<sql>] | diff <attempt id> | profile <test id>`:
   the knowledge base. `kb profile` shows the profiles of an earlier test again. Its id is in the answer of the test.
 - `.harness/bin/note "<text>"`: after a verdict, adds a special note to that attempt. See the rule below.
@@ -298,7 +298,7 @@ def briefing(state: dict, records: list[dict], profile: str, limits: Limits, rul
              "# The kinds of input\n\n" + kinds(state["target"]),
              "# Where things stand\n\n" + standing(state),
              *([plan] if plan else []),
-             "# Profile of the current best\n\n" + (profile or "No profile yet."),
+             "# Profiles of the best\n\n" + (profile or "No profile yet."),
              "# Attempts so far\n\n" + attempt_log(records),
              f"# The {state['gpu']} GPU\n\n" + fact_card(state["gpu"]),
              "# Knowledge base pages\n\n" + kb.index()]
@@ -352,7 +352,7 @@ attention implementation. A project gives one such change up to {project_steps} 
 
 - `.harness/bin/directions`: checks the list in `{file}` and stores it.
 - `.harness/bin/handoff "<text>"`: the note for the next session.
-- `.harness/bin/profile`: the profile of the current best.
+- `.harness/bin/profile`: the profiles of the best, as on this page.
 - `.harness/bin/kb index | show <page> | search <words> | attempts [<sql>] | diff <attempt id> | profile <test id>
   | strategy [<list>]`: the knowledge base. `kb strategy` shows the lists of earlier strategy sessions.
 - `.harness/bin/git`: use it where you would use `git`.
@@ -390,7 +390,7 @@ def strategy_briefing(state: dict, records: list[dict], profile: str, limits: Li
     parts = [page, *([earlier] if earlier else []),
              "# The kinds of input\n\n" + kinds(state["target"]),
              "# Where things stand\n\n" + standing(state),
-             "# Profile of the current best\n\n" + (profile or "No profile yet."),
+             "# Profiles of the best\n\n" + (profile or "No profile yet."),
              "# Attempts so far\n\n" + attempt_log(records),
              f"# The {state['gpu']} GPU\n\n" + fact_card(state["gpu"]),
              "# Knowledge base pages\n\n" + kb.index()]

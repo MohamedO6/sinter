@@ -28,6 +28,10 @@ A job is a JSON object, and the file holds one job or a list of jobs:
   profile          a kind (evaluate). After the last whole practice image and before any hidden case, each arm
                    makes one more image of the practice case of this kind, under the profiler. That image is not
                    timed and not compared. The profiles go to the store as ``profiles/<arm>.json``.
+  profile_kinds    an arm (evaluate). After the load and before any case, this arm makes one image of the practice
+                   case of every kind under the profiler, after a warm-up of its shape. The images are not timed and
+                   not compared. The profiles go to the store as ``profiles/<arm>/<kind>.json``. A profile job does
+                   the same for its one arm, and also writes the trace of the first kind.
   repeats          how many times each case runs (originals). For a target with single steps, an originals run
                    also chains the single steps of each case once, stores the state before each step and the final
                    state, and compares the decode of the final state with the original image.
@@ -92,7 +96,7 @@ from harness.checks import rule_b
 from harness.verdict import Rule, early_stop, outcomes
 
 DEFAULTS = {"groups": ["practice", "hidden"], "kinds": None, "practice_repeats": 1, "save_images": ["candidate"],
-            "short_warmup": [], "stop": None, "quick": [], "profile": None, "repeats": 2, "passes": 1,
+            "short_warmup": [], "stop": None, "quick": [], "profile": None, "profile_kinds": None, "repeats": 2, "passes": 1,
             "load_timeout_s": 600,
             "generate_timeout_s": 300, "release_memory": False, "caches": {}, "checks": None}
 # Every step is checked: the steps differ in how far a change of rounding moves them, and a test must not
@@ -388,6 +392,29 @@ def profile_arms(arms: list[Arm], case: Case, job: dict) -> tuple[dict, dict]:
     return profiles, errors
 
 
+def profile_kinds(arm: Arm, load: dict, job: dict, store, trace: Path | None = None) -> dict[str, str]:
+    """One profiled image of the practice case of every kind, each after a warm-up of its shape. The profiles go to
+    the store as ``profiles/<arm>/<kind>.json``, and ``trace`` gets the trace of the first kind. Returns the errors by
+    kind."""
+    errors = {}
+    for case in practice_cases(job["target"]):
+        with spent("profile"):
+            made = arm.request({"op": "warm", "case": asdict(case)}, job["generate_timeout_s"]) and arm.request(
+                {"op": "profile", "case": asdict(case), "trace": str(trace) if trace else None},
+                job["generate_timeout_s"])
+        trace = None
+        if made is None:  # the worker ended
+            errors[case.kind] = arm.error
+            break
+        if "failed" in made:
+            errors[case.kind] = made["failed"]
+            continue
+        made |= {"case": case.id, "kind": case.kind, "width": case.width, "height": case.height,
+                 "device": load["device"]}
+        store.put(f"{job['out']}/profiles/{arm.name}/{case.kind}.json", json.dumps(made, indent=1).encode())
+    return errors
+
+
 DIFFERS = "an image differs from its original"
 
 
@@ -466,6 +493,11 @@ def evaluate(job: dict, store, workdir: Path) -> dict:
     warmups = {arm.name: 0.0 for arm in arms}
     kept = {}  # the images to save. They are saved after the last run, so that the saving disturbs no timing.
     failed_in = {arm.name: None if load else "load" for arm, load in zip(arms, loaded)}
+    kind_errors = {}
+    for arm, load in zip(arms, loaded):
+        if arm.name == job["profile_kinds"] and load:
+            kind_errors = profile_kinds(arm, load, job, store)
+            failed_in[arm.name] = None if arm.status == "ok" else "practice"
     public_log_bytes, stopped, packed, turns, begun = {}, None, None, {"practice": 0, "hidden": 0}, {}
     profiles, profile_errors = {}, {}
     practice = [case for case in cases if case.group == "practice" and (not job["stop"] or case.kind in job["quick"])
@@ -565,6 +597,8 @@ def evaluate(job: dict, store, workdir: Path) -> dict:
             store.put(f"{job['out']}/profiles/{arm.name}.json", json.dumps(profile, indent=1).encode())
         if arm.name in profile_errors:
             result[arm.name]["profile_error"] = profile_errors[arm.name]
+        if arm.name == job["profile_kinds"] and kind_errors:
+            result[arm.name]["profile_kinds_errors"] = kind_errors
         if arm.name in checked:
             result[arm.name]["checks"] = {"seed": seed, "cases": sorted(checked[arm.name].values(),
                                                                         key=lambda record: timed_at[record["case"]])}
@@ -578,25 +612,21 @@ def evaluate(job: dict, store, workdir: Path) -> dict:
 
 
 def make_profile(job: dict, store, workdir: Path) -> dict:
-    """Profiles one image of the first practice case, after two images of warmup."""
+    """Profiles one image of the practice case of every kind, each after a warm-up of its shape."""
     (name, code), = job["arms"].items()
     arm = Arm(name, job["target"], Path(code), workdir)
     restore_caches([arm], job, store)
     load = arm.request({"op": "load"}, job["load_timeout_s"])
-    case = practice_cases(job["target"])[0]
-    for _ in range(2):
-        run_case(arm, case, job)
     trace = arm.out / "trace.json"
-    profile = arm.request({"op": "profile", "case": asdict(case), "trace": str(trace)}, job["generate_timeout_s"])
+    errors = profile_kinds(arm, load, job, store, trace) if load else {}
     arm.stop()
     save_caches([arm], job, store)
     store.put(f"{job['out']}/logs/{name}.log", arm.log_path.read_bytes())
-    if profile and "failed" not in profile:
-        profile |= {"case": case.id, "width": case.width, "height": case.height, "device": load["device"]}
-        store.put(f"{job['out']}/profile.json", json.dumps(profile, indent=1).encode())
     if trace.exists():
         store.put(f"{job['out']}/trace.json.gz", gzip.compress(trace.read_bytes()))
-    return {name: summary(arm, load, [], None if profile and "failed" not in profile else "practice", arm.log_size())}
+    made = bool(store.keys(f"{job['out']}/profiles/{name}/"))
+    return {name: summary(arm, load, [], None if made else "practice", arm.log_size())
+            | ({"profile_kinds_errors": errors} if errors else {})}
 
 
 def cache_files(arm: Arm) -> int:
