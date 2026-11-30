@@ -24,7 +24,7 @@ from harness.adapter import practice_cases
 from harness.briefing import briefing, strategy_briefing
 from harness.config import (HANDOFF_CHARS, HANDOFFS_SHOWN, PROJECT_MISSES, QUICK_REPEATS, SCRATCH_SECONDS,
                             STEPS_PER_PROJECT, STRATEGY_EVERY, TESTS_PER_ITERATION)
-from harness.evaluation import evaluation_job, limits, read_result
+from harness.evaluation import base_job, evaluation_job, limits, read_result
 from harness.profiler import comparison, profile_job, read_profile, read_test_profiles, summary
 from harness.records import attempts, new_id, record_spend, write_attempt
 from harness.store import open_store
@@ -601,8 +601,11 @@ class Campaign:
             self.scripts += 1
             out = f"scratch/{self.state['target']}/{new_id()}"
             best = workspace.export(self.workspace, self.state["best"], Path(work) / "best")
+            # The script reads the practice part of the originals.
+            originals = base_job(self.state["target"], self.runner.gpu)["originals"]
             result, run = self.runner.scratch({"target": self.state["target"], "campaign": self.state["id"],
-                                               "code": str(code), "best": str(best),
+                                               "code": str(code), "best": str(best), "gpu": self.runner.gpu,
+                                               "originals": originals,
                                                "script": str(script.relative_to(code)), "arguments": arguments[1:],
                                                "seconds": SCRATCH_SECONDS})
         self.charge_scratch(run, out, ran=True)

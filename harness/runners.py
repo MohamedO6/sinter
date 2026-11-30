@@ -4,7 +4,10 @@ A runner takes jobs for ``harness.gpu.evaluate``. The ``arms`` of a job name loc
 It also runs the agent's scripts (``harness.gpu.scratch``). Its ``scratch`` returns the result and the paid run, and
 the caller records the spend. The scripts of one campaign share a home folder that outlives their sandboxes: on Modal
 an archive on a volume of the campaign (``scratch_volume``), on this machine a folder (``LocalRunner.home``). Only the agent's own
-scripts ever see it, so it holds nothing about a hidden case.
+scripts ever see it, so it holds nothing about a hidden case. A script also reads the practice part of the
+stored originals (``harness.practice``): on Modal a volume for each store prefix of originals (``practice_volume``),
+which a CPU sandbox with the store's keys fills once and the script's sandbox mounts read-only, on this machine a
+copy for each run.
 """
 
 import io
@@ -20,6 +23,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
+from harness import practice
 from harness.adapter import TARGETS
 from harness.config import AWS_KEYS, GPU_DOLLARS_PER_SECOND, MODAL_APP, ROOT, WEIGHTS_VOLUME
 from harness.gpu.scratch import run as run_script
@@ -38,6 +42,15 @@ class Run:
 def scratch_volume(campaign: str) -> str:
     """The Modal volume that holds the home folder of the scratch runs of a campaign."""
     return f"scratch-{campaign}"
+
+
+def practice_volume(originals: str) -> str:
+    """The Modal volume that holds the practice part of the originals under the store prefix ``originals``
+    (``harness.practice``). It lasts: the originals under one prefix never change."""
+    return "practice-" + originals.removeprefix("originals/").replace("/", "-")
+
+
+PRACTICE_KEYS = "keys.json"  # in the practice volume: the keys that it holds, written after them
 
 
 # The home folder of the scripts is on the sandbox's own disk, and the volume keeps it as one archive. Tools such as
@@ -103,7 +116,13 @@ class LocalRunner:
         start = time.time()
         home = self.home(request["campaign"])
         home.mkdir(parents=True, exist_ok=True)
-        result = run_script(request | {"home": str(home)})
+        with tempfile.TemporaryDirectory() as folder:
+            Path(folder).chmod(0o755)  # a script that runs as another user reads it
+            given = {}
+            if request.get("originals") and practice.copy(open_store(self.store), request["target"],
+                                                          request["originals"], Path(folder)):
+                given = {"practice": folder}
+            result = run_script(request | {"home": str(home)} | given)
         seconds = time.time() - start
         return result, Run(self.gpu, seconds, seconds * GPU_DOLLARS_PER_SECOND[self.gpu], "")
 
@@ -133,6 +152,7 @@ class ModalRunner:
     def __init__(self, target: str, store: str, gpu: str | None = None, timeout_s: int = 1800):
         self.target, self.store, self.timeout_s = target, store, timeout_s
         self.gpu = gpu or runtime(target)["gpu"]
+        self.practiced = set()  # the practice volumes that this runner has found complete
 
     def image(self):
         import modal
@@ -249,8 +269,9 @@ class ModalRunner:
         """The whole life of the sandbox is paid. A failure of the sandbox is a result with ``harness_error``."""
         start, box = time.time(), None
         try:
-            box = self.open_box(request["campaign"])
-            result = self.run_in_box(box, request)
+            volume = self.practice(request["originals"]) if request.get("originals") else None
+            box = self.open_box(request["campaign"], volume)
+            result = self.run_in_box(box, request | ({"practice": "/practice"} if volume else {}))
         except Exception as error:
             result = {"harness_error": repr(error)}
         finally:
@@ -268,18 +289,60 @@ class ModalRunner:
 
         modal.Volume.objects.delete(scratch_volume(campaign), allow_missing=True)
 
-    def open_box(self, campaign: str):
-        """A sandbox with the image and the GPU of an evaluation, the weights read-only, no secret, no network, and
-        the campaign's volume at ``/scratch/kept``."""
+    def practice(self, originals: str):
+        """The volume with the practice part of ``originals``, filled first when it is not complete. None when the
+        store has no practice originals under that prefix."""
+        import modal
+
+        volume = modal.Volume.from_name(practice_volume(originals), create_if_missing=True, version=2)
+        if originals in self.practiced:
+            return volume
+        wanted = practice.keys(open_store(self.store), self.target, originals)
+        if not wanted:
+            return None
+        try:
+            held = json.loads(b"".join(volume.read_file(PRACTICE_KEYS)))
+        except Exception:  # an empty volume
+            held = None
+        if held != wanted:
+            self.fill_practice(volume, originals, wanted)
+        self.practiced.add(originals)
+        return volume
+
+    def fill_practice(self, volume, originals: str, wanted: list[str]) -> None:
+        """Copies the practice keys from the store to the volume, in a CPU sandbox with the store's keys. The
+        scratch sandbox, which runs the agent's script, never gets them."""
+        import modal
+
+        command = (f"mkdir -p /job/harness && tar -xf /job/harness.tar -C /job/harness && cd /job/harness && "
+                   f"python -m harness.practice {shlex.quote(self.store)} {self.target} {shlex.quote(originals)} "
+                   f"/practice && cp /job/{PRACTICE_KEYS} /practice/{PRACTICE_KEYS} && sync /practice")
+        secret = modal.Secret.from_dict({key: os.environ[key] for key in AWS_KEYS})
+        sandbox = modal.Sandbox.create(app=modal.App.lookup(MODAL_APP, create_if_missing=True), image=self.image(),
+                                       timeout=1800, volumes={"/practice": volume}, secrets=[secret])
+        try:
+            sandbox.filesystem.make_directory("/job")
+            sandbox.filesystem.write_bytes(harness_tar(self.target), "/job/harness.tar")
+            sandbox.filesystem.write_text(json.dumps(wanted), f"/job/{PRACTICE_KEYS}")
+            process = sandbox.exec("bash", "-c", command)
+            process.stdout.read()
+            if process.wait():
+                raise RuntimeError(f"could not copy the practice originals: {process.stderr.read()[-2000:]}")
+        finally:
+            sandbox.terminate()
+
+    def open_box(self, campaign: str, volume=None):
+        """A sandbox with the image and the GPU of an evaluation, the weights read-only, no secret, no network, the
+        campaign's volume at ``/scratch/kept``, and the practice volume read-only at ``/practice``."""
         import modal
 
         kept = modal.Volume.from_name(scratch_volume(campaign), create_if_missing=True, version=2)
+        volumes = {"/weights": modal.Volume.from_name(WEIGHTS_VOLUME).read_only(), "/scratch/kept": kept}
+        volumes |= {"/practice": volume.read_only()} if volume is not None else {}
         box = modal.Sandbox.create(app=modal.App.lookup(MODAL_APP, create_if_missing=True), image=self.image(),
                                    gpu=self.gpu, cpu=runtime(self.target).get("cpu"), timeout=3600,
                                    idle_timeout=60,  # in case the harness is gone
-                                   volumes={"/weights": modal.Volume.from_name(WEIGHTS_VOLUME).read_only(),
-                                            "/scratch/kept": kept},
-                                   env={"WEIGHTS_DIR": "/weights"}, block_network=True)
+                                   volumes=volumes, env={"WEIGHTS_DIR": "/weights"}, block_network=True)
         box.filesystem.make_directory("/scratch/run")
         box.filesystem.write_bytes(harness_tar(self.target), "/scratch/harness.tar")
         return box
