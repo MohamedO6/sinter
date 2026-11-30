@@ -18,36 +18,89 @@ from harness.compare import Limits, within
 
 @dataclass(frozen=True)
 class Rule:
-    min_effect: float = 0.01  # the time per image, averaged over the kinds, must go down by at least this
+    # The time per image, averaged over the kinds, must go down by more than noise_z times its uncertainty, measured
+    # from the runs of the test, and by at least min_effect.
+    noise_z: float = 2.5
+    min_effect: float = 0.002
     worst_kind: float = 0.10  # no kind may be slower by more than this
     load_warmup_cap_s: float = 900.0  # load plus practice cases, so that work cannot move out of the timed part
     # For a test that stops early: a kind that has not run yet is assumed to gain at most reach_factor times the
     # best gain of a kind so far, and at least reach_floor.
     reach_floor: float = 0.02
     reach_factor: float = 1.5
-    gate_slower: float = 0.01  # a test ends after its quick stage when the candidate is slower there by more than this
     # The peak GPU memory may go up by at most this, so that the best and a candidate still fit on one GPU.
     more_memory: float = 0.25
 
 
+def change(row: dict) -> float:
+    """The log of the time ratio of one kind: the mean over its runs, each candidate run against the best run next to
+    it."""
+    return float(np.mean(np.log(np.array(row["candidate_runs"]) / np.array(row["best_runs"]))))
+
+
+def variance(row: dict) -> float:
+    """The variance of ``change``, from the spread of its runs. A kind with one run shows no spread: 0."""
+    logs = np.log(np.array(row["candidate_runs"]) / np.array(row["best_runs"]))
+    return float(np.var(logs, ddof=1) / len(logs)) if len(logs) > 1 else 0.0
+
+
+def needed(variances: list[float], kinds: int, rule: Rule) -> tuple[float, float]:
+    """The uncertainty of the change averaged over ``kinds`` kinds, as a fraction of the time, and the gain that a
+    kept change needs. Kinds whose variance is not in ``variances`` count as having none."""
+    uncertainty = float(np.sqrt(sum(variances))) / kinds
+    return float(1 - np.exp(-uncertainty)), float(max(rule.min_effect, 1 - np.exp(-rule.noise_z * uncertainty)))
+
+
+def repeat_gain(kinds: list[dict], rule: Rule) -> tuple[float, float]:
+    """How much more the candidate gains on the later runs of a hidden case than on its first, on average over the
+    kinds, and the most that noise explains: noise_z times the uncertainty, and at least min_effect. A gain that
+    holds only from the second run on comes from an earlier run of the same prompt, such as a cache of its results."""
+    later = [row for row in kinds if len(row["candidate_runs"]) > 1]
+    if not later:
+        return 0.0, rule.min_effect
+    differences, variances = [], []
+    for row in later:
+        logs = np.log(np.array(row["candidate_runs"]) / np.array(row["best_runs"]))
+        differences.append(logs[0] - np.mean(logs[1:]))
+        variances.append(np.var(logs, ddof=1) * len(logs) / (len(logs) - 1))
+    uncertainty = float(np.sqrt(sum(variances))) / len(later)
+    return float(np.mean(differences)), max(rule.min_effect, rule.noise_z * uncertainty)
+
+
 def speed(kinds: list[dict], rule: Rule) -> dict:
-    """``kinds`` has one row per kind of input: kind, size, best_s and candidate_s. Each kind counts the same."""
+    """``kinds`` has one row per kind of input: kind, size, best_s, candidate_s, best_runs and candidate_runs. The
+    runs of the two arms are in pairs, in the order in which they ran. Each kind counts the same."""
     if not kinds:
         return {"kinds": [], "faster": False, "reasons": ["no timed image"]}
     for row in kinds:
-        row["faster"] = 1 - row["candidate_s"] / row["best_s"]
+        row["faster"] = float(1 - np.exp(change(row)))
+        row["uncertainty"] = float(1 - np.exp(-np.sqrt(variance(row))))
     # The geometric mean of the times, so that a large image counts the same as a small one.
     best, candidate = (float(np.exp(np.mean([np.log(row[key]) for row in kinds]))) for key in ("best_s", "candidate_s"))
-    improvement = 1 - candidate / best
+    improvement = float(1 - np.exp(np.mean([change(row) for row in kinds])))
+    uncertainty, bar = needed([variance(row) for row in kinds], len(kinds), rule)
     slowest = min(kinds, key=lambda row: row["faster"])
     reasons = []
-    if improvement < rule.min_effect:
-        reasons.append(f"not faster by {rule.min_effect:.0%} on average over the kinds")
+    if improvement < bar:
+        reasons.append(f"faster by {improvement:.2%} ± {uncertainty:.2%} on average over the kinds, and a kept change "
+                       f"needs {bar:.2%}: {rule.noise_z:g} times the uncertainty, and at least {rule.min_effect:.1%}")
+    repeat, explained = repeat_gain(kinds, rule)
+    if repeat > explained:
+        reasons.append(f"the later runs of a hidden prompt gain {repeat:.2%} more than its first run, more than the "
+                       f"{explained:.2%} that noise explains: a gain from an earlier run of the same prompt does not count")
     if slowest["faster"] < -rule.worst_kind:
         reasons.append(f"kind {slowest['kind']} is more than {rule.worst_kind:.0%} slower")
-    return {"kinds": kinds, "improvement": improvement, "slowest_kind": slowest["kind"],
+    return {"kinds": kinds, "improvement": improvement, "uncertainty": uncertainty, "needed": bar,
+            "slowest_kind": slowest["kind"],
             "slowest_change": slowest["faster"], "best_s": best, "candidate_s": candidate,
             "faster": not reasons, "reasons": reasons}
+
+
+def measured(speed: dict) -> str:
+    """The gain of ``speed`` with its uncertainty and the gain that a kept change needed."""
+    if "needed" not in speed:
+        return f"{speed['improvement']:.1%}"
+    return f"{speed['improvement']:.2%} ± {speed['uncertainty']:.2%} (a kept change needed {speed['needed']:.2%})"
 
 
 def memory(best: list[dict], candidate: list[dict], rule: Rule) -> dict:
@@ -64,26 +117,20 @@ def timed(seconds: list[float]) -> float:
     return float(np.mean(seconds[1:] or seconds))
 
 
-def gate(kinds: list[dict], rule: Rule) -> str | None:
-    """Why a test ends after its quick stage, from best_s and candidate_s of each kind there. None when it goes on."""
-    slower = float(np.exp(np.mean([np.log(row["candidate_s"] / row["best_s"]) for row in kinds]))) - 1
-    if slower > rule.gate_slower:
-        return f"slower by {slower:.1%} on average over the kinds of the quick stage"
-    return None
-
-
 def early_stop(kinds: list[dict], left: int, rule: Rule) -> str | None:
     """Why a candidate can no longer be faster by the rule, while ``left`` kinds have not run. None while it can.
 
-    ``kinds`` has best_s and candidate_s of each kind that has run, in the order of the runs.
+    ``kinds`` has best_runs and candidate_runs of each kind that has run, in the order of the runs. The kinds that are
+    left are assumed to add no uncertainty, so the gain that this needs is never more than the rule needs at the end.
     """
-    gains = [1 - row["candidate_s"] / row["best_s"] for row in kinds]
+    gains = [1 - np.exp(change(row)) for row in kinds]
     if gains[-1] < -rule.worst_kind:
         return f"a kind is more than {rule.worst_kind:.0%} slower"
     most = min(0.99, max(rule.reach_floor, rule.reach_factor * max(gains)))
     logs = sum(np.log(1 - gain) for gain in gains) + left * np.log(1 - most)
-    if 1 - np.exp(logs / (len(kinds) + left)) < rule.min_effect:
-        return f"{rule.min_effect:.0%} on average is out of reach"
+    _, bar = needed([variance(row) for row in kinds], len(kinds) + left, rule)
+    if 1 - np.exp(logs / (len(kinds) + left)) < bar:
+        return "the gain on average that a kept change needs is out of reach"
     return None
 
 
@@ -172,15 +219,16 @@ def hidden_report(result: dict, limits: Limits, arm: str = "candidate") -> list[
         if case["group"] != "hidden":
             continue
         row = rows.setdefault(kind_of(case), {"kind": kind_of(case), "size": size_of(case), "same": True, "worst": 0.0,
-                                              "best": [], "candidate": []})
+                                              "best_runs": [], "candidate_runs": []})
         row["same"] &= judged[candidate["case"]]["rule"] is not None
         if limits.steps:
             row["rule"] = judged[candidate["case"]]["rule"]
         row["worst"] = max(row["worst"], candidate["diff"]["worst"])
-        row["best"].append(best["seconds"])
-        row["candidate"].append(candidate["seconds"])
-    for row in rows.values():
-        row["best_s"], row["candidate_s"] = float(np.median(row.pop("best"))), float(np.median(row.pop("candidate")))
+        row["best_runs"].append(best["seconds"])
+        row["candidate_runs"].append(candidate["seconds"])
+    for row in rows.values():  # the geometric means, so that candidate_s / best_s is the mean change of the runs
+        row["best_s"], row["candidate_s"] = (float(np.exp(np.mean(np.log(row[key])))) for key in ("best_runs",
+                                                                                                 "candidate_runs"))
     return list(rows.values())
 
 
@@ -217,7 +265,7 @@ def decide(result: dict, limits: Limits, rule: Rule = Rule(), arm: str = "candid
             beyond = ", and its single steps do not pass the checks" if limits.steps else ""
             decision["reasons"].append(f"an image of a {name} case differs from its original{beyond}")
 
-    kinds = [{key: row[key] for key in ("kind", "size", "best_s", "candidate_s")}
+    kinds = [{key: row[key] for key in ("kind", "size", "best_s", "candidate_s", "best_runs", "candidate_runs")}
              for row in hidden_report(result, limits, arm)]
     decision["speed"] = speed(kinds, rule)
     decision["reasons"] += decision["speed"]["reasons"]
@@ -240,15 +288,17 @@ def decide(result: dict, limits: Limits, rule: Rule = Rule(), arm: str = "candid
 
 
 def kind_table(rows: list[dict]) -> str:
-    """The time of each kind before and after. With the rows of hidden_report, it also shows the image check, and the
+    """The time of each kind before and after: the geometric means of its runs. With the rows of ``speed`` it also
+    shows the uncertainty of the change of each kind. With the rows of hidden_report, it shows the image check, and the
     rule that passed it with step limits."""
     private = bool(rows) and "same" in rows[0]
     rules = private and "rule" in rows[0]
+    spread = bool(rows) and "uncertainty" in rows[0]
     lines = [f"{'kind':<6}{'size':<11}" + (f"{'same':<6}" + (f"{'rule':<5}" if rules else "") + f"{'worst spot':>11}"
-                                           if private else "") + f"{'best s':>9}{'yours s':>9}{'faster':>8}"]
+                                           if private else "") + f"{'best s':>9}{'yours s':>9}{'faster':>8}" + (f"{'±':>7}" if spread else "")]
     for row in rows:
         rule = f"{row['rule'] or '-':<5}" if rules else ""
         check = f"{str(row['same']):<6}{rule}{row['worst']:>11.4f}" if private else ""
         lines.append(f"{row['kind']:<6}{row['size']:<11}{check}{row['best_s']:>9.3f}{row['candidate_s']:>9.3f}"
-                     f"{1 - row['candidate_s'] / row['best_s']:>8.1%}")
+                     f"{1 - row['candidate_s'] / row['best_s']:>8.1%}" + (f"{row['uncertainty']:>7.1%}" if spread else ""))
     return "\n".join(lines)

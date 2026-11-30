@@ -97,7 +97,7 @@ def test_the_report_of_a_finished_campaign_compares_with_another(campaign, tmp_p
     assert text.splitlines()[1].startswith("stopped: 2 evaluations in a row kept no change")
     result = section(text, "RESULT")
     assert result[1].startswith("final: ") and "faster than the starting code" in result[1]
-    assert result[2].split() == ["kind", "size", "best", "s", "yours", "s", "faster"] and len(result) == 6
+    assert result[2].split() == ["kind", "size", "best", "s", "yours", "s", "faster", "±"] and len(result) == 6
     compare = section(text, "COMPARE")
     assert compare[0] == "COMPARE  against fake-1: the final measurement of each" and len(compare) == 7
     assert compare[5] == "final best, this campaign / the other: 1.000 as a geometric mean over 3 kinds, so 0.0% less time"

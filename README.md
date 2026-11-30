@@ -11,14 +11,15 @@ A campaign is a loop. A coding agent (headless Claude Code) changes the inferenc
 A target has kinds of input: one image size with one prompt length each. A change is kept when all of these hold:
 
 - Every image is correct, on every kind: it matches its original, or its single steps show that the code computes what the original code computes (see Single steps).
-- The time per image, averaged over the kinds with each kind counting the same, is lower by at least 1%.
-- No kind is more than 10% slower.
+- The time per image, averaged over the kinds with each kind counting the same, is lower by more than 2.5 times its uncertainty, and by at least 0.2% (`noise_z` and `min_effect` in `harness/verdict.py`). The uncertainty comes from the spread of the timed runs of each kind in the same test.
+- The later runs of a hidden prompt gain no more than its first run, beyond what noise explains. A gain from an earlier run of the same prompt, such as a cache of its results, does not count.
+- No kind is more than 10% slower, on the mean of its runs.
 - Its peak GPU memory is at most 25% above that of the best, so that both still fit on one GPU.
 
 The agent tests a change with `test`, which is one GPU run in two stages:
 
-- The quick stage runs the practice prompt of the kinds that the agent names, three times each. The agent sees the difference from the original image, the rule that passed it with its single-step checks, and the time against the current best. The test ends there, with no verdict, if the code fails, an image is not correct, or the change is more than 1% slower on these kinds. The agent can then change the code and test again, at most four times in one iteration.
-- The full stage runs every kind, the named kinds first and then the smallest image first: a short warm-up of the shape, then the hidden prompt that is timed and compared. It stops after the first kind at which the change can no longer be kept: an image is not correct, a kind is more than 10% slower, or 1% on average is out of reach even if every kind that is left gains 1.5 times the best gain so far (and at least 2%). Its outcome is the verdict.
+- The quick stage runs the practice prompt of the kinds that the agent names, three times each. The agent sees the difference from the original image, the rule that passed it with its single-step checks, and the time against the current best. The test ends there, with no verdict, if the code fails or an image is not correct. The agent can then change the code and test again, at most four times in one iteration.
+- The full stage runs every kind, the named kinds first and then the smallest image first: a short warm-up of the shape, then the hidden prompt, timed and compared four times in a row in each arm (`TIMED_PASSES` in `harness/config.py`). The arms take turns, and the arm that goes first alternates from one run to the next and between kinds, so that a drift over time moves both alike. It stops after the first kind at which the change can no longer be kept: an image is not correct, a kind is more than 10% slower, or the gain that a kept change needs is out of reach even if every kind that is left gains 1.5 times the best gain so far (and at least 2%) and adds no uncertainty. Its outcome is the verdict. The answer shows the gain with its uncertainty, the gain that a kept change needed, and the change of each kind with its own uncertainty.
 
 After the quick stage, each arm makes one more image of the first kind that the agent names, under the profiler. The image is not timed for the verdict and not compared. The agent gets the two profiles side by side: the stages, the time the GPU is busy and idle, and the operations and kernels whose GPU time differs most. The profiles go to the store with the test, under `profiles/`, and `kb profile <test id>` shows them again.
 

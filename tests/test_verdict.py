@@ -9,15 +9,15 @@ from harness.adapter import starting_code
 from harness.campaign import Campaign
 from harness.compare import Limits, StepLimits
 from harness.gpu.evaluate import run_job
-from harness.verdict import Rule, decide, early_stop, gate, hidden_report, memory, speed, timed
+from harness.verdict import Rule, decide, early_stop, hidden_report, memory, speed, timed
 
 RULE = Rule()
 LIMITS = Limits(mean=0.01, worst=0.5)
 
 
 def kinds(*times: tuple[float, float]) -> list[dict]:
-    return [{"kind": str(index + 1), "size": "96x96", "best_s": best, "candidate_s": candidate}
-            for index, (best, candidate) in enumerate(times)]
+    return [{"kind": str(index + 1), "size": "96x96", "best_s": best, "candidate_s": candidate, "best_runs": [best],
+             "candidate_runs": [candidate]} for index, (best, candidate) in enumerate(times)]
 
 
 def test_a_change_that_is_faster_on_average_is_faster():
@@ -27,8 +27,25 @@ def test_a_change_that_is_faster_on_average_is_faster():
 
 
 def test_an_average_below_the_minimum_effect_is_not_faster():
-    verdict = speed(kinds((1.0, 0.995), (1.0, 0.995), (1.0, 0.995)), Rule())
-    assert not verdict["faster"] and "on average" in verdict["reasons"][0]
+    verdict = speed(kinds((1.0, 0.999), (1.0, 0.999), (1.0, 0.999)), Rule())
+    assert not verdict["faster"] and verdict["uncertainty"] == 0 and verdict["needed"] == Rule().min_effect
+    assert verdict["reasons"][0].startswith("faster by 0.10% ± 0.00% on average over the kinds")
+
+
+def noisy(gain: float, spread: float, count: int = 24) -> list[dict]:
+    """``count`` kinds whose three runs change by gain, gain - spread and gain + spread."""
+    ratios = [1 - gain, 1 - gain + spread, 1 - gain - spread]
+    return [{"kind": str(index + 1), "size": "96x96", "best_s": 1.0, "candidate_s": 1 - gain, "best_runs": [1.0] * 3,
+             "candidate_runs": ratios} for index in range(count)]
+
+
+def test_a_gain_must_be_clearly_more_than_the_noise_measured_in_the_test():
+    # Runs that spread by 1% give each kind an uncertainty of 0.58%, and the mean over 24 kinds one of 0.12%.
+    verdict = speed(noisy(0.005, 0.01), Rule())
+    assert verdict["uncertainty"] == pytest.approx(0.01 / 3 ** 0.5 / 24 ** 0.5, rel=0.01)
+    assert verdict["faster"] and verdict["needed"] == pytest.approx(2.5 * verdict["uncertainty"], rel=0.01)
+    assert verdict["kinds"][0]["uncertainty"] == pytest.approx(0.01 / 3 ** 0.5, rel=0.01)
+    assert not speed(noisy(0.005, 0.03), Rule())["faster"]  # three times the spread: the bar is at 0.88%
 
 
 def test_one_kind_that_is_much_slower_is_not_faster():
@@ -42,17 +59,28 @@ def test_each_kind_counts_the_same_whatever_its_time():
     assert verdict["improvement"] == pytest.approx(1 - 0.5 ** 0.5)
 
 
+def test_a_gain_that_only_later_runs_of_a_prompt_have_does_not_count():
+    cached = noisy(0.0, 0.01)
+    for row in cached:  # the first run as fast as the best, the others half its time
+        row["candidate_runs"] = [row["candidate_runs"][0], 0.5, 0.5]
+    verdict = speed(cached, Rule())
+    assert verdict["improvement"] > 0.3 and not verdict["faster"]
+    assert verdict["reasons"] == [next(reason for reason in verdict["reasons"] if "earlier run" in reason)]
+    assert speed(noisy(0.005, 0.01), Rule())["faster"]  # the runs of a steady gain spread on both sides
+
+
 def test_a_test_stops_when_the_kinds_that_are_left_cannot_bring_the_average_up():
-    same = kinds(*[(1.0, 1.0)] * 13)
-    assert early_stop(same[:12], 12, Rule()) is None  # 12 kinds at 2% each would still reach 1% on average
-    assert "out of reach" in early_stop(same, 11, Rule())
-    assert early_stop(kinds((1.0, 0.9), *[(1.0, 1.0)] * 12), 11, Rule()) is None  # a kind gained 10%, so more can
+    same = kinds(*[(1.0, 1.0)] * 22)
+    assert early_stop(same[:21], 3, Rule()) is None  # 3 kinds at 2% each would still reach 0.25% on average
+    assert "out of reach" in early_stop(same, 2, Rule())
+    assert early_stop(kinds((1.0, 0.9), *[(1.0, 1.0)] * 21), 2, Rule()) is None  # a kind gained 10%, so more can
+    # The noise of the kinds that ran raises the bar: 12 kinds at 0.5% with a spread of 3% cannot reach it.
+    assert early_stop(noisy(0.005, 0.03, 12), 12, Rule()) is None
+    assert "out of reach" in early_stop(noisy(0.0, 0.03, 20), 4, Rule())
     assert "slower" in early_stop(kinds((1.0, 0.5), (1.0, 1.12)), 22, Rule())
 
 
-def test_the_quick_stage_stops_a_candidate_that_is_slower_there():
-    assert gate(kinds((1.0, 1.005), (1.0, 1.005)), Rule()) is None
-    assert gate(kinds((1.0, 1.02), (1.0, 1.02)), Rule()).startswith("slower by 2.0% on average")
+def test_a_practice_case_is_timed_without_its_first_run():
     assert timed([3.0, 1.0, 2.0]) == 1.5 and timed([2.0]) == 2.0  # the first run of several warms the shape
 
 
@@ -123,7 +151,8 @@ def test_a_lossy_candidate_is_rejected_without_detail_on_hidden_cases(store, tmp
 def test_an_unchanged_candidate_is_rejected_as_not_faster(store, tmp_path):
     made = decision(store, tmp_path, starting_code("fake"))
     assert made["verdict"] == "rejected" and made["correct"] == {"practice": True, "hidden": True}
-    assert made["speed"]["improvement"] == pytest.approx(0) and made["reasons"] == ["not faster by 1% on average over the kinds"]
+    assert made["speed"]["improvement"] == pytest.approx(0) and len(made["reasons"]) == 1
+    assert made["reasons"][0].startswith("faster by 0.00% ± 0.00% on average over the kinds, and a kept change needs")
 
 
 def test_a_crash_is_rejected_with_its_error(store, tmp_path):

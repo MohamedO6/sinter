@@ -42,7 +42,7 @@ def test_only_a_run_with_no_hidden_case_writes_a_cache(store, tmp_path):
 
 def test_a_job_with_a_quick_stage_writes_the_cache_from_before_its_hidden_cases(store, tmp_path):
     arms = {"best": str(starting_code("fake")), "candidate": str(edited(tmp_path, "caching", *CACHING))}
-    never = {"min_effect": -1.0, "worst_kind": 10.0, "gate_slower": 10.0}  # no timing stops this job
+    never = {"min_effect": -1.0, "worst_kind": 10.0}  # no timing stops this job
     stop = {"limits": {"mean": 0.01, "worst": 0.5}, "rule": never}
     job = base_job(store, mode="evaluate", arms=arms, out="staged", stop=stop, quick=["1"],
                    caches={"candidate": {"read": [], "write": "mine.tar"}})

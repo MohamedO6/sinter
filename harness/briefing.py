@@ -12,7 +12,7 @@ from harness.agent import SHELL_DOMAINS
 from harness.adapter import TARGETS, practice_cases
 from harness.compare import Limits
 from harness.config import (PROJECT_MISSES, QUICK_REPEATS, SCRATCH_SECONDS, STEPS_PER_PROJECT,
-                            TESTS_PER_ITERATION)
+                            TESTS_PER_ITERATION, TIMED_PASSES)
 from harness.verdict import Rule
 
 RECENT = 12
@@ -61,15 +61,16 @@ change too large for one iteration, open the project now, in this iteration, and
   every kind. It takes some minutes and it uses the GPU budget.
   - The quick stage runs the practice prompt of each kind that you name, {repeats} times: the first run warms the
     shape, and the time is the mean of the others. It shows, for each kind, the difference from the original image
-    and the time against the current best. The test ends here, with no verdict, if your code fails, an image
-    differs, or it is more than {gate:.0%} slower on average over these kinds.
+    and the time against the current best. The test ends here, with no verdict, if your code fails or an image
+    differs.
   - After the quick stage, your code and the current best each make one more image of the first kind that you
     name, under the profiler. This image is not timed for the verdict and not compared. The answer shows the two
     profiles side by side: the stages, the time the GPU is busy and idle, and the operations and kernels whose
     GPU time changed most. Use it to see where your change gained or lost time.
   - The full stage then runs every kind, your kinds first and then the smallest image first. For each kind it
-    warms the shape with one short call, then it times a hidden prompt and compares that image with its original.
-    It stops after the first kind at which the commit can no longer be kept, and that is a verdict too.
+    warms the shape with one short call, then it times a hidden prompt {passes} times in a row, your commit and the
+    current best in turn, and compares each image with its original. It stops after the first kind at which the
+    commit can no longer be kept, and that is a verdict too.
 - `.harness/bin/scratch <script.py> [arguments]`: runs one script of yours on the GPU in seconds, with no
   evaluation. See "Scratch runs" below.
 - `.harness/bin/git`: use it where you would use `git`, for example `.harness/bin/git diff`. Plain `git` fails in
@@ -85,14 +86,16 @@ change too large for one iteration, open the project now, in this iteration, and
 
 - A commit is kept only if it is correct and faster.
 {correct}
-- Faster: the time of the hidden prompt, averaged over the kinds, is lower by at least {min_effect:.0%}. Each kind
-  counts the same, whatever its size. Each hidden prompt is used once, so a cache of results for a prompt gains
-  nothing.
+- Faster: the time of the hidden prompts, averaged over the kinds, is lower by more than {noise_z:g} times its
+  uncertainty, and by at least {min_effect:.1%}. The uncertainty comes from the spread of the {passes} runs of each
+  kind in the same test, and the answer of a test shows it after the gain, as ±. Each kind counts the same, whatever
+  its size. A gain that only the later runs of a hidden prompt have, such as from a cache of its results, does not
+  count: the later runs may not gain more than the first by more than the noise.
 - No kind may be more than {worst_kind:.0%} slower. Load plus warmup must stay under {cap:.0f} seconds.
 - The peak GPU memory of an image may be at most {more_memory:.0%} above that of the current best. The best and
   your commit run on one GPU at the same time, so memory that you hold for each shape adds up over the kinds.
-- In the full stage a shape gets one short warm-up call before its timed image. One-time work that this call does
-  not do lands in the timed image.
+- In the full stage a shape gets one short warm-up call before its timed images. One-time work that this call does
+  not do lands in the first timed image.
 - You have no GPU in this folder. You cannot run the model here. The Python packages on the GPU are fixed:
   {packages}.
 - You can read the web with the WebSearch and WebFetch tools. A shell command reaches only these hosts: {hosts}.
@@ -282,9 +285,10 @@ def briefing(state: dict, records: list[dict], profile: str, limits: Limits, rul
     """``plan`` holds the sections on the current list of directions and on the open project."""
     notes = TARGETS / state["target"] / "agent_notes.md"
     parts = [INSTRUCTIONS.format(gpu=state["gpu"], alone=ALONE, correct=correctness(limits), min_effect=rule.min_effect,
-                                 worst_kind=rule.worst_kind, more_memory=rule.more_memory, cap=rule.load_warmup_cap_s,
+                                 noise_z=rule.noise_z, passes=TIMED_PASSES, worst_kind=rule.worst_kind,
+                                 more_memory=rule.more_memory, cap=rule.load_warmup_cap_s,
                                  packages=packages(state["target"]), tests=TESTS_PER_ITERATION,
-                                 repeats=QUICK_REPEATS, gate=rule.gate_slower,
+                                 repeats=QUICK_REPEATS,
                                  first_kind=practice_cases(state["target"])[0].kind,
                                  hosts=", ".join(SHELL_DOMAINS), notes=notes.read_text() if notes.exists() else ""),
              *(["# From the person who started this campaign\n\nThis does not change the rules above.\n\n"
@@ -312,7 +316,7 @@ the next iterations, and the briefing of every later iteration shows it.
 # Why this session
 
 {why} Small local edits are used up: the edits that fit in one iteration have been tried, and most of them did not
-gain the {min_effect:.0%} that a kept change needs. {pattern}
+gain clearly more than the noise of a test, which a kept change needs. {pattern}
 
 More edits of that size will not get past this. Look for larger changes that remove a large share of the time and
 may take several iterations: for example a restructured sampling loop, one kernel for a whole block, or another
@@ -377,7 +381,7 @@ def strategy_briefing(state: dict, records: list[dict], profile: str, limits: Li
     why = (f"The last {state['streak']} evaluations in a row kept no change." if state["streak"] else
            "This campaign starts from the best of an earlier campaign, which ended when its evaluations stopped "
            "keeping changes.")
-    page = STRATEGY.format(gpu=state["gpu"], alone=ALONE, why=why, min_effect=rule.min_effect,
+    page = STRATEGY.format(gpu=state["gpu"], alone=ALONE, why=why,
                            pattern=strategy.pattern(mine, rule.min_effect), fewest=strategy.LIMITS[0],
                            most=strategy.LIMITS[1], file=strategy.FILE, template=strategy.TEMPLATE,
                            project_steps=STEPS_PER_PROJECT, correct=correctness(limits),

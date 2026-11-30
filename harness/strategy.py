@@ -72,27 +72,29 @@ def progress(listed: dict, records: list[dict], projects: list[dict] = ()) -> st
 
 
 def pattern(records: list[dict], min_effect: float) -> str:
-    """How the recent attempts ended, counted by kind of outcome."""
+    """How the recent attempts ended, counted by kind of outcome. A gain is measured against the bar of its own test,
+    or ``min_effect`` for a record that has none."""
     recent = sorted(records, key=lambda record: (record["created"], record["id"]))[-RECENT:]
     if not recent:
         return "No attempts yet."
     kinds, close = Counter(), []
     for record in recent:
-        gain = record.get("decision", {}).get("speed", {}).get("improvement")
+        speed = record.get("decision", {}).get("speed", {})
+        gain, bar = speed.get("improvement"), speed.get("needed", min_effect)
         if record["verdict"] != "rejected":
             kinds[record["verdict"]] += 1
         elif any("differs from its original" in reason for reason in record["reasons"]):
             kinds["rejected with a wrong image"] += 1
         elif gain is None:
             kinds["rejected with no time, since the code failed"] += 1
-        elif abs(gain) < min_effect:
-            kinds[f"rejected within {min_effect:.0%} of the best"] += 1
+        elif abs(gain) < bar:
+            kinds["rejected within the noise bar of its test"] += 1
             close.append(gain)
         elif gain < 0:
-            kinds[f"rejected, more than {min_effect:.0%} slower"] += 1
+            kinds["rejected, slower by more than the noise bar of its test"] += 1
         else:
-            kinds[f"rejected although {min_effect:.0%} faster or more, for another reason"] += 1
+            kinds["rejected although faster than the noise bar of its test, for another reason"] += 1
     text = f"Of the last {len(recent)} attempts: " + ", ".join(f"{n} {what}" for what, n in kinds.most_common()) + "."
     if close:
-        text += f" The changes within {min_effect:.0%} moved the time by {min(close):+.1%} to {max(close):+.1%}."
+        text += f" The changes within the bar moved the time by {min(close):+.2%} to {max(close):+.2%}."
     return text
