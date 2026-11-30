@@ -283,7 +283,7 @@ class Campaign:
         lists.append(strategy.entry(len(lists) + 1, iteration, text))
         self.store.put(strategy.key(self.state["id"], len(lists)), text.encode())
         self.save()
-        return f"List {len(lists)} is stored, with {len(lists[-1]['directions'])} directions. Stop now.", 0
+        return f"List {len(lists)} is stored, with {len(lists[-1]['directions'])} directions.", 0
 
     def listed(self, lists: list[dict]) -> bool:
         """Whether this iteration has stored a list."""
@@ -346,9 +346,10 @@ class Campaign:
         text = self.store.get(strategy.key(self.state["id"], listed["n"])).decode().strip()
         mine = [record for record in attempts(self.store, self.state["target"])
                 if record.get("campaign") == self.state["id"]]
-        return (f"# Directions\n\nThe strategy session of iteration {listed['iteration']} wrote this ranked list of "
-                f"directions (list {listed['n']}). Choose a direction from it, or one of your own. When you work on "
-                "one, run `.harness/bin/direction <number>` before your test, so that the list shows how it ended. "
+        return (f"# Directions\n\nIteration {listed['iteration']} wrote this ranked list of directions (list "
+                f"{listed['n']}). Choose a direction from it, or one of your own. When you work on one, run "
+                "`.harness/bin/direction <number>` before your test, so that the list shows how it ended. Any session "
+                f"can store a new list: write it to `{strategy.FILE}` and run `.harness/bin/directions`. "
                 f"`.harness/bin/kb strategy` shows the earlier lists.\n\n{text}\n\nThe attempts since, by "
                 f"direction:\n{strategy.progress(listed, mine, self.state.get('projects', []))}")
 
@@ -766,8 +767,6 @@ class Campaign:
             case "checkpoint":
                 return self.checkpoint(request["arguments"])
             case "directions":
-                if not self.strategy:
-                    return "Only a strategy session stores a list of directions.", 1
                 return self.directions()
         return "Unknown command.", 1
 
@@ -800,6 +799,7 @@ class Campaign:
         self.scripts = 0
         self.scratch_paid = self.state.get("scratch_dollars", 0.0)  # what scratch runs had cost before this iteration
         shutil.rmtree(self.workspace / workspace.PRIVATE / "scratch", ignore_errors=True)
+        (self.workspace / strategy.FILE).unlink(missing_ok=True)  # git ignores it, so a reset leaves it
         started = time.time()  # the time of the iteration includes the first profile of the best
         if not self.state["profile"]:
             self.profile_best()

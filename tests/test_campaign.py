@@ -318,6 +318,24 @@ def test_a_strategy_session_follows_failures_and_writes_no_code(campaign, tmp_pa
     assert "Directions" not in (campaign.folder / "sessions" / "003.briefing.md").read_text().split("# Profile")[0]
 
 
+def test_any_session_can_store_a_new_list_of_directions(campaign, tmp_path):
+    first = scripted(campaign, tmp_path, f"pathlib.Path('directions.md').write_text({DIRECTIONS!r})\n"
+                     "out['stored'] = run('.harness/bin/directions')\n"
+                     f"edit({FAST[0]!r}, {FAST[1]!r})\n"
+                     "out['tested'] = run('.harness/bin/test', '1', 'compute each row once')")
+    assert "List 1 is stored, with 2 directions" in first["stored"] and "Verdict: kept." in first["tested"]
+    (record,) = attempts(campaign.store, "fake")
+    assert "directions.md" not in campaign.store.get(f"attempts/fake/{record['id']}/change.diff").decode()
+    second = scripted(campaign, tmp_path, "out['left'] = str(pathlib.Path('directions.md').exists())\n"
+                      f"pathlib.Path('directions.md').write_text({DIRECTIONS.replace('a vectorized step', 'a fused step')!r})"
+                      "\nout['stored'] = run('.harness/bin/directions')")
+    assert second["left"] == "False" and "List 2 is stored" in second["stored"]
+    page = (campaign.folder / "sessions" / "002.briefing.md").read_text()
+    assert "Iteration 1 wrote this ranked list of directions (list 1)" in page and "Any session can store" in page
+    assert [listed["iteration"] for listed in campaign.state["strategies"]] == [1, 2]
+    assert "## 2. a fused step" in campaign.answer({"command": "kb", "arguments": ["strategy", "2"]})[0]
+
+
 def test_a_strategy_session_with_no_list_that_failed_runs_again(campaign, monkeypatch):
     monkeypatch.setattr("harness.campaign.RETRY_S", 0)
     campaign.state["strategy_due"] = True

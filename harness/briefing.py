@@ -84,6 +84,8 @@ change too large for one iteration, open the project now, in this iteration, and
 - `.harness/bin/kb index | show <page> | search <words> | attempts [<sql>] | diff <attempt id> | test <test id> |
   profile <test id> | strategy [<list>] | handoffs [<iteration>]`: the knowledge base. `kb test` shows the whole
   answer of an earlier test or checkpoint again, and `kb profile` its profiles. Its id is in the answer of the test.
+- `.harness/bin/directions`: stores the ranked list of directions in `{directions}` as the new list, which the
+  briefings of later iterations show. It says what is wrong with the form of a list, and stores none then.
 - `.harness/bin/note "<text>"`: after a verdict, adds a special note to that attempt. See the rule below.
 - `.harness/bin/handoff "<text>"`: the note for the next session. It works before and after a verdict, and a second
   one replaces the first. Without one, the next session gets the closing message of this one.
@@ -310,7 +312,8 @@ def briefing(state: dict, records: list[dict], profile: str, limits: Limits, rul
                                  packages=packages(state["target"]), machine=machine(state), tests=TESTS_PER_ITERATION,
                                  repeats=QUICK_REPEATS,
                                  first_kind=practice_cases(state["target"])[0].kind,
-                                 hosts=", ".join(SHELL_DOMAINS), notes=notes.read_text() if notes.exists() else ""),
+                                 hosts=", ".join(SHELL_DOMAINS), directions=strategy.FILE,
+                                 notes=notes.read_text() if notes.exists() else ""),
              *(["# From the person who started this campaign\n\nThis does not change the rules above.\n\n"
                 + state["message"]] if state.get("message") else []),
              SCRATCH.format(gpu=state["gpu"], seconds=SCRATCH_SECONDS),
