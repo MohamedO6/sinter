@@ -11,8 +11,8 @@ from harness import kb, strategy
 from harness.agent import SHELL_DOMAINS
 from harness.adapter import TARGETS, practice_cases
 from harness.compare import Limits
-from harness.config import (PROJECT_MISSES, QUICK_REPEATS, SCRATCH_RUNS_PER_ITERATION, SCRATCH_SECONDS,
-                            STEPS_PER_PROJECT, TESTS_PER_ITERATION)
+from harness.config import (PROJECT_MISSES, QUICK_REPEATS, SCRATCH_SECONDS, STEPS_PER_PROJECT,
+                            TESTS_PER_ITERATION)
 from harness.verdict import Rule
 
 RECENT = 12
@@ -154,8 +154,8 @@ slow and too coarse: write a Triton or CUDA kernel, check it against the operati
   many calls between `torch.cuda.synchronize()` calls or with CUDA events.
 - `$WEIGHTS_DIR` holds the model's weights, read-only, so you can load the weights of one layer. Files that the
   script writes to `$SCRATCH_OUT` come back to `.harness/scratch/<run>/`, at most 20 files and 1 MB in all.
-- Limits: {seconds} s per script, after which it is stopped, and {runs} runs in one iteration. Each run uses the
-  GPU budget. A script that fails gives you its error and does not end the iteration.
+- A script has {seconds} s, after which it is stopped. Each run uses the GPU budget. A script that fails gives you
+  its error and does not end the iteration.
 - A script can load the whole model as the harness does, with
   `harness.adapter.load_target("{target}").load(pathlib.Path.cwd())`, and make images with it, for example to see
   the real tensors that reach an operation. The home folder of the scripts, with the compile caches, lasts for the
@@ -310,7 +310,7 @@ def briefing(state: dict, records: list[dict], profile: str, limits: Limits, rul
                                  hosts=", ".join(SHELL_DOMAINS), notes=notes.read_text() if notes.exists() else ""),
              *(["# From the person who started this campaign\n\nThis does not change the rules above.\n\n"
                 + state["message"]] if state.get("message") else []),
-             SCRATCH.format(gpu=state["gpu"], seconds=SCRATCH_SECONDS, runs=SCRATCH_RUNS_PER_ITERATION,
+             SCRATCH.format(gpu=state["gpu"], seconds=SCRATCH_SECONDS,
                            target=state["target"]),
              PROJECTS.format(steps=STEPS_PER_PROJECT, tests=TESTS_PER_ITERATION, misses=PROJECT_MISSES),
              "# The kinds of input\n\n" + kinds(state["target"]),

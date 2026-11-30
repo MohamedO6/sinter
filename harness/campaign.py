@@ -22,8 +22,8 @@ from pathlib import Path
 from harness import agent, kb, strategy, workspace
 from harness.adapter import practice_cases
 from harness.briefing import briefing, strategy_briefing
-from harness.config import (HANDOFF_CHARS, HANDOFFS_SHOWN, PROJECT_MISSES, QUICK_REPEATS, SCRATCH_RUNS_PER_ITERATION,
-                            SCRATCH_SECONDS, STEPS_PER_PROJECT, STRATEGY_EVERY, TESTS_PER_ITERATION)
+from harness.config import (HANDOFF_CHARS, HANDOFFS_SHOWN, PROJECT_MISSES, QUICK_REPEATS, SCRATCH_SECONDS,
+                            STEPS_PER_PROJECT, STRATEGY_EVERY, TESTS_PER_ITERATION)
 from harness.evaluation import evaluation_job, limits, read_result
 from harness.profiler import comparison, profile_job, read_profile, read_test_profiles, summary
 from harness.records import attempts, new_id, record_spend, write_attempt
@@ -589,8 +589,6 @@ class Campaign:
             return OVER, 1
         if not arguments:
             return "Name a script: .harness/bin/scratch <script.py> [arguments].", 1
-        if self.scripts >= SCRATCH_RUNS_PER_ITERATION:
-            return f"This iteration has used its {SCRATCH_RUNS_PER_ITERATION} scratch runs.", 1
         with scratch() as work:
             code = workspace.snapshot(self.workspace, Path(work) / "code").resolve()
             scripts = self.workspace / workspace.SCRATCH
@@ -614,12 +612,11 @@ class Campaign:
         return self.script_answer(result, run)
 
     def script_answer(self, result: dict, run) -> tuple[str, int]:
-        left = f"Scratch runs left in this iteration: {SCRATCH_RUNS_PER_ITERATION - self.scripts}."
         if "harness_error" in result:
-            return f"The harness failed: {result['harness_error']}\nThis is not a fault of your script. {left}", 1
+            return f"The harness failed: {result['harness_error']}\nThis is not a fault of your script.", 1
         stopped = f", stopped at the time limit of {SCRATCH_SECONDS} s" if result["timed_out"] else ""
         text = [f"Exit code {result['exit_code']}{stopped}. The script ran {result['seconds']:.1f} s. GPU time paid: "
-                f"{run.seconds:.0f} s, ${run.dollars:.3f}. {left}"]
+                f"{run.seconds:.0f} s, ${run.dollars:.3f}."]
         for stream in ("stdout", "stderr"):
             shown, size = result[stream], result[f"{stream}_bytes"]
             cut = f" (the last {len(shown)} characters of {size} bytes)" if len(shown.encode()) < size else ""
