@@ -25,6 +25,7 @@ This applies to code, comments, docstrings, `README.md`, `AGENTS.md`, and skill 
 - Describe the current state only. Never record history: no "previously A, now B", "changed from", "no longer", "renamed to", "new:", or "updated:" notes. Git keeps the history.
 - When something changes, rewrite the affected text as if it was always that way. Delete text that no longer applies.
 - Commit messages and PR descriptions are the exception: they describe the change.
+- `FEATURES.md` is the other exception: it lists the removed features too.
 
 ## Runs
 
@@ -45,6 +46,7 @@ The design is in the Notion spec that [`README.md`](README.md) links to.
 ## Commits and PRs
 
 - Push after each commit, or after each small group of related commits. Do not leave commits only on the local branch.
+- A feature lands on `main` as one merge commit (`git merge --no-ff`) whose subject names the feature. The same merge adds or moves the feature's entry in `FEATURES.md`. A removal moves the entry to the removed part, with the reason.
 - Make each commit one self-contained change that does one thing. This is usually one part of a feature, not the whole feature. If in doubt, make it smaller.
 - About 100 changed lines is a good size. 1000 lines is usually too large. A change spread across many files is larger than its line count.
 - Each commit leaves the repo working, with tests passing. Put related tests in the same commit as the code. If you add a function, add its first use in the same commit.
