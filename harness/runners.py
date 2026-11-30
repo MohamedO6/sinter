@@ -270,6 +270,7 @@ class ModalRunner:
         start, box = time.time(), None
         try:
             volume = self.practice(request["originals"]) if request.get("originals") else None
+            start = time.time()  # filling the practice volume uses no GPU
             box = self.open_box(request["campaign"], volume)
             result = self.run_in_box(box, request | ({"practice": "/practice"} if volume else {}))
         except Exception as error:

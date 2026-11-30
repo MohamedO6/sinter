@@ -1,6 +1,7 @@
 import json
 import shutil
 import sys
+import time
 from types import SimpleNamespace
 
 from test_runners import fake_modal
@@ -77,3 +78,14 @@ def test_the_practice_volume_is_filled_once_without_the_stores_keys_in_the_scrat
 
 def test_the_practice_volume_is_named_after_the_originals():
     assert practice_volume("originals/flux3_klein/B200/eea46f3983b5") == "practice-flux3_klein-B200-eea46f3983b5"
+
+
+def test_filling_the_practice_volume_is_not_paid_as_gpu_time(tmp_path, monkeypatch):
+    monkeypatch.setitem(sys.modules, "modal", fake_modal([]))
+    runner = ModalRunner("fake", "store", gpu="L40S")
+    monkeypatch.setattr(runner, "image", lambda: "image")
+    monkeypatch.setattr("harness.runners.runtime", lambda target: {})
+    monkeypatch.setattr(runner, "practice", lambda originals: time.sleep(0.5))
+    _, paid = runner.scratch({"target": "fake", "campaign": "fake-1", "code": str(tmp_path), "script": "try.py",
+                              "arguments": [], "seconds": 30, "originals": "originals"})
+    assert paid.seconds < 0.5
