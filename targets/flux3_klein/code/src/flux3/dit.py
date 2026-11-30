@@ -188,7 +188,26 @@ if _triton is not None:
         tl.store(out_ptr + off, (fx + m).to(tl.bfloat16))
 
 
+    # _gated_residual_kernel for samples of T rows laid end to end, each with one gate row (Block.forward_slots).
+    @_triton.jit
+    def _gated_residual_slots_kernel(x_ptr, g_ptr, a_ptr, b_ptr, out_ptr, g_stride, T, K: tl.constexpr, BLOCK: tl.constexpr):
+        row = tl.program_id(0)
+        cols = tl.program_id(1) * BLOCK + tl.arange(0, BLOCK)
+        off = row.to(tl.int64) * K + cols
+        fx = tl.load(x_ptr + off).to(tl.float32)
+        fa = tl.load(a_ptr + off).to(tl.float32)
+        fb = tl.load(b_ptr + off).to(tl.float32)
+        fg = tl.load(g_ptr + (row // T) * g_stride + cols).to(tl.float32)
+        s = (fa + fb).to(tl.bfloat16).to(tl.float32)
+        m = (fg * s).to(tl.bfloat16).to(tl.float32)
+        tl.store(out_ptr + off, (fx + m).to(tl.bfloat16))
+
+
 _gated_residual_ok: dict[int, bool] = {}
+_slots_residual_ok: dict[int, bool] = {}  # width -> the kernel gave the bits of the jiterator kernel, in an eager call
+SLOT_RESIDUAL = True  # the gated residual of Block.forward_slots by _gated_residual_slots_kernel
+SLOT_SILU_WARPS = 4  # the warps of a program of _silu_mul_rows_kernel in Block.forward_slots
+SLOT_QK_WARPS = 1  # the warps of a program of _qk_norm_rope_kernel in Block.forward_slots
 
 
 def _gated_residual_compact(x: Tensor, attn: Tensor, hidden: Tensor, compact: tuple) -> Tensor | None:
@@ -1724,7 +1743,7 @@ class Block(nn.Module):
         merged = F.linear(x_mod, self.in_weight)  # q, k, v, gate_in, up side by side
         packed = torch.empty(rows, 2 * heads, 64, dtype=torch.int32, device=x.device)
         _qk_norm_rope_kernel[(rows, 2 * heads // 4)](merged.view(torch.int32), self.in_norm, freqs, packed,
-                                                     merged.shape[1] // 2, heads, HP=4, P=64, num_warps=1,
+                                                     merged.shape[1] // 2, heads, HP=4, P=64, num_warps=SLOT_QK_WARPS,
                                                      enable_fp_fusion=False)
         halves = packed.view(torch.bfloat16).view(slots, t, 2, heads, 128)
         v = merged[:, 2 * n:3 * n].view(slots, t, heads, 128).transpose(1, 2)
@@ -1735,11 +1754,25 @@ class Block(nn.Module):
         gate_in, up = merged[:, 3 * n:].chunk(2, dim=-1)
         hidden = torch.empty(rows, up.shape[1], dtype=torch.bfloat16, device=x.device)
         _silu_mul_rows_kernel[(rows, up.shape[1] // 1024)](gate_in, up, hidden, gate_in.stride(0), up.stride(0),
-                                                           K=up.shape[1], BLOCK=1024, num_warps=4, enable_fp_fusion=False)
+                                                           K=up.shape[1], BLOCK=1024, num_warps=SLOT_SILU_WARPS,
+                                                           enable_fp_fusion=False)
+        a, b = self.attn_out(attn), self.mlp_out(hidden)
         i16 = torch.int16
         view = lambda v: v.view(i16).view(slots, t, k)
-        return _gated_residual(view(x), gate.view(i16), view(self.attn_out(attn)),
-                               view(self.mlp_out(hidden))).view(torch.bfloat16).view(rows, k)
+        plain = lambda: _gated_residual(view(x), gate.view(i16), view(a), view(b)).view(torch.bfloat16).view(rows, k)
+        known = _slots_residual_ok.get(k)
+        if (not SLOT_RESIDUAL or known is False or k % 1024 or gate.stride(2) != 1 or a.shape != x.shape or b.shape != x.shape
+                or not (a.is_contiguous() and b.is_contiguous()) or (known is None and torch.cuda.is_current_stream_capturing())):
+            return plain()
+        out = torch.empty_like(x)
+        _gated_residual_slots_kernel[(rows, k // 1024)](x, gate, a, b, out, gate.stride(0), t, K=k, BLOCK=1024, num_warps=4,
+                                                        enable_fp_fusion=False)
+        if known is None:  # the first call, an eager one, compares the kernel with the jiterator kernel
+            _slots_residual_ok[k] = bool(torch.equal(out.view(i16), plain().view(i16)))
+            if not _slots_residual_ok[k]:
+                print("Triton gated residual of the slots disabled: result differs from the jiterator kernel", flush=True)
+                return plain()
+        return out
 
     def interleave_mlp(self) -> None:
         """Reorders the rows of an FP8 mlp_in so that each (gate_in, up) pair of its output is adjacent: one int32 of
