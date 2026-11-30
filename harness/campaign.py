@@ -71,6 +71,23 @@ def single_steps(row: dict, limits) -> str:
     return line + (f"\n      the checks failed: {found['error'][-1500:]}" if "error" in found else "")
 
 
+def timings_text(speed: dict, looks: list[dict], rule: Rule) -> str:
+    """How many times the test timed each hidden prompt, and what each look at the gain found."""
+    low, high = speed["timings"]
+    text = f"Each hidden prompt ran {low if low == high else f'{low} to {high}'} times in each arm."
+    if looks:
+        text += " The looks at the gain: " + "; ".join(
+            f"look {look['look']} after {look['timings']} timings in each arm"
+            + (f" and a second pair of processes, {look['extra_seconds']:.0f} s more" if look["extra_seconds"] else "")
+            + f": {look['improvement']:.2%} ± {look['uncertainty']:.2%}, needed {look['needed']:.2%}, "
+            + look["outcome"]
+            for look in looks) + "."
+    return text + (f" A test looks at the gain after {TIMED_PASSES} timings of every kind. While the gain is neither "
+                   "kept nor out of reach, it loads both arms again in a fresh pair of processes, times the kinds "
+                   "there, most those whose timings spread most for the time of an image, for at most "
+                   f"{rule.extra_seconds:.0f} s with the load, and looks again: {rule.looks} looks at most.")
+
+
 def handoff_text(entry: dict) -> str:
     by = " (its closing message: it wrote no handoff)" if entry["by"] != "agent" else ""
     return f"## Iteration {entry['iteration']}{by}\n\n{entry['text']}"
@@ -632,6 +649,7 @@ class Campaign:
             text.append(f"Hidden prompts: images {'pass' if decision['correct']['hidden'] else 'fail'}{rules}. Faster by "
                         f"{measured(speed)} on average over the {len(speed['kinds'])} kinds. The slowest "
                         f"kind is {speed['slowest_kind']}: {speed['slowest_change']:+.1%}.")
+            text.append(timings_text(speed, result["arms"]["candidate"].get("looks", []), self.rule))
             text.append("The hidden prompt of each kind:\n" + kind_table(speed["kinds"]))
         if result["arms"]["candidate"]["status"] != "ok":
             text.append(self.failure(out, result["arms"]["candidate"]))
