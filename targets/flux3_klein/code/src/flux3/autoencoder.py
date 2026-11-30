@@ -46,6 +46,7 @@ _affine = torch.cuda.jiterator._create_jit_fn(_AFFINE)
 try:
     import triton
     import triton.language as tl
+    from triton.language.extra.libdevice import rsqrt as _rsqrt
 except Exception:
     triton = None
 
@@ -93,6 +94,33 @@ if triton is not None:
             acc += tl.where(ok, tl.load(pm2_ptr + g * nblk + idx, mask=ok, other=0.0) + n * d * d, 0.0)
         tl.store(mean_ptr + g, mean)
         tl.store(var_ptr + g, tl.sum(acc, axis=0) / total)
+
+    # _gn_combine with what the group norm makes of the mean and the variance of a group: the scale a = rsqrt(var + eps) *
+    # weight and the offset b = bias - mean * a of each of its channels, in place of six small kernels per norm.
+    @triton.jit(do_not_specialize=["P", "nblk"])
+    def _gn_coefficients(pm_ptr, pm2_ptr, w_ptr, b_ptr, a_ptr, o_ptr, nblk, P, eps, CG: tl.constexpr, G: tl.constexpr,
+                         BP: tl.constexpr, BLOCK: tl.constexpr):
+        g = tl.program_id(0)
+        total = (P * CG).to(tl.float32)
+        acc = tl.zeros([BLOCK], dtype=tl.float32)
+        for i in range(0, nblk, BLOCK):
+            idx = i + tl.arange(0, BLOCK)
+            ok = idx < nblk
+            n = (tl.minimum(P - idx * BP, BP) * CG).to(tl.float32)
+            acc += tl.where(ok, n * tl.load(pm_ptr + g * nblk + idx, mask=ok, other=0.0), 0.0)
+        mean = tl.sum(acc, axis=0) / total
+        acc = tl.zeros([BLOCK], dtype=tl.float32)
+        for i in range(0, nblk, BLOCK):
+            idx = i + tl.arange(0, BLOCK)
+            ok = idx < nblk
+            n = (tl.minimum(P - idx * BP, BP) * CG).to(tl.float32)
+            d = tl.load(pm_ptr + g * nblk + idx, mask=ok, other=0.0) - mean
+            acc += tl.where(ok, tl.load(pm2_ptr + g * nblk + idx, mask=ok, other=0.0) + n * d * d, 0.0)
+        var = tl.sum(acc, axis=0) / total
+        channels = g * CG + tl.arange(0, CG)
+        a = _rsqrt(var + eps) * tl.load(w_ptr + channels)
+        tl.store(a_ptr + channels, a)
+        tl.store(o_ptr + channels, tl.load(b_ptr + channels) - mean * a)
 
 
 if triton is not None:
@@ -145,7 +173,38 @@ if triton is not None:
         tl.store(y_ptr + offs, x + (h + tl.load(bh_ptr + cols)[None, :]), mask=m)
 
 
+    # _residual_kernel with the partial sums that _gn_partial makes of the map it stores, in the same partition: the
+    # group norm that reads the result then needs no pass of its own for its statistics.
+    @triton.jit(do_not_specialize=["P", "nblk"])
+    def _residual_stats_kernel(x_ptr, bx_ptr, h_ptr, bh_ptr, y_ptr, pm_ptr, pm2_ptr, P, nblk, C: tl.constexpr, G: tl.constexpr,
+                               BP: tl.constexpr, HAS_BX: tl.constexpr):
+        pid = tl.program_id(0)
+        rows = pid.to(tl.int64) * BP + tl.arange(0, BP)
+        valid = rows < P
+        cols = tl.arange(0, C)
+        offs = rows[:, None] * C + cols[None, :]
+        x = tl.load(x_ptr + offs, mask=valid[:, None], other=0.0)
+        h = tl.load(h_ptr + offs, mask=valid[:, None], other=0.0)
+        if HAS_BX:
+            x = x + tl.load(bx_ptr + cols)[None, :]
+        y = x + (h + tl.load(bh_ptr + cols)[None, :])
+        tl.store(y_ptr + offs, y, mask=valid[:, None])
+        y3 = tl.reshape(y, [BP, G, C // G])
+        count = (tl.minimum(P - pid * BP, BP) * (C // G)).to(tl.float32)
+        m = tl.sum(tl.sum(tl.where(valid[:, None, None], y3, 0.0), axis=2), axis=0) / count
+        d = tl.where(valid[:, None, None], y3 - m[None, :, None], 0.0)
+        m2 = tl.sum(tl.sum(d * d, axis=2), axis=0)
+        g = tl.arange(0, G)
+        tl.store(pm_ptr + g * nblk + pid, m)
+        tl.store(pm2_ptr + g * nblk + pid, m2)
+
+
 _nhwc_off = False  # True: the jiterator kernels, for a comparison
+_producer_off = False  # True: no residual kernel makes the statistics of the group norm after it, for a comparison
+# The values and the warps of a program of _affine_kernel. In loops at the power limit of the B200, a 528 MB map of 128
+# channels: 4096 values on 8 warps 177 us, 2048 on 4 165, 1024 on 2 163; a 264 MB map of 256 channels: 93, 84, 80 us.
+AFFINE_ELEMENTS = 1024
+AFFINE_WARPS = 2
 
 
 def _nhwc_ok(*ts: Tensor) -> bool:
@@ -159,17 +218,28 @@ def _affine_nhwc(x: Tensor, a: Tensor, b: Tensor, swish_after: bool, bias: Tenso
         return None
     _, c, h, w = x.shape
     y = torch.empty_like(x)
-    bp = max(1, 4096 // c)
+    bp = max(1, AFFINE_ELEMENTS // c)
     _affine_kernel[(-(-h * w // bp),)](x, bias if bias is not None else a, a, b, y, h * w, C=c, BP=bp,
-                                       HAS_BIAS=bias is not None, SWISH=swish_after, num_warps=8)
+                                       HAS_BIAS=bias is not None, SWISH=swish_after, num_warps=AFFINE_WARPS)
     return y
 
 
-def _residual_nhwc(x: Tensor, bx: Tensor | None, h: Tensor, bh: Tensor) -> Tensor | None:
+def _residual_nhwc(x: Tensor, bx: Tensor | None, h: Tensor, bh: Tensor, groups: int = 0) -> Tensor | None:
+    """groups: of the group norm that reads the result next, whose partial sums are then left on it as `.stats`."""
     if not _nhwc_ok(x, h):
         return None
     _, c, hh, w = x.shape
     y = torch.empty_like(x)
+    if groups and not _producer_off and c % groups == 0:
+        pixels = hh * w
+        bp = max(1, 8192 // c)  # the partition of _group_stats_nhwc
+        nblk = -(-pixels // bp)
+        pm = torch.empty(nblk * groups, device=x.device, dtype=torch.float32)
+        pm2 = torch.empty_like(pm)
+        _residual_stats_kernel[(nblk,)](x, bx if bx is not None else bh, h, bh, y, pm, pm2, pixels, nblk, C=c, G=groups, BP=bp,
+                                        HAS_BX=bx is not None, num_warps=8)
+        y.stats = (pm, pm2, (pixels, bp, groups))
+        return y
     bp = max(1, 4096 // c)
     _residual_kernel[(-(-hh * w // bp),)](x, bx if bx is not None else bh, h, bh, y, hh * w, C=c, BP=bp,
                                           HAS_BX=bx is not None, num_warps=8)
@@ -189,9 +259,13 @@ def _upsample_nhwc(x: Tensor) -> Tensor | None:
     return out
 
 
-def _group_stats_nhwc(x: Tensor, groups: int, bias: Tensor | None = None) -> tuple[Tensor, Tensor] | None:
+_coefficients_off = False  # True: the scale and the offset of a group norm by torch kernels, for a comparison
+
+
+def _group_stats_nhwc(x: Tensor, groups: int, bias: Tensor | None = None, norm: tuple | None = None) -> tuple[Tensor, Tensor] | None:
     """(var, mean) of shape (1, groups, 1) of a batch-1 channels_last fp32 map (plus bias per channel), or None when the
-    kernels do not apply."""
+    kernels do not apply. With norm = (weight, bias, eps) of a group norm: the scale a and the offset b of its affine
+    form a * x + b, each of shape (channels,), from the kernel that merges the partial sums."""
     n, c, h, w = x.shape
     nhwc = x.permute(0, 2, 3, 1)
     if triton is None or n != 1 or not nhwc.is_contiguous() or c % groups or c > 512 or (c & (c - 1)):
@@ -199,12 +273,22 @@ def _group_stats_nhwc(x: Tensor, groups: int, bias: Tensor | None = None) -> tup
     pixels = h * w
     bp = max(1, 8192 // c)
     nblk = -(-pixels // bp)
-    pm = torch.empty(nblk * groups, device=x.device, dtype=torch.float32)
-    pm2 = torch.empty_like(pm)
+    given = getattr(x, "stats", None)  # left by the residual kernel that made x
+    if given is not None and bias is None and given[2] == (pixels, bp, groups):
+        pm, pm2 = given[:2]
+    else:
+        pm = torch.empty(nblk * groups, device=x.device, dtype=torch.float32)
+        pm2 = torch.empty_like(pm)
+        _gn_partial[(nblk,)](nhwc, bias if bias is not None else nhwc, pm, pm2, pixels, nblk, C=c, G=groups, BP=bp,
+                             HAS_BIAS=bias is not None, num_warps=8)
+    if norm is not None:
+        a = torch.empty(c, device=x.device, dtype=torch.float32)
+        b = torch.empty_like(a)
+        _gn_coefficients[(groups,)](pm, pm2, norm[0], norm[1], a, b, nblk, pixels, norm[2], CG=c // groups, G=groups, BP=bp,
+                                    BLOCK=1024, num_warps=4)
+        return a, b
     mean = torch.empty(1, groups, 1, device=x.device, dtype=torch.float32)
     var = torch.empty_like(mean)
-    _gn_partial[(nblk,)](nhwc, bias if bias is not None else nhwc, pm, pm2, pixels, nblk, C=c, G=groups, BP=bp,
-                         HAS_BIAS=bias is not None, num_warps=8)
     _gn_combine[(groups,)](pm, pm2, mean, var, nblk, pixels, CG=c // groups, G=groups, BP=bp, BLOCK=1024, num_warps=4)
     return var, mean
 
@@ -225,6 +309,11 @@ class GroupNorm(nn.GroupNorm):
         shape = (n, c) + (1,) * (x.dim() - 2)
         stats = None
         if x.dim() == 4 and not x.is_contiguous() and x.is_contiguous(memory_format=torch.channels_last):
+            if (not _coefficients_off and n == 1 and _nhwc_ok(x) and self.weight.dtype == torch.float32
+                    and self.weight.is_contiguous() and self.bias.is_contiguous()):
+                made = _group_stats_nhwc(x, self.num_groups, bias, (self.weight, self.bias, self.eps))
+                if made is not None:  # the statistics and the affine form of the norm, then the pass over the map
+                    return _affine_nhwc(x, made[0], made[1], swish_after, bias.reshape(-1) if bias is not None else None)
             stats = _group_stats_nhwc(x, self.num_groups, bias)
             if stats is not None:
                 var, mean = stats
@@ -309,6 +398,66 @@ class Upsample(nn.Module):
         return self.conv(up if up is not None else F.interpolate(x, scale_factor=2.0, mode="nearest"))
 
 
+_bands_off = False  # True: every 3x3 convolution of a map as one call, for a comparison
+# (channels in, channels out, height, width) of a 3x3 convolution of the decoder -> the count of bands of its rows that
+# _conv_bands runs it on. cuDNN picks the kernel of a convolution by its shape, and a slow one for some maps: the 256
+# to 256 channel convolutions of the half-size maps of every image near 1 MP take 720-920 us in one call, where the
+# same count of products takes 410-470 us on the other maps of the decoder and on bands of these maps. Measured on the
+# B200 for the decoder maps of 17 image sizes (256 x 256 to 2048 x 2048), one call against 2, 4 and 8 bands with the
+# seam rows, the least of 5 loops each: the shapes where bands take at least 6% less, with the two times.
+BANDS = {
+    (256, 256, 608, 416): 8,  # 921 -> 430 us
+    (256, 256, 416, 608): 2,  # 909 -> 410 us
+    (256, 256, 672, 384): 8,  # 877 -> 435 us
+    (256, 128, 1344, 768): 2,  # 973 -> 805 us
+    (128, 128, 1344, 768): 2,  # 544 -> 436 us
+    (256, 256, 576, 448): 2,  # 817 -> 425 us
+    (256, 256, 384, 672): 2,  # 839 -> 436 us
+    (256, 256, 624, 416): 8,  # 878 -> 468 us
+    (256, 256, 512, 512): 2,  # 719 -> 417 us
+    (256, 256, 688, 384): 8,  # 851 -> 431 us
+    (256, 128, 1376, 768): 2,  # 998 -> 829 us
+    (128, 128, 1376, 768): 2,  # 548 -> 438 us
+    (256, 256, 592, 448): 2,  # 884 -> 421 us
+    (256, 256, 576, 464): 2,  # 875 -> 470 us
+    (256, 256, 768, 512): 8,  # 1074 -> 643 us
+    (256, 256, 544, 960): 2,  # 1235 -> 832 us
+    (256, 256, 1024, 1024): 8,  # 2312 -> 1634 us
+    (128, 128, 2048, 2048): 2,  # 1732 -> 1600 us
+    (256, 256, 512, 2048): 2,  # 1907 -> 1680 us
+    (512, 256, 1256, 840): 4,  # 3296 -> 3020 us
+    (256, 256, 1256, 840): 8,  # 2759 -> 1605 us
+    (128, 128, 2512, 1680): 2,  # 2036 -> 1813 us
+    (128, 3, 2512, 1680): 2,  # 982 -> 873 us
+}
+
+
+def _conv_bands(x: Tensor, weight: Tensor, bias: Tensor | None, bands: int) -> Tensor:
+    """F.conv2d(x, weight, bias, padding=1) of a batch-1 channels_last map by a call on its rows as a batch of `bands`
+    bands (a view: the bands lie end to end in memory). The padding of a band is wrong for the two rows at each seam:
+    these come from a second call on the four rows around each seam, with no padding along the height."""
+    _, c, h, w = x.shape
+    rows = h // bands
+    xb = x.permute(0, 2, 3, 1).reshape(bands, rows, w, c)
+    yb = F.conv2d(xb.permute(0, 3, 1, 2), weight, bias, padding=1).permute(0, 2, 3, 1)
+    seams = torch.cat((xb[:-1, -2:], xb[1:, :2]), dim=1)  # (bands - 1, 4, w, c)
+    ys = F.conv2d(seams.permute(0, 3, 1, 2), weight, bias, padding=(0, 1)).permute(0, 2, 3, 1)  # (bands - 1, 2, w, c_out)
+    yb[:-1, -1] = ys[:, 0]
+    yb[1:, 0] = ys[:, 1]
+    return yb.reshape(1, h, w, -1).permute(0, 3, 1, 2)
+
+
+def _conv3x3(x: Tensor, weight: Tensor, bias: Tensor | None = None) -> Tensor:
+    """F.conv2d(x, weight, bias, padding=1), on the bands of BANDS for the shapes it lists."""
+    bands = 1
+    if (not _bands_off and x.is_cuda and x.dim() == 4 and x.shape[0] == 1 and x.dtype == torch.float32
+            and tuple(weight.shape[2:]) == (3, 3) and x.permute(0, 2, 3, 1).is_contiguous()):
+        bands = BANDS.get((x.shape[1], weight.shape[0], x.shape[2], x.shape[3]), 1)
+    if bands == 1 or x.shape[2] % bands or x.shape[2] // bands < 4:
+        return F.conv2d(x, weight, bias, padding=1)
+    return _conv_bands(x, weight, bias, bands)
+
+
 class Downsample(nn.Module):
     def __init__(self, channels: int):
         super().__init__()
@@ -330,16 +479,17 @@ class ResnetBlock(nn.Module):
         if in_channels != out_channels:
             self.nin_shortcut = nn.Conv2d(in_channels, out_channels, 1)
 
-    def forward(self, x: Tensor) -> Tensor:
+    def forward(self, x: Tensor, groups: int = 0) -> Tensor:
+        """groups: of the group norm that reads the result next, when one does (see _residual_nhwc)."""
         if x.is_cuda and x.dtype == torch.float32 and x.numel() > 0:
-            h = self.conv1._conv_forward(self.norm1(x, True), self.conv1.weight, None)
-            h = self.conv2._conv_forward(self.norm2(h, True, self.conv1.bias), self.conv2.weight, None)
+            h = _conv3x3(self.norm1(x, True), self.conv1.weight)
+            h = _conv3x3(self.norm2(h, True, self.conv1.bias), self.conv2.weight)
             bias = lambda conv: conv.bias.view(1, -1, 1, 1)
             if self.in_channels != self.out_channels:
                 x = self.nin_shortcut._conv_forward(x, self.nin_shortcut.weight, None)
-                y = _residual_nhwc(x, self.nin_shortcut.bias, h, self.conv2.bias)
+                y = _residual_nhwc(x, self.nin_shortcut.bias, h, self.conv2.bias, groups)
                 return y if y is not None else _residual_bias2(x, bias(self.nin_shortcut), h, bias(self.conv2))
-            y = _residual_nhwc(x, None, h, self.conv2.bias)
+            y = _residual_nhwc(x, None, h, self.conv2.bias, groups)
             if y is not None:
                 return y
             return _residual_bias(x, h, bias(self.conv2))
@@ -515,13 +665,15 @@ class Decoder(nn.Module):
 
     def forward(self, z: Tensor) -> Tensor:
         h = self.conv_in(self.post_quant_conv(z))
-        h = self.mid.block_2(self.mid.attn_1(self.mid.block_1(h)))
+        groups = self.norm_out.num_groups  # every norm of the decoder has as many
+        h = self.mid.block_2(self.mid.attn_1(self.mid.block_1(h, groups)), groups)
         for level in reversed(range(len(CH_MULT))):
-            for block in self.up[level].block:
-                h = block(h)
+            blocks = self.up[level].block
+            for i, block in enumerate(blocks):  # the last block of a level goes to the upsampling, or to norm_out
+                h = block(h, groups if i + 1 < len(blocks) or level == 0 else 0)
             if level != 0:
                 h = self.up[level].upsample(h)
-        return self.conv_out(self.norm_out(h, True))
+        return _conv3x3(self.norm_out(h, True), self.conv_out.weight, self.conv_out.bias)
 
 
 class AutoEncoder(nn.Module):
