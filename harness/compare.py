@@ -43,7 +43,8 @@ class Limits:
 
 
 def difference(image: np.ndarray, original: np.ndarray, spot: int = SPOT) -> dict[str, float]:
-    """Both images are uint8, height x width x 3. Values are on the 0 to 255 scale.
+    """Both images are uint8, height x width x channels: 3, or 4 with an alpha channel, which counts like a color.
+    Values are on the 0 to 255 scale. Images with different channels have the largest difference.
 
     mean: the average absolute difference over the whole image.
     worst: the largest average absolute difference of any spot x spot square.

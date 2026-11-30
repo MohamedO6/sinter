@@ -30,7 +30,7 @@ class Target:
         return [code_dir]
 
     def generate(self, case: Case) -> np.ndarray:
-        """The image of ``case``: uint8, height x width x 3."""
+        """The image of ``case``: uint8, height x width x 3, or x 4 for a model that makes an alpha channel."""
         raise NotImplementedError
 
     def steps(self, case: Case) -> int:

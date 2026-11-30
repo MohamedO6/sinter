@@ -26,6 +26,14 @@ def test_worst_finds_a_small_damaged_spot():
     assert diff["mean"] == 100.0 / 16  # one spot of the 16 in a 64 x 64 image
 
 
+def test_the_alpha_channel_counts_like_a_color():
+    original = np.full((32, 32, 4), 100, dtype=np.uint8)
+    lost = original.copy()
+    lost[..., 3] = 104
+    assert difference(lost, original) == {"mean": 1.0, "worst": 1.0}
+    assert difference(original[..., :3], original)["mean"] == 255.0
+
+
 def test_a_different_shape_is_the_maximum_difference():
     assert difference(image(size=32), image(size=64))["mean"] == 255.0
 
