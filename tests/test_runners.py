@@ -3,6 +3,8 @@ import json
 import sys
 from types import SimpleNamespace
 
+import pytest
+
 from harness.adapter import TARGETS
 from harness.runners import RESTORE_HOME, SAVE_HOME, ModalRunner, scratch_volume, tool_commands
 
@@ -22,8 +24,11 @@ def test_the_commands_of_the_kernel_tools_run_last():
     assert commands[-1] == "apt-get install -y x"
 
 
-def test_every_kernel_tool_of_flux3_klein_is_pinned():
-    tools = json.loads((TARGETS / "flux3_klein" / "runtime.json").read_text())["kernel_tools"]
+@pytest.mark.parametrize("runtime", sorted(TARGETS.glob("*/runtime.json")), ids=lambda path: path.parent.name)
+def test_every_package_of_a_gpu_image_but_boto3_is_pinned_and_the_kernel_tools_are_there(runtime):
+    settings = json.loads(runtime.read_text())
+    assert all("==" in package for package in settings["pip"] if package != "boto3")
+    tools = settings["kernel_tools"]
     assert all("==" in package for package in tools["pip"])
     names = " ".join(tools["pip"])
     for wanted in ("nvcc", "ninja", "nvidia-cutlass-dsl", "flash-attn-4", "quack-kernels"):
