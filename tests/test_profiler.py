@@ -18,7 +18,7 @@ def test_the_fake_model_gives_a_profile_summary(tmp_path):
     runner = LocalRunner(str(tmp_path))
     runner.run([profile_job("fake", "cpu", "profiles/1", starting_code("fake"))])
     text = summary(read_profile(str(tmp_path), "profiles/1"))
-    assert "generate" in text and "100%" in text
+    assert "8 times" in text and "100%" in text
 
 
 def test_a_gpu_profile_lists_operations_and_idle_time():

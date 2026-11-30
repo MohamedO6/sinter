@@ -61,7 +61,7 @@ def test_a_good_change_is_kept_and_profiled(campaign, tmp_path):
     assert "The practice prompts of the quick stage:" in report["tested"]
     assert "Each image ran 3 times" in report["tested"]
     assert "One profiled image of each arm: kind 1, 96x96" in report["tested"]
-    assert "stage generate" in report["tested"] and "kb profile" in report["tested"]
+    assert "stage step" in report["tested"] and "kb profile" in report["tested"]
     assert "No kind 9" in report["unknown"] and campaign.tests == 1
     assert "This iteration is over" in report["again"]
     assert "fakemodel.py" in report["diff"] and "Give your hypothesis" in report["no_hypothesis"]
