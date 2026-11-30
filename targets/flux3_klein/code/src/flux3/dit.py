@@ -781,9 +781,50 @@ def _attention(q: Tensor, k: Tensor, v: Tensor) -> Tensor:
     (B200, 24 heads, head dim 128, loops of 2 s: 195 -> 190 us at 4176 tokens, 2658 -> 2564 us at 16464). With few
     tokens it is several times slower."""
     if _fa4 is not None and q.is_cuda and q.shape[0] == 1 and q.shape[2] >= FA4_TOKENS and q.dtype == torch.bfloat16:
-        return _fa4._flash_attn_fwd(q.transpose(1, 2), k.transpose(1, 2), v.transpose(1, 2))[0].transpose(1, 2)
+        rows, keys, values = q.transpose(1, 2), k.transpose(1, 2), v.transpose(1, 2)
+        cut = _attention_cut(q.shape[2], q.shape[1], q.shape[3], q.device)
+        if not cut:
+            return _fa4._flash_attn_fwd(rows, keys, values)[0].transpose(1, 2)
+        # the queries of the whole tiles by the default kernel and the few after them by a split-KV call
+        out = torch.empty(rows.shape, dtype=q.dtype, device=q.device)
+        rest = lambda: _fa4._flash_attn_fwd(rows[:, cut:], keys, values, out=out[:, cut:], num_splits=REST_SPLITS)
+        side = _side_stream(q.device) if REST_FORK else None
+        if side is None:
+            _fa4._flash_attn_fwd(rows[:, :cut], keys, values, out=out[:, :cut])
+            rest()
+            return out.transpose(1, 2)
+        main = torch.cuda.current_stream(q.device)  # q, k, v and out live until the join
+        forked = torch.cuda.Event()
+        forked.record(main)
+        side.wait_event(forked)
+        with torch.cuda.stream(side):
+            rest()
+            joined = torch.cuda.Event()
+            joined.record(side)
+        _fa4._flash_attn_fwd(rows[:, :cut], keys, values, out=out[:, :cut])
+        main.wait_event(joined)
+        return out.transpose(1, 2)
     with sdpa_kernel(SDPBackend.CUDNN_ATTENTION if q.is_cuda else SDPBackend.MATH):
         return F.scaled_dot_product_attention(q, k, v)
+
+
+def _attention_cut(length: int, heads: int, dim: int, device) -> int:
+    """The count of leading query rows that FlashAttention 4 takes as a call of its own, or 0 for one call on all.
+    Its default kernel for 128-wide heads works on tiles of 512 query rows (2 Q stages of 128 rows on each CTA of a
+    pair), each of which walks all the keys, on half as many pairs as the GPU has SMs: its time is the count of
+    rounds of the tiles over the pairs, so 240 tiles on 74 pairs take 4 rounds and 216 take 3 (B200, 2 s loops:
+    4736 tokens 257 us, 4608 queries on 4736 keys 213 us; 6224 tokens 426 us, 6144 queries 365 us). When the tiles
+    that fill one round less leave at most REST_ROWS rows, these rows are a call of their own with the keys split
+    over several CTAs (FA4 chooses how many): 18-20 us for 80-128 rows, 60-77 us for 480-560 rows on 8240 keys
+    (8240 tokens: 688 us as one call, 664-671 us as two)."""
+    if not SPLIT_REST or dim != 128:
+        return 0
+    pairs = torch.cuda.get_device_properties(device).multi_processor_count // 2
+    if pairs < 1:
+        return 0
+    rounds = -(-(-(-length // 512)) * heads // pairs)  # of the tiles of one call on all the rows
+    whole = min((rounds - 1) * pairs // heads, length // 512)
+    return 512 * whole if whole > 0 and 0 < length - 512 * whole <= REST_ROWS else 0
 
 
 def packed_attention(q: Tensor, k: Tensor, v: Tensor, bounds: list[tuple[int, int]],
@@ -942,6 +983,42 @@ if _triton is not None:
         tl.store(q_ptr + row * K + 8192 + b, _encode_e4m3(hb, scale, rcp), mask=mb)
 
 
+if _triton is not None:
+    # _gated_residual_raw_kernel and the layer-norm quantizer of the next block of the stream as one program per row:
+    # the new x is written as bf16 and its bf16 values are normed (mean and variance as plain fp32 sums), modulated
+    # with the rows of the segments and quantized as fp8._layernorm_quantize_kernel does.
+    @_triton.jit
+    def _residual_ln_quantize_kernel(x_ptr, g_ptr, a_ptr, b_ptr, sa_ptr, sb_ptr, wa_ptr, wb_ptr, out_ptr, shift_ptr, scale_ptr,
+                                     q_ptr, qs_ptr, g_stride, shift_stride, scale_stride, eps, b1, b2, b3,
+                                     K: tl.constexpr, P: tl.constexpr):
+        row = tl.program_id(0)
+        mrow = (row >= b1).to(tl.int32) + (row >= b2).to(tl.int32) + (row >= b3).to(tl.int32)
+        f = tl.arange(0, P)
+        mask = f < K
+        off = row.to(tl.int64) * K + f
+        fx = tl.load(x_ptr + off, mask=mask, other=0.0).to(tl.float32)
+        fa = tl.load(a_ptr + off, mask=mask, other=0.0).to(tl.float32) * tl.load(sa_ptr + row) * tl.load(wa_ptr + f, mask=mask, other=0.0)
+        fb = tl.load(b_ptr + off, mask=mask, other=0.0).to(tl.float32) * tl.load(sb_ptr + row) * tl.load(wb_ptr + f, mask=mask, other=0.0)
+        fg = tl.load(g_ptr + mrow * g_stride + f, mask=mask, other=0.0).to(tl.float32)
+        s = (fa.to(tl.bfloat16).to(tl.float32) + fb.to(tl.bfloat16).to(tl.float32)).to(tl.bfloat16).to(tl.float32)
+        m = (fg * s).to(tl.bfloat16).to(tl.float32)
+        new = (fx + m).to(tl.bfloat16)
+        tl.store(out_ptr + off, new, mask=mask)
+        x = new.to(tl.float32)
+        mu = tl.sum(x, axis=0) / K
+        d = tl.where(mask, x - mu, 0.0)
+        rstd = tl.rsqrt(tl.sum(d * d, axis=0) / K + eps)
+        y = rstd * d
+        a = (1.0 + tl.load(scale_ptr + mrow * scale_stride + f, mask=mask, other=0.0).to(tl.float32)).to(tl.bfloat16).to(tl.float32)
+        z = a * y + tl.load(shift_ptr + mrow * shift_stride + f, mask=mask, other=0.0).to(tl.float32)
+        p = tl.max(tl.where(mask, tl.abs(z), 0.0), axis=0).to(tl.uint32, bitcast=True)
+        p = ((p + 0x7FFF + ((p >> 16) & 1)) >> 16) << 16
+        scale = tl.maximum(p.to(tl.float32, bitcast=True) * 0.002232142857142857, 1e-12)
+        tl.store(qs_ptr + row, scale)
+        rcp = tl.div_rn(scale * 0.0 + 1.0, scale)
+        tl.store(q_ptr + off, _encode_e4m3(z, scale, rcp), mask=mask)
+
+
 _silu_raw_off = False
 _silu_triton_ok: bool | None = None
 _silu_quant_ok: bool | None = None
@@ -992,7 +1069,7 @@ def _silu_quantize_raw(raw: Tensor, row_scale: Tensor, linear: FP8Linear, mlp_in
         mlp_in._pair_scales = (mlp_in.weight_scale[0::2].contiguous(), mlp_in.weight_scale[1::2].contiguous())
     pairs = raw.view(torch.int32)
     _silu_quantize_raw_kernel[(raw.shape[0],)](pairs, row_scale, *mlp_in._pair_scales, q, sc, pairs.stride(0), K=k,
-                                               TAIL=triton_pow2(k - 8192), num_warps=8, enable_fp_fusion=False)
+                                               TAIL=triton_pow2(k - 8192), num_warps=SILU_WARPS, enable_fp_fusion=False)
     return q.view(linear.weight.dtype), sc
 
 
@@ -1056,8 +1133,15 @@ MERGED_ROWS = 1024  # under this many rows Block._forward_few makes q, k, v and 
 FORK = True  # Block._forward_few runs the MLP branch on a second stream
 CUDA_FEW = True  # Block._forward_few makes q, k, v from the raw product with the CUDA kernel of quant_cuda (else the Triton one)
 SPLIT_FEW = True  # Block._forward_few runs two GEMMs, q/k/v and mlp_in, in place of one
+CHAIN_FEW = True  # Block._forward_few makes the quantized input of the next block in its residual kernel
+CHAIN_WARPS = 16  # the warps of a row of that kernel (4: 39.8 ms for 16 steps of kind 12, 8: 39.5, 16: 39.2, 32: 39.9)
+SILU_WARPS = 32  # the warps of a row of _silu_quantize_raw_kernel (8: 38.4 ms for 16 steps of kind 12, 16: 38.7, 32: 37.5)
 SMALL_TILES = True  # the tile shapes of epilogues.qk_config and hidden_config under 2048 rows
 FA4_TOKENS = 3000  # from this many tokens the attention of an FP8 block is FlashAttention 4 (see _attention)
+SPLIT_REST = True  # the query rows past the last whole tile as a call of their own when that saves a round (_attention_cut)
+REST_ROWS = 640  # at most this many rows in that call (1104 rows of 4176 as a call of their own gain nothing)
+REST_SPLITS = 0  # the CTAs of a head that share the keys in that call (0: FA4 chooses, 6 for 80-128 rows, 2-3 for 480-560)
+REST_FORK = True  # that call runs on a second stream, beside the call on the whole tiles
 SLOT_ROWS = 2560  # the text rows of one pass of DiT.schedule_table over the text blocks
 
 
@@ -1387,7 +1471,8 @@ class Block(nn.Module):
         self.v_proj.weight, self.mlp_in.weight = self.fp8_weight[2 * n:3 * n], self.fp8_weight[3 * n:]
         self.fp8_scale = torch.cat([p.weight_scale for p in linears]).float().contiguous()
 
-    def _forward_few(self, x: Tensor, shared: tuple[Tensor, Tensor], freqs: Tensor, end: int, compact: tuple) -> Tensor | None:
+    def _forward_few(self, x: Tensor, shared: tuple[Tensor, Tensor], freqs: Tensor, end: int, compact: tuple,
+                     chain: bool = False) -> Tensor | None:
         """forward of an FP8 block on few rows (under FEW_ROWS), where a kernel takes about as long whatever its size
         and the count of kernels in a row sets the time. shared is the quantized modulated input, end the count of
         tokens that attend. Under MERGED_ROWS rows two GEMMs on merge_fp8's weight give the unit-scale bf16 products
@@ -1395,7 +1480,9 @@ class Block(nn.Module):
         quantized silu(gate) * up from the second, each with the row scales shared[1] and the column scales. From
         MERGED_ROWS rows the projections are those of forward, mlp_in first. With FORK the MLP branch (its GEMM, the
         quantizer of the hidden and mlp_out) runs on a second stream beside q, k, v, the attention and attn_out, and
-        joins before the gated residual. None when not run."""
+        joins before the gated residual. With chain the result goes to a block with the same modulation rows: the
+        residual kernel then makes that block's quantized input too and leaves it on the result as `.shared`. None
+        when not run."""
         q8, row_scale = shared
         m, heads = x.shape[0], self.heads
         n = heads * 128
@@ -1459,10 +1546,20 @@ class Block(nn.Module):
         else:
             main.wait_event(joined)
         out = torch.empty_like(x)
-        gate = compact[2]
-        _gated_residual_raw_kernel[(m, x.shape[1] // 1024)](
+        gate, k = compact[2], x.shape[1]
+        if (chain and CHAIN_FEW and compact[0].dtype == compact[1].dtype == torch.bfloat16
+                and compact[0].shape[1] == compact[1].shape[1] == k and compact[0].stride(1) == compact[1].stride(1) == 1):
+            quantized = torch.empty((m, k), dtype=torch.uint8, device=x.device)
+            scales = torch.empty((m, 1), dtype=torch.float32, device=x.device)
+            _residual_ln_quantize_kernel[(m,)](
+                x, gate, a_raw, b_raw, attn[1], hidden[1], self.attn_out.weight_scale, self.mlp_out.weight_scale, out,
+                compact[0], compact[1], quantized, scales, gate.stride(0), compact[0].stride(0), compact[1].stride(0), 1e-6,
+                *compact[3], K=k, P=_triton.next_power_of_2(k), num_warps=CHAIN_WARPS, enable_fp_fusion=False)
+            out.shared = (quantized.view(_fp8.FP8), scales)
+            return out
+        _gated_residual_raw_kernel[(m, k // 1024)](
             x, gate, a_raw, b_raw, attn[1], hidden[1], self.attn_out.weight_scale, self.mlp_out.weight_scale, out,
-            gate.stride(0), *compact[3], K=x.shape[1], BLOCK=1024, num_warps=4, enable_fp_fusion=False)
+            gate.stride(0), *compact[3], K=k, BLOCK=1024, num_warps=4, enable_fp_fusion=False)
         return out
 
     def merge_in(self) -> None:
@@ -1589,12 +1686,15 @@ class Block(nn.Module):
         self.mlp_interleaved = True
 
     def forward(self, x: Tensor, freqs: Tensor, bounds: list[tuple[int, int]], mod: tuple[Tensor, Tensor, Tensor], compact: tuple | None = None,
-                own: bool = False) -> Tensor:
-        """own: no one else reads x, so the result may be written into it."""
+                own: bool = False, chain: bool = False) -> Tensor:
+        """own: no one else reads x, so the result may be written into it. chain: the result goes straight to a block
+        with the same compact modulation, which may then find its quantized input on it as `.shared`."""
         split = lambda t: t.reshape(1, t.shape[0], self.heads, -1).transpose(1, 2)  # L (H D) -> 1 H L D
         projections = (self.q_proj, self.k_proj, self.v_proj, self.mlp_in)
         if all(isinstance(p, FP8Linear) for p in projections) and x.shape[0] > 0:
-            shared = layernorm_modulation_quantize(x, mod, self.q_proj, compact)  # the four projections quantize the same input
+            shared = getattr(x, "shared", None)  # left by the block before (_forward_few with chain)
+            if shared is None or shared[0].shape != x.shape:
+                shared = layernorm_modulation_quantize(x, mod, self.q_proj, compact)  # the four projections quantize the same input
             x_mod = x if shared is not None else layernorm_modulation(x, mod[1], mod[0], mod[3:])
             if shared is None:
                 shared = self.q_proj.quantize_input(x_mod)
@@ -1607,7 +1707,7 @@ class Block(nn.Module):
                     and x.is_contiguous() and x.shape[1] % 1024 == 0 and self.attn_out.in_features == self.heads * 128
                     and self.attn_out.out_features == self.mlp_out.out_features == x.shape[1]
                     and compact[2].stride(1) == 1 and compact[2].is_contiguous()):
-                out = self._forward_few(x, shared, freqs, bounds[0][1], compact)
+                out = self._forward_few(x, shared, freqs, bounds[0][1], compact, chain)
                 if out is not None:
                     return out
             v_raw = _quack_v(shared[0], shared[1], self.v_proj) if raw_ok else None
@@ -1821,14 +1921,15 @@ class DiT(nn.Module):
                 and all(b.in_weight is not None and b.in_weight.shape[1] == HIDDEN and type(b.attn_out) is nn.Linear
                         and type(b.mlp_out) is nn.Linear for b in blocks))
 
-    def schedule_table(self, text: Tensor, ids: Tensor, timesteps: Tensor, times: Tensor) -> Tensor:
+    def schedule_table(self, text: Tensor, ids: Tensor, timesteps: Tensor, times: Tensor, freqs: Tensor | None = None) -> Tensor:
         """What the steps of a schedule compute from the text and from their two times alone, for all the steps of
         times at once. text, ids and timesteps are those of the text of a pack of slots(); times (2, S) fp32 holds the
         time of the image before each step and the time the step jumps to. Returns (S, W) bf16, one row per step: the
         text rows after the blocks of the text mode (T x K), then the rows that the linears of the modulations give:
         the early one of the image (3 K), the single-stream ones of the text and of the image (3 K each) and the one of
         the last layer (2 K). The text has the same time in every step, so its blocks see the step only through the
-        time it jumps to, and no token of a step attends to a token of another."""
+        time it jumps to, and no token of a step attends to a token of another. freqs: rope_embed(ids[None])[0, 0],
+        when the caller has made it."""
         k, rows, slots, dtype = HIDDEN, text.shape[0], times.shape[1], text.dtype
         ref = self.ref_time_in(_time_embed(times[1], dtype))
         act = F.silu(self.time_in(_time_embed(times[0], dtype)) + ref)
@@ -1845,7 +1946,7 @@ class DiT(nn.Module):
         while per > 1 and (per * rows > SLOT_ROWS or slots % per):
             per //= 2
         widen = lambda t: t[None].expand(per, *t.shape).reshape(per * rows, *t.shape[1:])
-        embedded, freqs = widen(self.txt_in(text)), widen(rope_embed(ids[None])[0, 0])
+        embedded, freqs = widen(self.txt_in(text)), widen(rope_embed(ids[None])[0, 0] if freqs is None else freqs)
         for first in range(0, slots, per):
             mod = early[first:first + per, None, :2 * k].expand(per, rows, 2 * k).reshape(per * rows, 2 * k)
             gate = early[first:first + per, None, 2 * k:]
@@ -1874,8 +1975,9 @@ class DiT(nn.Module):
         freqs = static.get(("rope", "image"))
         if freqs is None or freqs.shape[2] != n:
             freqs = rope_embed((F.pad(packed.ids["image"], (0, 0, 0, grow)) if grow else packed.ids["image"])[None])
-        for block in self.content_mode_blocks["image"]:
-            x = block(x, freqs, packed.mode_indices["image"], early, compact, True)
+        blocks = self.content_mode_blocks["image"]
+        for i, block in enumerate(blocks):
+            x = block(x, freqs, packed.mode_indices["image"], early, compact, True, i + 1 < len(blocks))
 
         pad = -(tokens + rows) % ROW_ALIGNMENT
         h = torch.cat([x[:tokens], text] + ([x.new_zeros(pad, k)] if pad else []))
@@ -1899,8 +2001,8 @@ class DiT(nn.Module):
                                          for c in compact[:3]))
         mods = LazyModulation(full)
         bounds = [(0, tokens + rows)]
-        for block in self.single_blocks:
-            h = block(h, freqs, bounds, mods, compact, True)
+        for i, block in enumerate(self.single_blocks):
+            h = block(h, freqs, bounds, mods, compact, True, i + 1 < len(self.single_blocks))
         return self.final_layer["image"](h[:tokens], None, None, last)
 
     def invariants(self, packed: Packed, slots: bool = False) -> dict:

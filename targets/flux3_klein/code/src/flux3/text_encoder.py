@@ -125,8 +125,12 @@ class TextEncoder:
         return ids, mask, positions, length
 
     def _ids(self, length: int) -> Tensor:
-        positions = torch.arange(length, device=self.device)
-        return torch.stack([torch.zeros_like(positions)] * 3 + [positions], dim=-1)
+        """The ids of `length` text tokens: made once per length, the same tensor every call (see sampling.Plan)."""
+        made = self.__dict__.setdefault("_made_ids", {})
+        if length not in made:
+            positions = torch.arange(length, device=self.device)
+            made[length] = torch.stack([torch.zeros_like(positions)] * 3 + [positions], dim=-1)
+        return made[length]
 
     def _forward(self, ids: Tensor, mask: Tensor, positions: Tensor, length: int) -> Tensor:
         output = self.model.model(

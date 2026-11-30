@@ -18,6 +18,7 @@ FP8_MAX = 448.0
 SCALE_SUFFIX = ".weight_scale"
 GEMM_ALIGNMENT = 256  # N and K of the GEMM padded to this
 ROW_ALIGNMENT = 128  # activation rows padded to this
+HEADS_WARPS = 4  # the warps of a row of the Triton head quantizer (under CUDA_ROWS rows)
 CUDA_ROWS = 1024  # from this many rows the CUDA kernels of quant_cuda replace the Triton quantizers (slower below)
 
 try:
@@ -285,7 +286,7 @@ def _quantize_heads_triton(chunk: Tensor, length: int) -> tuple[Tensor, Tensor]:
     quantized = torch.empty((length, h * d), dtype=torch.uint8, device=chunk.device)
     scale = torch.empty((length, 1), dtype=torch.float32, device=chunk.device)
     _quantize_heads_kernel[(length,)](chunk, quantized, scale, valid, chunk.stride(1), chunk.stride(2), chunk.stride(3),
-                                      H=h, HP=triton.next_power_of_2(h), D=d, num_warps=4, enable_fp_fusion=False)
+                                      H=h, HP=triton.next_power_of_2(h), D=d, num_warps=HEADS_WARPS, enable_fp_fusion=False)
     return quantized.view(FP8), scale
 
 

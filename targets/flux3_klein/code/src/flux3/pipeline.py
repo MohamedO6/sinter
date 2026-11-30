@@ -95,9 +95,9 @@ class Pipeline:
         h, w = latent_shape(height, width)
         # The text encoder is launched first: the GPU runs it while the CPU draws the noise.
         text = self.text_encoder.encode(prompt) if dit.flow_map else None
-        ids = latent_ids(h, w, self.device)
+        ids, scaled = self.image_ids(h, w)
         noise = self.start(width, height, seed)
-        image = (noise, scaled_ids(ids))
+        image = (noise, scaled)
 
         schedule = timesteps(steps, alpha)
         if dit.flow_map:
@@ -108,6 +108,16 @@ class Pipeline:
             packed = pack([[text[0], cond, image], [text[1], cond, image]])
             tokens = denoise(dit, packed, schedule, guidance)
         return to_pil(self.autoencoder.decode(tokens, ids, (h, w)))
+
+    def image_ids(self, h: int, w: int) -> tuple[Tensor, Tensor]:
+        """latent_ids of an (h, w) map and their scaled form, made once per shape: every call gives the same two
+        tensors, by which a step graph knows the rotations it has made (sampling.StepGraph.load). Do not write to
+        them."""
+        made = self.__dict__.setdefault("_image_ids", {})
+        if (h, w) not in made:
+            ids = latent_ids(h, w, self.device)
+            made[h, w] = (ids, scaled_ids(ids.clone()))
+        return made[h, w]
 
     def start(self, width: int, height: int, seed: int) -> Tensor:
         """The seeded noise: the image tokens before the first step."""
@@ -121,13 +131,13 @@ class Pipeline:
         ``generate`` on the two points of its schedule around the step. Text to image with a flow map only."""
         dit = self.dit(model)
         h, w = latent_shape(height, width)
-        packed = pack([[self.text_encoder.encode(prompt), None, (state, scaled_ids(latent_ids(h, w, self.device)))]])
+        packed = pack([[self.text_encoder.encode(prompt), None, (state, self.image_ids(h, w)[1])]])
         return denoise_flow_map(dit, packed, timesteps(steps, alpha)[index:index + 2])
 
     def decode(self, state: Tensor, width: int, height: int) -> Image.Image:
         """The image of the tokens after the last step."""
         h, w = latent_shape(height, width)
-        return to_pil(self.autoencoder.decode(state, latent_ids(h, w, self.device), (h, w)))
+        return to_pil(self.autoencoder.decode(state, self.image_ids(h, w)[0], (h, w)))
 
     def encode_references(self, references: list[Image.Image]) -> tuple[Tensor, Tensor] | None:
         if not references:
@@ -159,7 +169,8 @@ def pack(samples: list[list[tuple[Tensor, Tensor] | None]]) -> Packed:
     device = samples[0][0][0].device
     cat = lambda parts, width, dtype: torch.cat(parts) if parts else torch.zeros((0, width), device=device, dtype=dtype)
     data = {m: cat(data[m], IN_CHANNELS[m], torch.bfloat16) for m in MODES}
-    ids = {m: cat(ids[m], 4, torch.float32) for m in MODES}
+    # the ids of a mode with one part are that part itself, not a copy (see Pipeline.image_ids)
+    ids = {m: ids[m][0] if len(ids[m]) == 1 else cat(ids[m], 4, torch.float32) for m in MODES}
     return Packed(
         data=data,
         ids=ids,
