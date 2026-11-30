@@ -199,6 +199,85 @@ if triton is not None:
         tl.store(pm2_ptr + g * nblk + pid, m2)
 
 
+    # The kernels of a ResNet block whose 3x3 convolutions are FP16 GEMMs (_resnet_gemm). A map of H x W pixels that
+    # such a convolution wrote has W + 2 pixels a row, the W valid ones first ("padded"). The input of a convolution is
+    # the buffer R of halves, (H (W + 2) + 2, 3, C): pixel (y, x + 1) holds the values of rows y - 1, y, y + 1 of
+    # column x, so the 9 C values from pixel (y, x) on are the 3x3 neighbourhood of (y, x), one row of the GEMM.
+    # _affine_kernel with the swish, written as halves (rounded to nearest, as a TF32 kernel rounds its input) to the
+    # three places of R that read each value.
+    @triton.jit(do_not_specialize=["P", "W", "H"])
+    def _affine_rows3_kernel(x_ptr, bias_ptr, a_ptr, b_ptr, r_ptr, P, W, H, C: tl.constexpr, BP: tl.constexpr,
+                             HAS_BIAS: tl.constexpr, PADDED: tl.constexpr):
+        rows = tl.program_id(0).to(tl.int64) * BP + tl.arange(0, BP)
+        valid = rows < P
+        py = rows // W
+        px = rows - py * W
+        cols = tl.arange(0, C)
+        if PADDED:
+            src = py * (W + 2) + px
+        else:
+            src = rows
+        x = tl.load(x_ptr + src[:, None] * C + cols[None, :], mask=valid[:, None], other=0.0)
+        a = tl.load(a_ptr + cols)[None, :]
+        b = tl.load(b_ptr + cols)[None, :]
+        if HAS_BIAS:
+            x = x + tl.load(bias_ptr + cols)[None, :]
+        y = a * x + b
+        y = (y * _ld.div_rn(1.0, 1.0 + _ld.exp(-y))).to(tl.float16)
+        for t in tl.static_range(3):
+            row = py - t + 1
+            ok = (valid & (row >= 0) & (row < H))[:, None]
+            dst = ((row * (W + 2) + px + 1) * 3 + t)[:, None] * C + cols[None, :]
+            tl.store(r_ptr + dst, y, mask=ok)
+
+    # _gn_partial of a padded map plus a bias per channel.
+    @triton.jit(do_not_specialize=["P", "nblk", "W"])
+    def _gn_partial_padded(x_ptr, bias_ptr, pm_ptr, pm2_ptr, P, nblk, W, C: tl.constexpr, G: tl.constexpr, BP: tl.constexpr):
+        pid = tl.program_id(0)
+        rows = pid.to(tl.int64) * BP + tl.arange(0, BP)
+        valid = rows < P
+        py = rows // W
+        src = py * (W + 2) + (rows - py * W)
+        cols = tl.arange(0, C)
+        x = tl.load(x_ptr + src[:, None] * C + cols[None, :], mask=valid[:, None], other=0.0)
+        x = x + tl.load(bias_ptr + cols)[None, :]
+        x3 = tl.reshape(x, [BP, G, C // G])
+        count = (tl.minimum(P - pid * BP, BP) * (C // G)).to(tl.float32)
+        m = tl.sum(tl.sum(tl.where(valid[:, None, None], x3, 0.0), axis=2), axis=0) / count
+        d = tl.where(valid[:, None, None], x3 - m[None, :, None], 0.0)
+        m2 = tl.sum(tl.sum(d * d, axis=2), axis=0)
+        g = tl.arange(0, G)
+        tl.store(pm_ptr + g * nblk + pid, m)
+        tl.store(pm2_ptr + g * nblk + pid, m2)
+
+    # _residual_kernel (with STATS: _residual_stats_kernel) for a padded h.
+    @triton.jit(do_not_specialize=["P", "nblk", "W"])
+    def _residual_padded_kernel(x_ptr, bx_ptr, h_ptr, bh_ptr, y_ptr, pm_ptr, pm2_ptr, P, nblk, W, C: tl.constexpr, G: tl.constexpr,
+                                BP: tl.constexpr, HAS_BX: tl.constexpr, STATS: tl.constexpr):
+        pid = tl.program_id(0)
+        rows = pid.to(tl.int64) * BP + tl.arange(0, BP)
+        valid = rows < P
+        py = rows // W
+        src = py * (W + 2) + (rows - py * W)
+        cols = tl.arange(0, C)
+        offs = rows[:, None] * C + cols[None, :]
+        x = tl.load(x_ptr + offs, mask=valid[:, None], other=0.0)
+        h = tl.load(h_ptr + src[:, None] * C + cols[None, :], mask=valid[:, None], other=0.0)
+        if HAS_BX:
+            x = x + tl.load(bx_ptr + cols)[None, :]
+        y = x + (h + tl.load(bh_ptr + cols)[None, :])
+        tl.store(y_ptr + offs, y, mask=valid[:, None])
+        if STATS:
+            y3 = tl.reshape(y, [BP, G, C // G])
+            count = (tl.minimum(P - pid * BP, BP) * (C // G)).to(tl.float32)
+            m = tl.sum(tl.sum(tl.where(valid[:, None, None], y3, 0.0), axis=2), axis=0) / count
+            d = tl.where(valid[:, None, None], y3 - m[None, :, None], 0.0)
+            m2 = tl.sum(tl.sum(d * d, axis=2), axis=0)
+            g = tl.arange(0, G)
+            tl.store(pm_ptr + g * nblk + pid, m)
+            tl.store(pm2_ptr + g * nblk + pid, m2)
+
+
 _nhwc_off = False  # True: the jiterator kernels, for a comparison
 _producer_off = False  # True: no residual kernel makes the statistics of the group norm after it, for a comparison
 # The values and the warps of a program of _affine_kernel. In loops at the power limit of the B200, a 528 MB map of 128
@@ -458,6 +537,103 @@ def _conv3x3(x: Tensor, weight: Tensor, bias: Tensor | None = None) -> Tensor:
     return _conv_bands(x, weight, bias, bands)
 
 
+# The 3x3 convolutions of a ResNet block as FP16 tensor-core GEMMs with an fp32 accumulator and an fp32 result (quack):
+# a TF32 kernel rounds its inputs to nearest at 11 significant bits, which is the cast to a half, so the products are
+# those of the cuDNN TF32 convolution, summed in another order (equal to 2-7e-6), at 1.1-1.2 PFLOP/s in place of
+# 0.65-0.74 (512 to 512 channels on 256 x 256: 436 -> 254 us; 256 to 256 on 512 x 512: 615, or 417-431 in bands,
+# -> 279 us; 128 to 128 on 1024 x 1024 with 256 x 128 tiles: 486 -> 385 us). The whole decode in 1 s loops on the B200:
+# 20.4 -> 18.4 ms at 1024 x 1024, 31.1 -> 27.9 at 1024 x 1536, 97.4 -> 90.4 at 2048 x 2048, 5.17 -> 4.70 at 512 x 512;
+# 1.90 -> 2.10 ms at 256 x 256 with every map, so maps under GEMM_PIXELS keep cuDNN.
+GEMM_CONV = True
+GEMM_PIXELS = 16384  # the least count of pixels of a map for it
+GEMM_BYTES = 2 << 30  # the most bytes of a buffer R: a larger map keeps the cuDNN convolution (peak memory at 4 MP)
+_gemm = None  # (gemm_tuned.fn, config of wide tiles, config of narrow tiles), or False when quack cannot be imported
+
+
+def _gemm_kernels():
+    global _gemm
+    if _gemm is None:
+        try:
+            from quack.gemm_config import GemmConfig
+            from quack.gemm_interface import gemm_tuned
+            config = lambda n: GemmConfig(tile_m=256, tile_n=n, cluster_m=2, cluster_n=1, pingpong=False, device_capacity=10)
+            _gemm = (gemm_tuned.fn, config(256), config(128))
+        except Exception as error:
+            _gemm = False
+            print(f"autoencoder: FP16 GEMM convolutions disabled: {error!r}", flush=True)
+    return _gemm
+
+
+def _rows3(x: Tensor, a: Tensor, b: Tensor, bias: Tensor | None, padded: bool, h: int, w: int, c: int) -> Tensor:
+    """The buffer R of the swish of a * (x + bias) + b, for x a (h, w, c) map in memory (padded: h rows of w + 2)."""
+    r = torch.empty(h * (w + 2) + 2, 3, c, device=x.device, dtype=torch.float16)
+    grid = r[:h * (w + 2)].view(h, w + 2, 3, c)  # what no pixel of the map is written to stays zero
+    grid[:, 0] = 0
+    grid[:, w + 1] = 0
+    grid[0, :, 0] = 0
+    grid[h - 1, :, 2] = 0
+    r[h * (w + 2):] = 0
+    bp = max(1, AFFINE_ELEMENTS // c)
+    _affine_rows3_kernel[(-(-h * w // bp),)](x, bias if bias is not None else a, a, b, r, h * w, w, h, C=c, BP=bp,
+                                             HAS_BIAS=bias is not None, PADDED=padded, num_warps=AFFINE_WARPS)
+    return r
+
+
+def _conv_gemm(r: Tensor, conv: nn.Conv2d, h: int, w: int) -> Tensor:
+    """The 3x3 convolution (padding 1, no bias) of the map in the buffer R, as a padded (h (w + 2), c_out) fp32 map."""
+    run, wide, narrow = _gemm_kernels()
+    weight = conv.weight
+    c_out, c = weight.shape[:2]
+    cached = conv.__dict__.get("_rows3_weight")
+    if cached is None or cached[0] is not weight or cached[1] != weight.data_ptr():  # (c_out, 9 c) in the order (kx, ky, c_in)
+        cached = conv._rows3_weight = (weight, weight.data_ptr(), weight.permute(0, 3, 2, 1).reshape(c_out, 9 * c).half().contiguous())
+    out = torch.empty(h * (w + 2), c_out, device=r.device, dtype=torch.float32)
+    run(r.view(-1).as_strided((h * (w + 2), 9 * c), (3 * c, 1)), cached[2].T, out, config=wide if c_out >= 256 else narrow)
+    return out
+
+
+def _resnet_gemm(block: "ResnetBlock", x: Tensor, groups: int) -> Tensor | None:
+    """ResnetBlock.forward with its two 3x3 convolutions as FP16 GEMMs, or None when it does not apply."""
+    if (not GEMM_CONV or triton is None or not _nhwc_ok(x) or _coefficients_off or x.shape[1] < 128
+            or x.shape[2] * x.shape[3] < GEMM_PIXELS or not _gemm_kernels()):
+        return None
+    _, c, h, w = x.shape
+    c_out, pixels, norm1, norm2 = block.out_channels, h * w, block.norm1, block.norm2
+    if 6 * h * (w + 2) * max(c, c_out) > GEMM_BYTES:
+        return None
+    made = _group_stats_nhwc(x, norm1.num_groups, None, (norm1.weight, norm1.bias, norm1.eps))
+    if made is None:
+        return None
+    hidden = _conv_gemm(_rows3(x, made[0], made[1], None, False, h, w, c), block.conv1, h, w)
+    g = norm2.num_groups
+    bp = max(1, 8192 // c_out)
+    nblk = -(-pixels // bp)
+    pm = torch.empty(nblk * g, device=x.device, dtype=torch.float32)
+    pm2 = torch.empty_like(pm)
+    _gn_partial_padded[(nblk,)](hidden, block.conv1.bias, pm, pm2, pixels, nblk, w, C=c_out, G=g, BP=bp, num_warps=8)
+    a = torch.empty(c_out, device=x.device, dtype=torch.float32)
+    b = torch.empty_like(a)
+    _gn_coefficients[(g,)](pm, pm2, norm2.weight, norm2.bias, a, b, nblk, pixels, norm2.eps, CG=c_out // g, G=g, BP=bp,
+                           BLOCK=1024, num_warps=4)
+    hidden = _conv_gemm(_rows3(hidden, a, b, block.conv1.bias, True, h, w, c_out), block.conv2, h, w)
+    bx = None
+    if block.in_channels != c_out:
+        x, bx = block.nin_shortcut._conv_forward(x, block.nin_shortcut.weight, None), block.nin_shortcut.bias
+    y = torch.empty(1, c_out, h, w, device=x.device, dtype=x.dtype, memory_format=torch.channels_last)
+    stats = bool(groups) and not _producer_off and c_out % groups == 0
+    bp = max(1, (8192 if stats else 4096) // c_out)
+    nblk = -(-pixels // bp)
+    if stats:
+        pm = torch.empty(nblk * groups, device=x.device, dtype=torch.float32)
+        pm2 = torch.empty_like(pm)
+    _residual_padded_kernel[(nblk,)](x, bx if bx is not None else block.conv2.bias, hidden, block.conv2.bias, y, pm, pm2, pixels,
+                                     nblk, w, C=c_out, G=groups if stats else 1, BP=bp, HAS_BX=bx is not None, STATS=stats,
+                                     num_warps=8)
+    if stats:
+        y.stats = (pm, pm2, (pixels, bp, groups))
+    return y
+
+
 class Downsample(nn.Module):
     def __init__(self, channels: int):
         super().__init__()
@@ -482,6 +658,9 @@ class ResnetBlock(nn.Module):
     def forward(self, x: Tensor, groups: int = 0) -> Tensor:
         """groups: of the group norm that reads the result next, when one does (see _residual_nhwc)."""
         if x.is_cuda and x.dtype == torch.float32 and x.numel() > 0:
+            y = _resnet_gemm(self, x, groups)
+            if y is not None:
+                return y
             h = _conv3x3(self.norm1(x, True), self.conv1.weight)
             h = _conv3x3(self.norm2(h, True, self.conv1.bias), self.conv2.weight)
             bias = lambda conv: conv.bias.view(1, -1, 1, 1)
