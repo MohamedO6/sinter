@@ -17,6 +17,10 @@ if _triton is not None:
     from flux3.fp8 import layernorm_quantize, quantize_heads
 else:
     layernorm_quantize = quantize_heads = None
+try:  # FlashAttention 4, for the attention of FA4_TOKENS tokens or more (see _attention)
+    from flash_attn.cute import interface as _fa4
+except Exception:
+    _fa4 = None
 
 MODES = ("image", "image_cond", "text")  # sorted; the order tokens take inside a sample
 IN_CHANNELS = {"image": 128, "image_cond": 128, "text": 20480}
@@ -326,6 +330,40 @@ if _triton is not None:
         lo = o0.to(tl.bfloat16).to(tl.uint16, bitcast=True).to(tl.uint32)
         hi = o1.to(tl.bfloat16).to(tl.uint16, bitcast=True).to(tl.uint32)
         tl.store(out_ptr + offsets, (lo | (hi << 16)).to(tl.int32, bitcast=True), mask=mask)
+
+
+if _triton is not None:
+    # _norm_rope_raw_kernel for q and k, and the scaled v, read where one GEMM on the stacked FP8 weights of a block
+    # wrote its unit-scale product: row pos of a bf16 buffer with `stride` int32 per row holds the H heads of q, of k
+    # and of v. sw holds the column scales in that order and s the QK-norm weight of q at 0 and of k at 2 H P. The
+    # result is (rows, 3 H, P) int32: the rotated q and k and the scaled v of a row side by side.
+    @_triton.jit
+    def _qkv_raw_kernel(w_ptr, sa_ptr, sw_ptr, s_ptr, f_ptr, out_ptr, stride, H, HP: tl.constexpr, P: tl.constexpr):
+        pos = tl.program_id(0)
+        first = tl.program_id(1) * HP
+        group = first // H
+        hh = (first + tl.arange(0, HP))[:, None]
+        pp = tl.arange(0, P)[None, :]
+        w = tl.load(w_ptr + pos * stride + hh * P + pp).to(tl.uint32, bitcast=True)
+        row = tl.load(sa_ptr + pos)
+        c0 = tl.load(sw_ptr + hh * (2 * P) + pp * 2) * row
+        c1 = tl.load(sw_ptr + hh * (2 * P) + pp * 2 + 1) * row
+        sb = s_ptr + tl.minimum(group, 1) * (2 * H * P)
+        s0 = tl.load(sb + pp * 2)
+        s1 = tl.load(sb + pp * 2 + 1)
+        fb = f_ptr + pos * P * 4 + pp * 4
+        f00, f01, f10, f11 = tl.load(fb), tl.load(fb + 1), tl.load(fb + 2), tl.load(fb + 3)
+        x0 = (w << 16).to(tl.float32, bitcast=True) * c0
+        x1 = (w & 0xFFFF0000).to(tl.float32, bitcast=True) * c1
+        t = tl.sum(x0 * x0 + x1 * x1, axis=1)[:, None]
+        r = tl.math.rsqrt(t * 0.0078125 + 1e-6)
+        a = (x0 * r) * s0
+        b = (x1 * r) * s1
+        o0 = tl.where(group < 2, f00 * a + f01 * b, x0)
+        o1 = tl.where(group < 2, f10 * a + f11 * b, x1)
+        lo = o0.to(tl.bfloat16).to(tl.uint16, bitcast=True).to(tl.uint32)
+        hi = o1.to(tl.bfloat16).to(tl.uint16, bitcast=True).to(tl.uint32)
+        tl.store(out_ptr + pos * (3 * H * P) + hh * P + pp, (lo | (hi << 16)).to(tl.int32, bitcast=True))
 
 
 _norm_rotate_checked: dict[int, bool] = {}  # head dim -> the Triton kernel gave the bits of the jiterator kernel
@@ -737,6 +775,17 @@ def layernorm_modulation_quantize(x: Tensor, mod: tuple[Tensor, ...], linear: FP
     return got if fast is None else fast
 
 
+def _attention(q: Tensor, k: Tensor, v: Tensor) -> Tensor:
+    """softmax(q k^T / sqrt(D)) v of (1, H, L, D) bf16. From FA4_TOKENS tokens FlashAttention 4 with its defaults
+    takes about 3% less time than cuDNN's kernel when the GPU runs at its power limit, as it does within an image
+    (B200, 24 heads, head dim 128, loops of 2 s: 195 -> 190 us at 4176 tokens, 2658 -> 2564 us at 16464). With few
+    tokens it is several times slower."""
+    if _fa4 is not None and q.is_cuda and q.shape[0] == 1 and q.shape[2] >= FA4_TOKENS and q.dtype == torch.bfloat16:
+        return _fa4._flash_attn_fwd(q.transpose(1, 2), k.transpose(1, 2), v.transpose(1, 2))[0].transpose(1, 2)
+    with sdpa_kernel(SDPBackend.CUDNN_ATTENTION if q.is_cuda else SDPBackend.MATH):
+        return F.scaled_dot_product_attention(q, k, v)
+
+
 def packed_attention(q: Tensor, k: Tensor, v: Tensor, bounds: list[tuple[int, int]],
                      dtype: torch.dtype | None = None) -> Tensor:
     """Per-sample attention over (1, H, L, D); samples never attend to each other.
@@ -867,14 +916,14 @@ if _triton is not None:
     # _silu_quantize_kernel on the raw (unit-scale) product of the GEMM: gate and up are scaled by the row scale and the
     # column scales of the interleaved weight here, and rounded to bf16 as the scaled GEMM output would be.
     @_triton.jit
-    def _silu_quantize_raw_kernel(w_ptr, sa_ptr, sg_ptr, su_ptr, q_ptr, scale_ptr, K: tl.constexpr, TAIL: tl.constexpr):
+    def _silu_quantize_raw_kernel(w_ptr, sa_ptr, sg_ptr, su_ptr, q_ptr, scale_ptr, stride, K: tl.constexpr, TAIL: tl.constexpr):
         row = tl.program_id(0).to(tl.int64)
         r = tl.load(sa_ptr + row)
         a = tl.arange(0, 8192)
         b = tl.arange(0, TAIL)
         mb = b < K - 8192
-        va = tl.load(w_ptr + row * K + a)
-        vb = tl.load(w_ptr + row * K + 8192 + b, mask=mb, other=0)
+        va = tl.load(w_ptr + row * stride + a)
+        vb = tl.load(w_ptr + row * stride + 8192 + b, mask=mb, other=0)
         xa = ((va << 16).to(tl.float32, bitcast=True) * (r * tl.load(sg_ptr + a))).to(tl.bfloat16).to(tl.float32)
         ya = ((va & -65536).to(tl.float32, bitcast=True) * (r * tl.load(su_ptr + a))).to(tl.bfloat16).to(tl.float32)
         xb = ((vb << 16).to(tl.float32, bitcast=True) * (r * tl.load(sg_ptr + 8192 + b, mask=mb, other=0.0))).to(tl.bfloat16).to(tl.float32)
@@ -932,15 +981,17 @@ def _silu_quantize(mlp: Tensor, linear: FP8Linear):
 
 
 def _silu_quantize_raw(raw: Tensor, row_scale: Tensor, linear: FP8Linear, mlp_in: FP8Linear):
-    """_silu_quantize of the unit-scale product `raw` of mlp_in (scales row_scale and mlp_in.weight_scale), or None."""
+    """_silu_quantize of the unit-scale product `raw` of mlp_in (scales row_scale and mlp_in.weight_scale), or None.
+    raw may be the last columns of a wider buffer."""
     k = raw.shape[1] // 2
-    if _triton is None or not (8192 < k <= 9216) or k % 256 or k != linear.in_features:
+    if _triton is None or not (8192 < k <= 9216) or k % 256 or k != linear.in_features or raw.stride(1) != 1 or raw.stride(0) % 2:
         return None
     q = torch.empty(raw.shape[0], k, dtype=torch.uint8, device=raw.device)
     sc = torch.empty(raw.shape[0], 1, dtype=torch.float32, device=raw.device)
     if getattr(mlp_in, "_pair_scales", None) is None:
         mlp_in._pair_scales = (mlp_in.weight_scale[0::2].contiguous(), mlp_in.weight_scale[1::2].contiguous())
-    _silu_quantize_raw_kernel[(raw.shape[0],)](raw.view(torch.int32), row_scale, *mlp_in._pair_scales, q, sc, K=k,
+    pairs = raw.view(torch.int32)
+    _silu_quantize_raw_kernel[(raw.shape[0],)](pairs, row_scale, *mlp_in._pair_scales, q, sc, pairs.stride(0), K=k,
                                                TAIL=triton_pow2(k - 8192), num_warps=8, enable_fp_fusion=False)
     return q.view(linear.weight.dtype), sc
 
@@ -998,6 +1049,8 @@ _res_masks: dict[tuple, tuple[Tensor, ...]] = {}
 _res_gates: list[tuple[Tensor, Tensor]] = []
 _qk_off = _v_off = _pad_off = _glue_off = _res_off = False
 _slots_off = False  # True: every step computes its text blocks and its modulation itself
+MERGED_ROWS = 1024  # under this many rows q, k, v and mlp_in are one GEMM on the stacked weights (Block._projections_raw)
+FA4_TOKENS = 3000  # from this many tokens the attention of an FP8 block is FlashAttention 4 (see _attention)
 SLOT_ROWS = 2560  # the text rows of one pass of DiT.schedule_table over the text blocks
 
 
@@ -1280,8 +1333,8 @@ class Block(nn.Module):
         self.mlp_out = nn.Linear(mlp_hidden, hidden, bias=False)
         self.norm = QKNorm(hidden // heads)
         self.mlp_interleaved = False  # mlp_in rows reordered to (gate_in[0], up[0], gate_in[1], up[1], ...)
-        for name in ("qk_weight", "qk_scale", "qk_norm", "in_weight", "in_norm"):  # see merge_qk and merge_in
-            self.register_buffer(name, None, persistent=False)
+        for name in ("qk_weight", "qk_scale", "qk_norm", "in_weight", "in_norm", "fp8_weight", "fp8_scale"):
+            self.register_buffer(name, None, persistent=False)  # see merge_qk, merge_in and merge_fp8
 
     def merge_qk(self) -> None:
         """Stores the FP8 weights of q_proj and k_proj as the halves of one (2 * hidden, hidden) weight, which the two
@@ -1297,6 +1350,44 @@ class Block(nn.Module):
         self.qk_scale = torch.cat((q.weight_scale, k.weight_scale)).float().contiguous()
         norms = (self.norm.query_norm.scale, self.norm.key_norm.scale)
         self.qk_norm = torch.cat([s.detach().float().repeat(self.heads) for s in norms]).contiguous()
+
+    def merge_fp8(self) -> None:
+        """After merge_qk and interleave_mlp: stores the FP8 weights of q_proj, k_proj, v_proj and mlp_in as one
+        (9 * hidden, hidden) weight, which the four linears and qk_weight then view, with their column scales as one
+        fp32 row: one GEMM on the quantized input makes the four unit-scale products (see _projections_raw)."""
+        linears = (self.q_proj, self.k_proj, self.v_proj, self.mlp_in)
+        n = self.heads * 128
+        if (self.fp8_weight is not None or self.qk_weight is None or not self.mlp_interleaved
+                or not all(isinstance(p, FP8Linear) for p in linears) or self.v_proj.out_features != n
+                or self.v_proj.weight.shape[1] != self.qk_weight.shape[1] or self.mlp_in.weight.shape[1] != self.qk_weight.shape[1]):
+            return
+        dtype = self.qk_weight.dtype
+        self.fp8_weight = torch.cat([t.view(torch.uint8) for t in (self.qk_weight, self.v_proj.weight, self.mlp_in.weight)]).view(dtype)
+        self.qk_weight = self.fp8_weight[:2 * n]
+        self.q_proj.weight, self.k_proj.weight = self.fp8_weight[:n], self.fp8_weight[n:2 * n]
+        self.v_proj.weight, self.mlp_in.weight = self.fp8_weight[2 * n:3 * n], self.fp8_weight[3 * n:]
+        self.fp8_scale = torch.cat([p.weight_scale for p in linears]).float().contiguous()
+
+    def _projections_raw(self, shared: tuple[Tensor, Tensor], freqs: Tensor) -> tuple | None:
+        """For few rows, where a GEMM takes as long as one pass of its tiles over the GPU whatever its width: q, k
+        (normed and rotated) and v, each (1, heads, L, 128) bf16, and the quantized silu(gate) * up with its row
+        scales, from one GEMM of the quantized rows shared[0] on merge_fp8's weight. Two kernels read its unit-scale
+        bf16 product and apply the row scales shared[1] and the column scales. None when not run."""
+        q, row_scale = shared
+        m, heads = q.shape[0], self.heads
+        if self.fp8_weight is None or not q.is_cuda or freqs.shape != (1, 1, m, 64, 2, 2) or not freqs.is_contiguous():
+            return None
+        one = _fp8._unit_scale(q.device)
+        raw = torch._scaled_mm(q, self.fp8_weight.T, one, one, out_dtype=torch.bfloat16, use_fast_accum=True)
+        n = heads * 128
+        packed = torch.empty(m, 3 * heads, 64, dtype=torch.int32, device=q.device)
+        _qkv_raw_kernel[(m, 3 * heads // 4)](raw.view(torch.int32), row_scale, self.fp8_scale, self.qk_norm, freqs, packed,
+                                             raw.shape[1] // 2, heads, HP=4, P=64, num_warps=1, enable_fp_fusion=False)
+        hidden = _silu_quantize_raw(raw[:, 3 * n:], row_scale, self.mlp_out, self.mlp_in)
+        if hidden is None:
+            return None
+        thirds = packed.view(torch.bfloat16).view(1, m, 3, heads, 128)
+        return tuple(thirds[:, :, i].transpose(1, 2) for i in range(3)) + (hidden,)
 
     def merge_in(self) -> None:
         """Stores the bf16 weights of q_proj, k_proj, v_proj and mlp_in of a block of plain linears (the text blocks) as
@@ -1433,10 +1524,25 @@ class Block(nn.Module):
                 shared = self.q_proj.quantize_input(x_mod)
             raw_ok = (self.mlp_interleaved and _triton is not None and x.shape[0] % ROW_ALIGNMENT == 0 and shared[0].shape[0] == x.shape[0]
                       and self.mlp_in.out_features % 256 == 0 and self.mlp_in.in_features % 256 == 0 and x.is_cuda and not _silu_raw_off)
-            v_raw = _quack_v(shared[0], shared[1], self.v_proj) if raw_ok else None
-            if v_raw is None:
-                v_raw = self.v_proj(x_mod, shared)
-            if raw_ok and self.q_proj.out_features == self.k_proj.out_features == self.heads * 128 and freqs.shape[-3:] == (64, 2, 2) and freqs.dtype == torch.float32 and freqs.is_contiguous():
+            merged = None  # the quantized hidden of _projections_raw, which then made q, k and v too
+            if (raw_ok and compact is not None and x.shape[0] < MERGED_ROWS and freqs.dtype == torch.float32
+                    and len(bounds) == 1 and bounds[0][0] == 0 and bounds[0][1] > 0 and quantize_heads is not None
+                    and isinstance(self.attn_out, FP8Linear) and isinstance(self.mlp_out, FP8Linear)
+                    and self.mlp_out.in_features == self.mlp_in.out_features // 2 and x.dtype == torch.bfloat16
+                    and x.is_contiguous() and x.shape[1] % 1024 == 0 and self.attn_out.in_features == self.heads * 128
+                    and self.attn_out.out_features == self.mlp_out.out_features == x.shape[1] and not _silu_raw_off
+                    and compact[2].stride(1) == 1 and compact[2].is_contiguous()):
+                merged = self._projections_raw(shared, freqs)
+            if merged is not None:
+                q, k, v, merged = merged
+                q_raw = k_raw = v_raw = pre_hidden = mlp = None
+            else:
+                v_raw = _quack_v(shared[0], shared[1], self.v_proj) if raw_ok else None
+                if v_raw is None:
+                    v_raw = self.v_proj(x_mod, shared)
+            if merged is not None:
+                pass
+            elif raw_ok and self.q_proj.out_features == self.k_proj.out_features == self.heads * 128 and freqs.shape[-3:] == (64, 2, 2) and freqs.dtype == torch.float32 and freqs.is_contiguous():
                 q_raw = k_raw = None
                 qk = _quack_qk(self, shared[0], shared[1], freqs)
                 if qk is not None:
@@ -1448,11 +1554,12 @@ class Block(nn.Module):
                                          self.norm.key_norm.scale, freqs, self.heads)
             else:
                 q_raw, k_raw = self.q_proj(x_mod, shared), self.k_proj(x_mod, shared)
-            pre_hidden = _quack_hidden(shared[0], shared[1], self.mlp_in) if raw_ok and self.mlp_out.in_features == self.mlp_in.out_features // 2 else None
-            if pre_hidden is not None:
-                mlp = pre_hidden
-            else:
-                mlp = self.mlp_in.forward_raw(shared[0]) if raw_ok else self.mlp_in(x_mod, shared)
+            if merged is None:
+                pre_hidden = _quack_hidden(shared[0], shared[1], self.mlp_in) if raw_ok and self.mlp_out.in_features == self.mlp_in.out_features // 2 else None
+                if pre_hidden is not None:
+                    mlp = pre_hidden
+                else:
+                    mlp = self.mlp_in.forward_raw(shared[0]) if raw_ok else self.mlp_in(x_mod, shared)
             mlp_raw = raw_ok
         else:
             out = self._forward_bf16(x, freqs, bounds, mod)
@@ -1461,10 +1568,11 @@ class Block(nn.Module):
             x_mod = layernorm_modulation(x, mod[1], mod[0], mod[3:])
             q_raw, k_raw, v_raw, mlp = (p(x_mod) for p in projections)
             mlp_raw = False
-            pre_hidden = None
+            pre_hidden = merged = None
         if q_raw is not None:
             q, k = self.norm(split(q_raw), split(k_raw), freqs)
-        v = split(v_raw)
+        if v_raw is not None:
+            v = split(v_raw)
         fused = x.is_cuda and x.numel() > 0 and isinstance(self.attn_out, FP8Linear) and isinstance(self.mlp_out, FP8Linear)
         # the bf16 values in fp32, which the FP8 linear quantizes without a cast pass
         direct = (fused and len(bounds) == 1 and bounds[0][0] == 0 and bounds[0][1] > 0 and q.dtype == torch.bfloat16
@@ -1472,14 +1580,15 @@ class Block(nn.Module):
                   and self.attn_out.in_features == q.shape[1] * q.shape[3] and quantize_heads is not None)
         if direct:  # the attention result is quantized in place of the fp32 layout copy
             end = bounds[0][1]
-            with sdpa_kernel(SDPBackend.CUDNN_ATTENTION):
-                chunk = F.scaled_dot_product_attention(q[:, :, :end], k[:, :, :end], v[:, :, :end])
+            chunk = _attention(q[:, :, :end], k[:, :, :end], v[:, :, :end])
             qa, sa = quantize_heads(chunk, x.shape[0])
             attn = (qa, sa)
         else:
             attn = packed_attention(q, k, v.to(q.dtype), bounds, torch.float32 if fused else None)
         fused_q = None
-        if pre_hidden is not None:
+        if merged is not None:
+            fused_q = merged
+        elif pre_hidden is not None:
             if direct and pre_hidden.is_contiguous():
                 fused_q = self.mlp_out.quantize_input(pre_hidden)
         elif mlp_raw:
