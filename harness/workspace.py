@@ -1,7 +1,7 @@
 """The folder that the agent edits: a git repository that starts as a copy of the starting code.
 
-The folder ``.harness`` inside it holds the agent's commands, and ``scratch`` the agent's scripts for scratch runs.
-Git does not track them.
+The folder ``.harness`` inside it holds the agent's commands, ``scratch`` the agent's scripts for scratch runs and
+``directions.md`` a list of directions that the agent writes. Git does not track them.
 """
 
 import shutil
@@ -9,6 +9,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
+from harness import strategy
 from harness.adapter import starting_code
 
 PRIVATE = ".harness"
@@ -29,7 +30,7 @@ def configure(folder: Path) -> None:
     git(folder, "config", "user.name", "agent")
     git(folder, "config", "user.email", "agent@localhost")
     git(folder, "config", "core.excludesFile", "/dev/null")  # the agent's sandbox cannot read the user's own
-    (folder / ".git" / "info" / "exclude").write_text(f"{PRIVATE}/\n/{SCRATCH}/\n__pycache__/\n")
+    (folder / ".git" / "info" / "exclude").write_text(f"{PRIVATE}/\n/{SCRATCH}/\n/{strategy.FILE}\n__pycache__/\n")
 
 
 def create(folder: Path, target: str) -> str:

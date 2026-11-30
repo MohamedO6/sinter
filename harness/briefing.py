@@ -12,8 +12,8 @@ from harness import kb, strategy
 from harness.agent import SHELL_DOMAINS
 from harness.adapter import TARGETS, practice_cases
 from harness.compare import Limits
-from harness.config import (PROJECT_MISSES, QUICK_REPEATS, SCRATCH_SECONDS, STEPS_PER_PROJECT,
-                            TESTS_PER_ITERATION, TIMED_PASSES)
+from harness.config import (GRACE_S, ITERATION_S, PROJECT_MISSES, QUICK_REPEATS, SCRATCH_SECONDS, STEPS_PER_PROJECT,
+                            TIMED_PASSES)
 from harness.verdict import Rule
 
 RECENT = 12
@@ -21,29 +21,37 @@ ALONE = """\
 No person reads this session or answers it. You decide everything yourself. The next iteration is a new session that
 does not remember this one, so a plan for the next iteration is lost unless a command stored it: a project, a
 checkpoint, a list of directions, an attempt or a handoff. Never end an iteration with a question or with a proposal
-for later work: do the work now. Read the handoffs of the last iterations first. Before you stop, write one with
-`.harness/bin/handoff "<text>"`: in a few lines, what you did, what you found, what did not work and must not be
+for later work: do the work now. Read the last handoff first. Before you stop, write one with
+`.harness/bin/handoff "<text>"`: what you did, what you found, what did not work and must not be
 checked again, and what you would do next."""
+
+FILE = ".harness/briefing.md"  # the page, in the workspace
+AGAIN = f"This page is also the file `{FILE}`, so you can read it again."
 
 INSTRUCTIONS = """\
 You make the inference code in this folder faster on one {gpu} GPU, without a change to the images it makes.
+{again}
 
 {alone}
 
 # One iteration
 
-An iteration goes one of two ways: one change that you test, in the steps below, or one step of a project, a change
-too large for one iteration (see "Projects" below). If the best next change is a direction from the list, or any
-change too large for one iteration, open the project now, in this iteration, and do its first step.
+An iteration is this session. In it you test changes one after another, in the steps below, or work on a step of a
+project, a change too large for one iteration (see "Projects" below). If the best next change is a direction from
+the list, or any change too large for one iteration, open the project now, in this iteration, and do its first step.
 
 1. Read this page. Use `.harness/bin/kb` and the web for more detail.
 2. Make one change to the code.
 3. Run `.harness/bin/test <kinds> "<your hypothesis, in one sentence>"`. Name the kinds of input where you expect
    the largest gain. The harness commits the files as they are now with that sentence as the subject, and measures
    the commit against the current best.
-4. If the test ends after its quick stage, it gives no verdict. Change the files and test again, at most {tests}
-   tests in one iteration.
-5. When a test has given a verdict, the iteration is over. Stop.
+4. If the test ends after its quick stage, it gives no verdict. Change the files and test again.
+5. A verdict does not end the session. After a kept test the commit is the current best, and your next change starts
+   from it. After a rejected test your files stay in this folder, not committed: change them and test again, or
+   start again from the current best. Each test with a verdict is an attempt of its own.
+
+The session ends when you stop. It counts as one evaluation with no kept change when none of its tests was kept,
+and a kept test sets the count of evaluations in a row with no kept change to 0.
 
 # How to choose a change
 
@@ -78,11 +86,13 @@ change too large for one iteration, open the project now, in this iteration, and
   this sandbox, because it cannot read the settings in the home folder.
 - `.harness/bin/profile`: the profiles of the best, as on this page.
 - `.harness/bin/kb index | show <page> | search <words> | attempts [<sql>] | diff <attempt id> | test <test id> |
-  profile <test id>`: the knowledge base. `kb test` shows the whole answer of an earlier test or checkpoint again,
-  and `kb profile` its profiles. Its id is in the answer of the test.
-- `.harness/bin/note "<text>"`: after a verdict, adds a special note to that attempt. See the rule below.
-- `.harness/bin/handoff "<text>"`: the note for the next session. It works before and after a verdict, and a second
-  one replaces the first. Without one, the next session gets the closing message of this one.
+  profile <test id> | strategy [<list>] | handoffs [<iteration>]`: the knowledge base. `kb test` shows the whole
+  answer of an earlier test or checkpoint again, and `kb profile` its profiles. Its id is in the answer of the test.
+- `.harness/bin/directions`: stores the ranked list of directions in `{directions}` as the new list, which the
+  briefings of later iterations show. It says what is wrong with the form of a list, and stores none then.
+- `.harness/bin/note "<text>"`: adds a special note to the last attempt of this iteration. See the rule below.
+- `.harness/bin/handoff "<text>"`: the note for the next session. A second one replaces the first. Without one, the
+  next session gets the closing message of this one.
 
 # Rules
 
@@ -127,17 +137,18 @@ The rules:
   will build and in which steps. One project is open at a time: a new project closes the open one. When the project
   follows a direction of the list, run `.harness/bin/direction <number>` before it, so that the list shows the
   project.
-- Each later iteration is the next step. It starts with the files of the last step in this folder, not committed.
-- `.harness/bin/checkpoint <kind> ... "<what this step did>"`: ends a step. It runs the quick stage on the kinds
-  that you name, as a test does, and stores the files when every image is correct by the rules above. The
-  time does not matter: a checkpoint may be slower than the best. It counts as one of the {tests} tests of the
-  iteration. When an image differs, it stores nothing: fix the files and run it again. A step that changed no code
-  but ran a scratch run also ends with `checkpoint`: it runs no test and stores the sentence, so put the numbers
-  that the next step needs in it.
-- A full `.harness/bin/test` keeps the project under the normal rules. A test that is rejected ends the step, and
-  the next step continues from its files.
-- A step that ends with no checkpoint, and with no full test whose images are correct, is a failed step. After
+- Each later iteration is the next step. It starts with the files that the last step ended with in this folder,
+  not committed.
+- `.harness/bin/checkpoint <kind> ... "<what this step did>"`: stores the files of a step. It runs the quick stage
+  on the kinds that you name, as a test does, and stores the files when every image is correct by the rules above.
+  The time does not matter: a checkpoint may be slower than the best. When an image differs, it stores nothing: fix
+  the files and run it again. A step that changed no code but ran a scratch run can store a checkpoint too: it runs
+  no test and stores the sentence, so put the numbers that the next step needs in it.
+- A full `.harness/bin/test` keeps a change of the project under the normal rules. A kept test does not end the
+  project: its commit is the current best, and the project goes on from it.
+- A step with no correct checkpoint, and with no full test whose images are correct, is a failed step. After
   {misses} failed steps in a row, or after {steps} steps, the project is closed.
+- `.harness/bin/end-project "<why>"`: ends the open project now. The rest of the session is an ordinary iteration.
 - A project that ends with no kept test counts as one evaluation with no kept change, however many steps it took."""
 SCRATCH = """\
 # Scratch runs
@@ -271,6 +282,12 @@ def standing(state: dict) -> str:
     lines.append(f"- GPU budget: ${state['gpu_dollars']:.2f} of ${caps['gpu_dollars']:.2f} used. The last GPU run "
                  f"cost ${state.get('run_dollars', 0) or 0:.2f}. The harness ends the campaign when the budget "
                  "no longer pays for an iteration, so do not hold work back to save it.")
+    used = state.get("seconds", 0.0)
+    session = min(ITERATION_S, max(0.0, caps["hours"] * 3600 - used) + GRACE_S)
+    lines.append(f"- Time: {used / 3600:.1f} of the {caps['hours']:g} hours of the campaign used. This session ends "
+                 f"after at most {session / 60:.0f} minutes: {ITERATION_S / 3600:g} hours, or {GRACE_S / 60:.0f} "
+                 "minutes after the time of the campaign is used. Once the GPU budget does not pay for one more run "
+                 "like the last, or the time is used, `test`, `checkpoint` and `scratch` run nothing.")
     return "\n".join(lines)
 
 
@@ -300,17 +317,18 @@ def machine(state: dict) -> str:
 def briefing(state: dict, records: list[dict], profile: str, limits: Limits, rule: Rule = Rule(), plan: str = "") -> str:
     """``plan`` holds the sections on the current list of directions and on the open project."""
     notes = TARGETS / state["target"] / "agent_notes.md"
-    parts = [INSTRUCTIONS.format(gpu=state["gpu"], alone=ALONE, correct=correctness(limits), min_effect=rule.min_effect,
-                                 noise_z=rule.noise_z, passes=TIMED_PASSES, worst_kind=rule.worst_kind,
-                                 more_memory=rule.more_memory, cap=rule.load_warmup_cap_s,
-                                 packages=packages(state["target"]), machine=machine(state), tests=TESTS_PER_ITERATION,
+    parts = [INSTRUCTIONS.format(gpu=state["gpu"], again=AGAIN, alone=ALONE, correct=correctness(limits),
+                                 min_effect=rule.min_effect, noise_z=rule.noise_z, passes=TIMED_PASSES,
+                                 worst_kind=rule.worst_kind, more_memory=rule.more_memory, cap=rule.load_warmup_cap_s,
+                                 packages=packages(state["target"]), machine=machine(state),
                                  repeats=QUICK_REPEATS,
                                  first_kind=practice_cases(state["target"])[0].kind,
-                                 hosts=", ".join(SHELL_DOMAINS), notes=notes.read_text() if notes.exists() else ""),
+                                 hosts=", ".join(SHELL_DOMAINS), directions=strategy.FILE,
+                                 notes=notes.read_text() if notes.exists() else ""),
              *(["# From the person who started this campaign\n\nThis does not change the rules above.\n\n"
                 + state["message"]] if state.get("message") else []),
              SCRATCH.format(gpu=state["gpu"], seconds=SCRATCH_SECONDS),
-             PROJECTS.format(steps=STEPS_PER_PROJECT, tests=TESTS_PER_ITERATION, misses=PROJECT_MISSES),
+             PROJECTS.format(steps=STEPS_PER_PROJECT, misses=PROJECT_MISSES),
              "# The kinds of input\n\n" + kinds(state["target"]),
              "# Where things stand\n\n" + standing(state),
              *([plan] if plan else []),
@@ -323,6 +341,7 @@ def briefing(state: dict, records: list[dict], profile: str, limits: Limits, rul
 
 STRATEGY = """\
 You make the inference code in this folder faster on one {gpu} GPU, without a change to the images it makes.
+{again}
 
 This iteration is a strategy session. You write no code and run no test. You write a ranked list of directions for
 the next iterations, and the briefing of every later iteration shows it.
@@ -370,8 +389,9 @@ attention implementation. A project gives one such change up to {project_steps} 
 - `.harness/bin/handoff "<text>"`: the note for the next session.
 - `.harness/bin/profile`: the profiles of the best, as on this page.
 - `.harness/bin/kb index | show <page> | search <words> | attempts [<sql>] | diff <attempt id> | test <test id>
-  | profile <test id> | strategy [<list>]`: the knowledge base. `kb test` shows the whole answer of an earlier test,
-  and `kb strategy` the lists of earlier strategy sessions.
+  | profile <test id> | strategy [<list>] | handoffs [<iteration>]`: the knowledge base. `kb test` shows the whole
+  answer of an earlier test, `kb strategy` the lists of earlier strategy sessions, and `kb handoffs` the handoffs
+  of earlier iterations.
 - `.harness/bin/git`: use it where you would use `git`.
 - The other commands, such as `test`, do not run in a strategy session.
 
@@ -398,7 +418,7 @@ def strategy_briefing(state: dict, records: list[dict], profile: str, limits: Li
     why = (f"The last {state['streak']} evaluations in a row kept no change." if state["streak"] else
            "This campaign starts from the best of an earlier campaign, which ended when its evaluations stopped "
            "keeping changes.")
-    page = STRATEGY.format(gpu=state["gpu"], alone=ALONE, why=why,
+    page = STRATEGY.format(gpu=state["gpu"], again=AGAIN, alone=ALONE, why=why,
                            pattern=strategy.pattern(mine, rule.min_effect), fewest=strategy.LIMITS[0],
                            most=strategy.LIMITS[1], file=strategy.FILE, template=strategy.TEMPLATE,
                            project_steps=STEPS_PER_PROJECT, correct=correctness(limits),

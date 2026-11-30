@@ -33,7 +33,7 @@ unknown = run(".harness/bin/test", "9", "a hypothesis")
 diff = run(".harness/bin/git", "diff", "--stat")
 no_hypothesis = run(".harness/bin/test")
 tested = run(".harness/bin/test", {kind!r}, {subject!r})
-run(".harness/bin/note", "the row loop ran four times")
+run(".harness/bin/note", "the row loop ran four times. " + "x" * 5000)
 again = run(".harness/bin/test", "another hypothesis")
 print(json.dumps({{"total_cost_usd": 0.25, "unknown": unknown, "tested": tested, "again": again, "diff": diff, "no_hypothesis": no_hypothesis}}))
 '''
@@ -62,18 +62,19 @@ def test_a_good_change_is_kept_and_profiled(campaign, tmp_path):
                                        "Verdict: kept.")
     assert "on average over the 3 kinds" in report["tested"]
     assert campaign.answer({"command": "kb", "arguments": ["test", test]})[0] + "\n" == report["tested"]
-    assert report["tested"].strip().endswith("Verdict: kept. This iteration is over. Stop now.")
+    assert report["tested"].strip().endswith("Verdict: kept. This commit is the current best, and the next test "
+                                             "measures against it.")
     assert "The practice prompts of the quick stage:" in report["tested"]
     assert "Each image ran 3 times" in report["tested"]
     assert "One profiled image of each arm: kind 1, 96x96" in report["tested"]
     assert "stage step" in report["tested"] and "kb profile" in report["tested"]
     assert "No kind 9" in report["unknown"] and campaign.tests == 1
-    assert "This iteration is over" in report["again"]
+    assert "Nothing to test. The files are the same as the current best." in report["again"]
     assert "fakemodel.py" in report["diff"] and "Give your hypothesis" in report["no_hypothesis"]
     assert state["best"] == workspace.head(campaign.workspace) != state["base"]
     assert state["streak"] == 0 and state["kept"] == 1 and state["agent_dollars"] == 0.25 and state["profile"]
     assert record["verdict"] == "kept" and record["hypothesis"] == "compute each row once"
-    assert record["special_note"] == "the row loop ran four times" and record["parent"] == state["base"]
+    assert record["special_note"] == "the row loop ran four times. " + "x" * 5000 and record["parent"] == state["base"]
     assert "if True" in campaign.store.get(f"attempts/fake/{record['id']}/change.diff").decode()
     assert "kind 1, 96x96" in campaign.answer({"command": "kb", "arguments": ["profile", record["id"]]})[0]
     assert "No profile" in campaign.answer({"command": "kb", "arguments": ["profile", "../x"]})[0]
@@ -187,7 +188,9 @@ def test_a_change_that_passes_the_quick_stage_and_fails_later_is_rejected(campai
     # Faster, and wrong only on images that are 64 pixels wide. The quick stage runs kind 1, which is 96 wide.
     wrong_on_one_kind = (FAST[0], "        if x.shape[1] == 64:\n            x = x * 0\n" + FAST[1])
     report = session(campaign, tmp_path, wrong_on_one_kind, "compute each row once")
-    (record,) = attempts(campaign.store, "fake")
+    # The files stay after the verdict, so the agent's second test runs them again: two attempts, one failure.
+    again, record = sorted(attempts(campaign.store, "fake"), key=lambda record: record["hypothesis"])
+    assert again["verdict"] == "rejected" and again["hypothesis"] == "another hypothesis"
     assert "Verdict: rejected." in report["tested"] and not any(case.id in json.dumps(report) for case in HIDDEN)
     stream = (campaign.folder / "sessions" / "001.transcript.jsonl").read_text()
     assert "Verdict: rejected." in stream and not any(case.id in stream or case.prompt in stream for case in HIDDEN)
@@ -212,6 +215,27 @@ def test_the_gpu_budget_stops_a_campaign(campaign):
     assert campaign.stop_reason() == "the GPU budget is used" and campaign.test([])[1] == 1
 
 
+def test_the_gpu_commands_refuse_once_the_budget_or_the_time_is_used(campaign):
+    campaign.state |= {"gpu_dollars": 9.0, "run_dollars": 1.5}  # $1 is left, and the last run cost $1.50
+    text, code = campaign.answer({"command": "test", "arguments": ["1", "a change"]})
+    assert code == 1 and text.startswith("The GPU budget is used, so the campaign is ending") and "handoff" in text
+    assert campaign.answer({"command": "checkpoint", "arguments": ["1", "a step"]})[1] == 1
+    campaign.state |= {"gpu_dollars": 0.0, "seconds": 3000.0}
+    assert campaign.spent() is None
+    campaign.started = time.time() - 600  # an iteration in progress brings the campaign to its hour
+    assert campaign.answer({"command": "scratch", "arguments": ["x.py"]})[0].startswith("The time limit is reached")
+    assert campaign.stop_reason() == "the time limit is reached"
+
+
+def test_a_session_ends_soon_after_the_time_of_the_campaign_is_used(campaign, monkeypatch):
+    monkeypatch.setattr("harness.campaign.GRACE_S", 1)
+    monkeypatch.setattr("harness.campaign.RETRY_S", 0)  # the stopped session gave no result
+    campaign.state["seconds"] = campaign.state["caps"]["hours"] * 3600
+    started = time.time()
+    campaign.iteration(arguments=[sys.executable, "-c", "import time; time.sleep(60)"])
+    assert time.time() - started < 30 and campaign.state["iterations"] == 1
+
+
 def test_a_gpu_budget_that_cannot_pay_for_one_more_iteration_stops_a_campaign(campaign):
     cap = campaign.state["caps"]["gpu_dollars"]
     campaign.state |= {"iterations": 10, "gpu_dollars": 0.5 * cap}  # an iteration costs a twentieth of the budget
@@ -220,12 +244,6 @@ def test_a_gpu_budget_that_cannot_pay_for_one_more_iteration_stops_a_campaign(ca
     assert campaign.stop_reason() == "the GPU budget is used"
     campaign.state |= {"iterations": 0, "gpu_dollars": 0.2 * cap}  # the first profile, before any iteration
     assert campaign.stop_reason() is None
-
-
-def test_an_iteration_has_a_limit_on_tests(campaign):
-    campaign.tests = 4
-    text, code = campaign.test([])
-    assert code == 1 and "used its 4 tests" in text
 
 
 # A scripted agent for the tests of a change that takes several iterations. ``body`` is Python that uses ``run``
@@ -249,6 +267,31 @@ def scripted(campaign: Campaign, tmp_path, body: str) -> dict:
     script = tmp_path / "steps.py"
     script.write_text(STEPS.format(body=body))
     return campaign.iteration(arguments=[sys.executable, str(script)])
+
+
+def test_a_session_goes_on_after_a_verdict(campaign, tmp_path):
+    slow = FAST_BUT_ONE_KIND_SLOW
+    report = scripted(campaign, tmp_path, f"edit({slow[0]!r}, {slow[1]!r})\n"
+                      "out['rejected'] = run('.harness/bin/test', '1', 'one pass, but twelve on wide images')\n"
+                      "out['after_rejected'] = source.read_text()\n"
+                      "out['status'] = run('.harness/bin/git', 'status', '--porcelain')\n"
+                      "edit('12 if x.shape[1] == 128 else 1', '1')\n"
+                      "out['kept'] = run('.harness/bin/test', '1', 'one pass on every image')\n"
+                      "out['noted'] = run('.harness/bin/note', 'the wide images were the slow ones')\n"
+                      f"edit('        for _ in range(1):\\n', {WRONG!r} + '        for _ in range(1):\\n')\n"
+                      "out['quick'] = run('.harness/bin/test', '1', 'a black image is fast')")
+    assert "Verdict: rejected." in report["rejected"] and "Your files stay in this folder" in report["rejected"]
+    assert "range(12" in report["after_rejected"] and "fakemodel.py" in report["status"]
+    assert "Verdict: kept." in report["kept"] and "The test ended after the quick stage" in report["quick"]
+    rejected, kept, unfinished = sorted(attempts(campaign.store, "fake"), key=lambda record: record["created"])
+    state = campaign.state
+    assert [rejected["verdict"], kept["verdict"], unfinished["verdict"]] == ["rejected", "kept", "unfinished"]
+    assert rejected["parent"] == kept["parent"] == state["base"] and unfinished["parent"] == state["best"]
+    assert workspace.subject(campaign.workspace, state["best"]) == "one pass on every image"
+    assert kept["special_note"] == "the wide images were the slow ones" and unfinished["hypothesis"] == "a black image is fast"
+    assert "range(1)" in campaign.store.get(f"attempts/fake/{kept['id']}/change.diff").decode()
+    assert state["streak"] == 0 and state["kept"] == 1 and state["iterations"] == 1
+    assert workspace.head(campaign.workspace) == state["best"] and workspace.is_clean(campaign.workspace)
 
 
 def test_a_session_that_fails_before_a_test_is_not_a_failure(campaign, monkeypatch):
@@ -318,6 +361,24 @@ def test_a_strategy_session_follows_failures_and_writes_no_code(campaign, tmp_pa
     assert "Directions" not in (campaign.folder / "sessions" / "003.briefing.md").read_text().split("# Profile")[0]
 
 
+def test_any_session_can_store_a_new_list_of_directions(campaign, tmp_path):
+    first = scripted(campaign, tmp_path, f"pathlib.Path('directions.md').write_text({DIRECTIONS!r})\n"
+                     "out['stored'] = run('.harness/bin/directions')\n"
+                     f"edit({FAST[0]!r}, {FAST[1]!r})\n"
+                     "out['tested'] = run('.harness/bin/test', '1', 'compute each row once')")
+    assert "List 1 is stored, with 2 directions" in first["stored"] and "Verdict: kept." in first["tested"]
+    (record,) = attempts(campaign.store, "fake")
+    assert "directions.md" not in campaign.store.get(f"attempts/fake/{record['id']}/change.diff").decode()
+    second = scripted(campaign, tmp_path, "out['left'] = str(pathlib.Path('directions.md').exists())\n"
+                      f"pathlib.Path('directions.md').write_text({DIRECTIONS.replace('a vectorized step', 'a fused step')!r})"
+                      "\nout['stored'] = run('.harness/bin/directions')")
+    assert second["left"] == "False" and "List 2 is stored" in second["stored"]
+    page = (campaign.folder / "sessions" / "002.briefing.md").read_text()
+    assert "Iteration 1 wrote this ranked list of directions (list 1)" in page and "Any session can store" in page
+    assert [listed["iteration"] for listed in campaign.state["strategies"]] == [1, 2]
+    assert "## 2. a fused step" in campaign.answer({"command": "kb", "arguments": ["strategy", "2"]})[0]
+
+
 def test_a_strategy_session_with_no_list_that_failed_runs_again(campaign, monkeypatch):
     monkeypatch.setattr("harness.campaign.RETRY_S", 0)
     campaign.state["strategy_due"] = True
@@ -342,7 +403,7 @@ def project_records(campaign: Campaign) -> list[dict]:
                   key=lambda record: record["step"])
 
 
-def test_a_project_runs_past_four_steps_and_is_kept_by_a_full_test(campaign, tmp_path):
+def test_a_project_runs_past_four_steps_and_goes_on_after_a_kept_test(campaign, tmp_path):
     first = step(campaign, tmp_path, 1, "out['opened'] = run('.harness/bin/project', 'one pass', 'blur each row once')")
     (project,) = campaign.state["projects"]
     assert "Project 'one pass' is open" in first["opened"] and "The checkpoint is stored: step 1 of 15" in first["end"]
@@ -352,6 +413,7 @@ def test_a_project_runs_past_four_steps_and_is_kept_by_a_full_test(campaign, tmp
         assert f"# step {n - 1}" in later["start"] and f"step {n} of 15" in later["end"]
     page = (campaign.folder / "sessions" / "005.briefing.md").read_text()
     assert "# The open project" in page and "This iteration is step 5 of 15" in page and "blur each row once" in page
+    assert (campaign.workspace / ".harness" / "briefing.md").read_text() == page and "`.harness/briefing.md`" in page
     assert f"- step 1, checkpoint, attempt {project_records(campaign)[0]['id']}: step 1" in page
     assert "# Projects: one change over many iterations" in page
     records = project_records(campaign)
@@ -364,8 +426,20 @@ def test_a_project_runs_past_four_steps_and_is_kept_by_a_full_test(campaign, tmp
     kept = scripted(campaign, tmp_path, f"edit({FAST[0]!r}, {FAST[1]!r})\n"
                     "out['tested'] = run('.harness/bin/test', '1', 'blur each row once')")
     assert "Verdict: kept." in kept["tested"] and "# step 5" in kept["source"]
-    assert project["status"] == "kept" and project["step"] == 6 and campaign.state["kept"] == 1
-    assert "# step 5" in (campaign.workspace / "fakemodel.py").read_text() and not campaign.open_project()
+    assert project["status"] == "open" and project["kept"] and project["step"] == 6 and campaign.state["kept"] == 1
+    assert "# step 5" in (campaign.workspace / "fakemodel.py").read_text() and campaign.open_project() is project
+    ended = scripted(campaign, tmp_path, "out['start'] = source.read_text()\n"
+                     "out['empty'] = run('.harness/bin/end-project')\n"
+                     "out['ended'] = run('.harness/bin/end-project', 'the plan is done')")
+    page = (campaign.folder / "sessions" / "007.briefing.md").read_text()
+    assert "The last step ended with a kept test" in page and "A test of it was kept." in page
+    assert "if True" in ended["start"] and "Say why" in ended["empty"]
+    assert "Project 'one pass' is closed. A test of it was kept." in ended["ended"]
+    assert project["status"] == "kept" and project["reason"] == "the plan is done" and project["step"] == 6
+    assert campaign.state["streak"] == 0 and not campaign.open_project()
+    scripted(campaign, tmp_path, "pass")
+    assert "# The open project" not in (campaign.folder / "sessions" / "008.briefing.md").read_text()
+    assert campaign.state["streak"] == 1
 
 
 def test_a_project_whose_checkpoints_fail_is_closed_as_one_failure(campaign, tmp_path):
@@ -537,26 +611,28 @@ def test_a_strategy_session_with_no_list_is_resumed_and_one_with_a_list_is_not(c
     assert len(sessions_of(campaign)) == 1 and len(campaign.state["strategies"]) == 2
 
 
-def test_a_handoff_or_else_the_closing_message_reaches_the_next_briefings(campaign, tmp_path, monkeypatch):
-    monkeypatch.setattr("harness.campaign.HANDOFFS_SHOWN", 2)
+def test_a_handoff_or_else_the_closing_message_reaches_the_next_briefings(campaign, tmp_path):
     campaign.state["caps"]["max_failures_in_a_row"] = 10
     wrote = scripted(campaign, tmp_path, "out['empty'] = run('.harness/bin/handoff')\n"
                      "out['saved'] = run('.harness/bin/handoff', 'the row loop is the cost; do not retry the cache')")
-    assert "at most 2000 characters" in wrote["empty"] and "handoff is saved" in wrote["saved"]
+    assert "Give the note" in wrote["empty"] and "handoff is saved" in wrote["saved"]
     closing = json.dumps({"total_cost_usd": 0.0, "result": "I would fuse the blur next. " * 200})
     campaign.iteration(arguments=[sys.executable, "-c", f"print({closing!r})"])  # no handoff: its closing message
     page = (campaign.folder / "sessions" / "002.briefing.md").read_text()
-    assert "# Handoffs from the last iterations" in page and "do not retry the cache" in page
+    assert "# The last handoff" in page and "do not retry the cache" in page and "kb handoffs" not in page
     (second,) = [entry for entry in campaign.state["handoffs"] if entry["iteration"] == 2]
-    assert second["by"] == "closing message" and len(second["text"]) == 2000 and second["text"].endswith("...")
+    assert second["by"] == "closing message" and second["text"] == ("I would fuse the blur next. " * 200).strip()
     campaign.iteration(arguments=[sys.executable, "-c", "print('{}')"])
     page = (campaign.folder / "sessions" / "003.briefing.md").read_text()
-    assert page.index("## Iteration 2 (its closing message") < page.index("## Iteration 1\n")
+    assert "## Iteration 2 (its closing message" in page and "do not retry the cache" not in page
+    assert "earlier iterations (1) are in `.harness/bin/kb handoffs`" in page
+    every = campaign.answer({"command": "kb", "arguments": ["handoffs"]})[0]
+    assert every.index("## Iteration 2 (its closing") < every.index("## Iteration 1\n") and "do not retry" in every
+    assert "do not retry the cache" in campaign.answer({"command": "kb", "arguments": ["handoffs", "1"]})[0]
+    assert "No handoff of iteration 7" in campaign.answer({"command": "kb", "arguments": ["handoffs", "7"]})[0]
     campaign.iteration(arguments=[sys.executable, "-c", "print('{}')"])
-    page = (campaign.folder / "sessions" / "004.briefing.md").read_text()
-    assert "## Iteration 3" in page and "## Iteration 2" in page and "do not retry the cache" not in page
-    assert "The session ended with no message." in page
     campaign.state["strategy_due"] = True
     campaign.iteration(arguments=[sys.executable, "-c", "print('{}')"])
     page = (campaign.folder / "sessions" / "005.briefing.md").read_text()
     assert "This iteration is a strategy session" in page and "## Iteration 4" in page
+    assert "The session ended with no message." in page and "(1, 2, 3)" in page
