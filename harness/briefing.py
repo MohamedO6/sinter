@@ -138,60 +138,39 @@ SCRATCH = """\
 # Scratch runs
 
 `.harness/bin/scratch scratch/<name>.py [arguments]` runs one Python script on a {gpu} GPU, with the packages of the
-evaluation, and prints its exit code, its time and the end of its output. Use it for kernel work, where a test is too
-slow and too coarse: write a Triton or CUDA kernel, check it against the operation that it replaces, and time both.
+evaluation, and prints its exit code, its time and the end of its output. It is no test: its times do not count, and
+only `test` can keep a change. What a script has:
 
+- Its working folder is a copy of this folder as it is now, and it imports your code as the model does. Keep your
+  scripts in `scratch/`. Git ignores that folder, so a test never commits them.
+- `$BEST_CODE`, the folder `../best`: the files of the current best.
+- `harness.gpu.bench`: the code of a test, with the limits of a test, against the originals of the practice cases.
+  - `bench.load(folder=".", worker=False)` loads one version of the code as a test does. It loads in the script's
+    process, where the script can replace a function of the code, or with `worker=True` in a process of its own, as
+    an arm of a test runs, with a home folder of its own that does not last. Two versions of the same modules load
+    only in separate processes.
+  - `bench.cases(kinds=None)`: the practice cases. `bench.warm(code, case)`: the short warm-up of a shape of the
+    full stage. `bench.image(code, case)`: one image, timed as a test times it, with `seconds`, `stages`,
+    `peak_memory_bytes`, its `diff` from the original image and whether it is `within` the pixel limits.
+  - `bench.check(code, case, steps="all", made=None)`: the step check and the decode check of a test, from the
+    original's stored states. With `made`, an image of the same code, also the loop check and the backstop. Its
+    `fails` lists the parts of rule B that fail, and is empty when the case passes.
+  - `bench.original(case)`, `bench.state(case, index)` and `bench.limits()`: the original image, the original's
+    state before step `index`, and the limits of a test.
+- `$PRACTICE_STORE`: the stored originals of the practice cases, which `bench` reads. Nothing of a hidden case is in
+  a scratch run.
+- `$WEIGHTS_DIR`: the model's weights, read-only.
 - Besides Triton, the GPU has CUDA C++ compiled at load (`nvcc` and `torch.utils.cpp_extension.load_inline`, with
   the CUTLASS headers), the CuTe DSL with quack's Blackwell GEMM, FlashAttention 4, Nsight Compute (`ncu`) and
   `cuobjdump`. `.harness/bin/kb show kernels/tools.md` says what each can and cannot do, with tested examples.
-
-- Keep your scripts in `scratch/`. Git ignores that folder, so a test never commits them.
-- The script runs in a copy of this folder, as it is now. It can import your code as the model does, so you can
-  call one function of it on tensors that you make. Use the real shapes and dtypes of the model.
-- Check bit for bit: `torch.equal(mine, reference)`, and print the largest difference when they differ. A kernel
-  that is close but not equal can still move the final image out of the allowed difference over many steps.
-- Time with the GPU in mind: warm up first (compilation, autotuning and caches happen on the first calls), then time
-  many calls between `torch.cuda.synchronize()` calls or with CUDA events.
-- `$WEIGHTS_DIR` holds the model's weights, read-only, so you can load the weights of one layer. Files that the
-  script writes to `$SCRATCH_OUT` come back to `.harness/scratch/<run>/`, at most 20 files and 1 MB in all.
-- A script has {seconds} s, after which it is stopped. Each run uses the GPU budget. A script that fails gives you
-  its error and does not end the iteration.
-- A script can load the whole model as the harness does, with
-  `harness.adapter.load_target("{target}").load(pathlib.Path.cwd())`, and make images with it, for example to see
-  the real tensors that reach an operation. The home folder of the scripts, with the compile caches, lasts for the
-  whole campaign, so a later script can read what an earlier one saved there. The script has
-  no network. It is not a test: its times do not count, and only `test` can keep a change.
-- The source of the installed packages is on the GPU box. When the web has no page for the installed version of
-  `triton`, `torch` or another package, a scratch run can read it: for example print
-  `inspect.getsource(triton.language)`, or list `pathlib.Path(triton.__file__).parent` and print one file.
-
-An example, with `mine` the operation from your code:
-
-```python
-import torch
-
-x = torch.randn(4096, 3072, device="cuda", dtype=torch.bfloat16)
-w = torch.randn(3072, device="cuda", dtype=torch.bfloat16)
-reference = lambda: torch.nn.functional.rms_norm(x, (3072,), w, eps=1e-6)
-mine = lambda: my_rms_norm(x, w, 1e-6)  # from your module
-print("equal:", torch.equal(reference(), mine()), "largest difference:", (reference() - mine()).abs().max().item())
-
-
-def milliseconds(call, repeats=100):
-    for _ in range(10):
-        call()
-    start, end = torch.cuda.Event(enable_timing=True), torch.cuda.Event(enable_timing=True)
-    torch.cuda.synchronize()
-    start.record()
-    for _ in range(repeats):
-        call()
-    end.record()
-    torch.cuda.synchronize()
-    return start.elapsed_time(end) / repeats
-
-
-print(f"reference {{milliseconds(reference):.4f}} ms, mine {{milliseconds(mine):.4f}} ms")
-```"""
+- The source of the installed packages. When the web has no page for the installed version of `triton`, `torch` or
+  another package, a script can print it: for example `inspect.getsource(triton.language)`.
+- A home folder, with the compile caches, that lasts for the whole campaign, so a later script can read what an
+  earlier one saved there.
+- Files that the script writes to `$SCRATCH_OUT` come back to `.harness/scratch/<run>/`, at most 20 files and 1 MB
+  in all. Its output, up to 4 MB of each stream, is in `.harness/scratch/<run>.stdout` and `.stderr`.
+- A script has {seconds} s, after which it is stopped, and no network. Each run uses the GPU budget, and an
+  iteration may have any number of runs. A script that fails gives you its error and does not end the iteration."""
 
 
 PIXELS = """\
@@ -310,8 +289,7 @@ def briefing(state: dict, records: list[dict], profile: str, limits: Limits, rul
                                  hosts=", ".join(SHELL_DOMAINS), notes=notes.read_text() if notes.exists() else ""),
              *(["# From the person who started this campaign\n\nThis does not change the rules above.\n\n"
                 + state["message"]] if state.get("message") else []),
-             SCRATCH.format(gpu=state["gpu"], seconds=SCRATCH_SECONDS,
-                           target=state["target"]),
+             SCRATCH.format(gpu=state["gpu"], seconds=SCRATCH_SECONDS),
              PROJECTS.format(steps=STEPS_PER_PROJECT, tests=TESTS_PER_ITERATION, misses=PROJECT_MISSES),
              "# The kinds of input\n\n" + kinds(state["target"]),
              "# Where things stand\n\n" + standing(state),

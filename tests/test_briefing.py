@@ -26,18 +26,21 @@ def test_the_briefing_explains_the_profile_of_a_test():
     assert "under the profiler" in INSTRUCTIONS and "profile <test id>" in INSTRUCTIONS
 
 
-def test_the_briefing_explains_scratch_runs_with_an_example_that_compiles():
+def test_the_briefing_says_what_a_scratch_run_has():
     from harness.briefing import briefing
     from harness.compare import Limits
+    from harness.gpu import bench
 
     state = {"target": "fake", "gpu": "L40S", "iterations": 0, "streak": 0, "gpu_dollars": 0.0,
              "caps": {"max_failures_in_a_row": 3, "gpu_dollars": 1.0}}
     page = briefing(state, [], "", Limits(1.0, 2.0))
     assert "`.harness/bin/scratch <script.py> [arguments]`" in page and "# Scratch runs" in page
-    assert "on a L40S GPU" in page and "A script has 900 s" in page and "runs in one iteration" not in page
-    assert "load_target(\"fake\")" in page and "lasts for the\n  whole campaign" in page
-    compile(page.split("```python\n")[1].split("```")[0], "example", "exec")
-    assert "The source of the installed packages is on the GPU box" in page
+    assert "on a L40S GPU" in page and "A script has 900 s" in page and "any number of runs" in page
+    assert "`$BEST_CODE`, the folder `../best`" in page and "`$PRACTICE_STORE`" in page
+    assert ".harness/scratch/<run>.stdout" in page and "lasts for the whole campaign" in page
+    assert "The source of the installed packages" in page and "bit for bit" not in page
+    for name in ("load", "cases", "warm", "image", "check", "original", "state", "limits"):  # the names are real
+        assert f"bench.{name}(" in page and callable(getattr(bench, name))
 
 
 def test_the_briefing_explains_rule_b_only_with_step_limits():

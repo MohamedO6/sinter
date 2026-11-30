@@ -69,9 +69,9 @@ class InProcess:
         return handle(self.target, self.code, message)
 
 
-def load(code: str | Path = ".", worker: bool = False, name: str | None = None):
-    """The code in the folder ``code``, loaded. ``.target`` of an in-process version is its adapter."""
-    code = Path(code).resolve()
+def load(folder: str | Path = ".", worker: bool = False, name: str | None = None):
+    """The code in ``folder``, loaded. ``.target`` of a version in this process is its adapter."""
+    code = Path(folder).resolve()
     name = name or f"{code.name}-{secrets.token_hex(2)}"
     arm = Arm(name, target(), code, WORK) if worker else InProcess(name, code)
     if arm.request({"op": "load"}, DEFAULTS["load_timeout_s"]) is None:
