@@ -59,6 +59,24 @@ GATED = {1: gated1, 2: gated2, 3: gated3}  # by the count of segments
 WIDE = GemmConfig(tile_m=256, tile_n=256, cluster_m=2, cluster_n=1, pingpong=False, device_capacity=10)
 NARROW = GemmConfig(tile_m=256, tile_n=128, cluster_m=2, cluster_n=1, pingpong=False, device_capacity=10)
 MID = GemmConfig(tile_m=256, tile_n=224, cluster_m=2, cluster_n=1, pingpong=False, device_capacity=10)
+# Under 2048 rows, in loops of 1.5 s at the power cap of the GPU: a row count that is no multiple of 256 wastes less
+# of its last tiles with 128 rows a tile. q/k: 128x128 on single CTAs (10.7 us against 14.2 at 384 rows, 24.9 against
+# 27.5 at 1152), 256x128 at 1024 rows (22.3 against 24.9). mlp_in: 128x256 at 384 rows (20.3 us against 24.5), 256x128
+# at 256 rows (14.1 against 15.1); from 1024 rows 256x256 stays the fastest.
+SMALL = GemmConfig(tile_m=128, tile_n=128, cluster_m=1, cluster_n=1, pingpong=False, device_capacity=10)
+HALF = GemmConfig(tile_m=128, tile_n=256, cluster_m=2, cluster_n=1, pingpong=False, device_capacity=10)
+
+
+def qk_config(rows: int) -> GemmConfig:
+    if rows >= 2048:
+        return WIDE
+    return SMALL if rows % 256 else NARROW
+
+
+def hidden_config(rows: int) -> GemmConfig:
+    if rows >= 1024:
+        return WIDE
+    return HALF if rows % 256 else NARROW
 
 
 def gated_config(rows: int, columns: int, sms: int) -> GemmConfig:

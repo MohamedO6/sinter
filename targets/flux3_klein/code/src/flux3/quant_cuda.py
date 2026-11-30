@@ -394,6 +394,41 @@ __global__ void mod_compact_kernel(const uint4* __restrict__ r0, const uint4* __
     out[3 * plane + i] = make_uint4(gain2(sc.x), gain2(sc.y), gain2(sc.z), gain2(sc.w));
 }
 
+// ---- few rows (dit.Block._forward_few): kernels on the unit-scale bf16 product of the one GEMM for q, k, v and mlp_in
+// q and k (the row and column scales, the RMS norm of each head of 128 values with eps 1e-6, the norm weight, the
+// rotation of each pair) and v (the scales) of the 3 * H heads of a row at w. One block of 12 warps per row, a warp
+// takes every twelfth head and a lane 4 values of it (a block of 4 warps is bound by its 18 heads in turn: 7.8 us at
+// any row count). out (rows, 3 H, 64): each pair as two bf16 in an int32.
+template <int H>
+__global__ void __launch_bounds__(384) qkv_raw_kernel(const uint2* __restrict__ w, const float* __restrict__ rs,
+        const float4* __restrict__ sw, const float4* __restrict__ norm, const float4* __restrict__ freqs,
+        uint2* __restrict__ out, int64_t stride) {
+    int row = blockIdx.x, lane = threadIdx.x & 31;
+    float r = rs[row];
+    float4 fa = freqs[(size_t)row * 64 + 2 * lane], fb = freqs[(size_t)row * 64 + 2 * lane + 1];
+    const uint2* wr = (const uint2*)((const uint16_t*)w + (size_t)row * stride) + lane;
+    uint2* orow = out + (size_t)row * (3 * H * 32) + lane;
+    for (int head = threadIdx.x >> 5; head < 3 * H; head += 12) {
+        uint2 v = wr[head * 32];
+        float4 c = sw[head * 32 + lane];
+        float x0 = __fmul_rn(lo16(v.x), __fmul_rn(c.x, r)), x1 = __fmul_rn(hi16(v.x), __fmul_rn(c.y, r));
+        float x2 = __fmul_rn(lo16(v.y), __fmul_rn(c.z, r)), x3 = __fmul_rn(hi16(v.y), __fmul_rn(c.w, r));
+        if (head < 2 * H) {
+            float t = __fadd_rn(__fadd_rn(__fmul_rn(x0, x0), __fmul_rn(x1, x1)), __fadd_rn(__fmul_rn(x2, x2), __fmul_rn(x3, x3)));
+            #pragma unroll
+            for (int o = 16; o > 0; o >>= 1) t = __fadd_rn(t, __shfl_xor_sync(0xffffffffu, t, o));
+            float n = rsqrtf(__fadd_rn(__fmul_rn(t, 0.0078125f), 1e-6f));
+            float4 s = norm[(head < H ? 0 : H * 32) + lane];
+            float a0 = __fmul_rn(__fmul_rn(x0, n), s.x), b0 = __fmul_rn(__fmul_rn(x1, n), s.y);
+            float a1 = __fmul_rn(__fmul_rn(x2, n), s.z), b1 = __fmul_rn(__fmul_rn(x3, n), s.w);
+            x0 = __fadd_rn(__fmul_rn(fa.x, a0), __fmul_rn(fa.y, b0));
+            x1 = __fadd_rn(__fmul_rn(fa.z, a0), __fmul_rn(fa.w, b0));
+            x2 = __fadd_rn(__fmul_rn(fb.x, a1), __fmul_rn(fb.y, b1));
+            x3 = __fadd_rn(__fmul_rn(fb.z, a1), __fmul_rn(fb.w, b1));
+        }
+        orow[head * 32] = make_uint2(pack2(x0, x1), pack2(x2, x3));
+    }
+}
 static bool aligned(const torch::Tensor& t) { return ((uintptr_t)t.data_ptr() & 15) == 0; }
 #define STREAM c10::cuda::getCurrentCUDAStream().stream()
 
@@ -513,6 +548,20 @@ void mod_compact(torch::Tensor r0, torch::Tensor r1, torch::Tensor r2, torch::Te
         (int)count, (int)(k / 8));
 }
 
+// w: rows of bf16 values, `stride` values apart, that start with 72 heads of 128 (q, k, v); rs (rows) fp32; sw (9216)
+// fp32 column scales; norm: the QK-norm weight of q at 0 and of k at 3072 (fp32); freqs (rows, 64, 2, 2) fp32
+// -> out (rows, 72, 64) int32
+void qkv_raw(torch::Tensor w, torch::Tensor rs, torch::Tensor sw, torch::Tensor norm, torch::Tensor freqs,
+             torch::Tensor out, int64_t stride) {
+    int64_t rows = out.size(0);
+    TORCH_CHECK(rows > 0 && out.dim() == 3 && out.size(1) == 72 && out.size(2) == 64 && aligned8(w) && stride % 4 == 0
+                && aligned(sw) && aligned(norm) && aligned(freqs) && aligned8(out) && rs.numel() == rows
+                && freqs.numel() == rows * 256);
+    qkv_raw_kernel<24><<<rows, 384, 0, STREAM>>>((const uint2*)w.data_ptr(), rs.data_ptr<float>(),
+        (const float4*)sw.data_ptr(), (const float4*)norm.data_ptr(), (const float4*)freqs.data_ptr(),
+        (uint2*)out.data_ptr(), stride);
+}
+
 """
 _PROTOTYPES = """
 void quantize_rows(torch::Tensor x, torch::Tensor q, torch::Tensor qs);
@@ -532,6 +581,8 @@ void time_embed(torch::Tensor t, torch::Tensor freqs, torch::Tensor out);
 void add_silu(torch::Tensor a, torch::Tensor b, torch::Tensor out);
 void mod_compact(torch::Tensor r0, torch::Tensor r1, torch::Tensor r2, torch::Tensor r3, int64_t mask, int64_t count,
                  torch::Tensor out);
+void qkv_raw(torch::Tensor w, torch::Tensor rs, torch::Tensor sw, torch::Tensor norm, torch::Tensor freqs,
+             torch::Tensor out, int64_t stride);
 """
 _mod = None
 
@@ -542,6 +593,6 @@ def get():
         from torch.utils.cpp_extension import load_inline
         _mod = load_inline("quant_cuda", cpp_sources=_PROTOTYPES, cuda_sources=_SRC,
                            functions=["quantize_rows", "quantize_heads", "ln_quantize", "ln_modulate", "te_rms_norm",
-                                      "te_qkv", "te_silu_mul", "time_embed", "add_silu", "mod_compact"],
+                                      "te_qkv", "te_silu_mul", "time_embed", "add_silu", "mod_compact", "qkv_raw"],
                            extra_cuda_cflags=["-O3", "-fmad=false"], extra_include_paths=[], verbose=False)
     return _mod
