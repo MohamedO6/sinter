@@ -54,6 +54,20 @@ def test_one_kind_that_is_much_slower_is_not_faster():
     assert speed(kinds((1.0, 0.5), (1.0, 0.5), (1.0, 1.09)), Rule())["faster"]
 
 
+def test_one_slow_run_of_a_noisy_kind_does_not_reject_a_change():
+    rows = kinds(*[(1.0, 0.9)] * 5)
+    # Kind 6 is 10.5% slower on the mean of its four runs, from one slow run: its noise explains that.
+    rows.append({"kind": "6", "size": "64x64", "best_s": 1.0, "candidate_s": 1.105, "best_runs": [1.0] * 4,
+                 "candidate_runs": [0.99, 1.0, 1.01, 1.42]})
+    made = speed(rows, Rule())
+    assert not any("slower" in reason for reason in made["reasons"])
+    assert early_stop(rows, 0, Rule()) != "a kind is more than 10% slower"
+    # The same change on every run is plain.
+    rows[-1]["candidate_runs"] = [1.14, 1.15, 1.16, 1.15]
+    assert any("kind 6 is more than 10% slower" in reason for reason in speed(rows, Rule())["reasons"])
+    assert early_stop(rows, 0, Rule()) == "a kind is more than 10% slower"
+
+
 def test_each_kind_counts_the_same_whatever_its_time():
     verdict = speed(kinds((10.0, 10.0), (0.1, 0.05)), Rule())
     assert verdict["improvement"] == pytest.approx(1 - 0.5 ** 0.5)

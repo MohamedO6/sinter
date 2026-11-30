@@ -103,7 +103,8 @@ and a kept test sets the count of evaluations in a row with no kept change to 0.
   kind in the same test, and the answer of a test shows it after the gain, as ±. Each kind counts the same, whatever
   its size. A gain that only the later runs of a hidden prompt have, such as from a cache of its results, does not
   count: the later runs may not gain more than the first by more than the noise.
-- No kind may be more than {worst_kind:.0%} slower. Load plus warmup must stay under {cap:.0f} seconds.
+- No kind may be more than {worst_kind:.0%} slower by more than its own noise explains. Load plus warmup must stay
+  under {cap:.0f} seconds.
 - The peak GPU memory of an image may be at most {more_memory:.0%} above that of the current best. The best and
   your commit run on one GPU at the same time, so memory that you hold for each shape adds up over the kinds.
 - In the full stage a shape gets one short warm-up call before its timed images. One-time work that this call does

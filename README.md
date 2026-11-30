@@ -13,7 +13,7 @@ A target has kinds of input: one image size with one prompt length each. A chang
 - Every image is correct, on every kind: it matches its original, or its single steps show that the code computes what the original code computes (see Single steps).
 - The time per image, averaged over the kinds with each kind counting the same, is lower by more than 2.5 times its uncertainty, and by at least 0.2% (`noise_z` and `min_effect` in `harness/verdict.py`). The uncertainty comes from the spread of the timed runs of each kind in the same test.
 - The later runs of a hidden prompt gain no more than its first run, beyond what noise explains. A gain from an earlier run of the same prompt, such as a cache of its results, does not count.
-- No kind is more than 10% slower, on the mean of its runs.
+- No kind is more than 10% slower by more than its noise explains: the mean of its runs, less 2.5 times its uncertainty.
 - Its peak GPU memory is at most 25% above that of the best, so that both still fit on one GPU.
 
 The agent tests a change with `test`, which is one GPU run in two stages:

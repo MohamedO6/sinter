@@ -51,6 +51,12 @@ def needed(variances: list[float], kinds: int, rule: Rule) -> tuple[float, float
     return float(1 - np.exp(-uncertainty)), float(max(rule.min_effect, 1 - np.exp(-rule.noise_z * uncertainty)))
 
 
+def plainly_slower(row: dict, rule: Rule) -> bool:
+    """Whether a kind is slower than the rule allows by more than its noise explains: its change, less noise_z times
+    its uncertainty, is still past the limit. One slow run of a noisy kind does not reject a change."""
+    return float(1 - np.exp(change(row) - rule.noise_z * np.sqrt(variance(row)))) < -rule.worst_kind
+
+
 def repeat_gain(kinds: list[dict], rule: Rule) -> tuple[float, float]:
     """How much more the candidate gains on the later runs of a hidden case than on its first, on average over the
     kinds, and the most that noise explains: noise_z times the uncertainty, and at least min_effect. A gain that
@@ -88,8 +94,10 @@ def speed(kinds: list[dict], rule: Rule) -> dict:
     if repeat > explained:
         reasons.append(f"the later runs of a hidden prompt gain {repeat:.2%} more than its first run, more than the "
                        f"{explained:.2%} that noise explains: a gain from an earlier run of the same prompt does not count")
-    if slowest["faster"] < -rule.worst_kind:
-        reasons.append(f"kind {slowest['kind']} is more than {rule.worst_kind:.0%} slower")
+    for row in kinds:
+        if plainly_slower(row, rule):
+            reasons.append(f"kind {row['kind']} is more than {rule.worst_kind:.0%} slower: {row['faster']:.1%} ± "
+                           f"{row['uncertainty']:.1%}")
     return {"kinds": kinds, "improvement": improvement, "uncertainty": uncertainty, "needed": bar,
             "slowest_kind": slowest["kind"],
             "slowest_change": slowest["faster"], "best_s": best, "candidate_s": candidate,
@@ -124,7 +132,7 @@ def early_stop(kinds: list[dict], left: int, rule: Rule) -> str | None:
     left are assumed to add no uncertainty, so the gain that this needs is never more than the rule needs at the end.
     """
     gains = [1 - np.exp(change(row)) for row in kinds]
-    if gains[-1] < -rule.worst_kind:
+    if plainly_slower(kinds[-1], rule):
         return f"a kind is more than {rule.worst_kind:.0%} slower"
     most = min(0.99, max(rule.reach_floor, rule.reach_factor * max(gains)))
     logs = sum(np.log(1 - gain) for gain in gains) + left * np.log(1 - most)
