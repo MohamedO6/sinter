@@ -23,7 +23,7 @@ from harness import agent, kb, strategy, workspace
 from harness.adapter import practice_cases
 from harness.briefing import FILE as BRIEFING, briefing, strategy_briefing
 from harness.config import (PROJECT_MISSES, QUICK_REPEATS, SCRATCH_SECONDS, STEPS_PER_PROJECT, STRATEGY_EVERY,
-                            TESTS_PER_ITERATION, TIMED_PASSES)
+                            TIMED_PASSES)
 from harness.evaluation import base_job, evaluation_job, limits, read_result
 from harness.profiler import comparison, kinds_table, profile_job, read_profiles, read_test_profiles, summary
 from harness.records import attempts, new_id, record_spend, write_attempt
@@ -438,8 +438,6 @@ class Campaign:
             return f"No kind {', '.join(unknown)}. Name kinds from {known[0]} to {known[-1]}, or `all`.", 1
         if not what:
             return 'Say what this step did: .harness/bin/checkpoint <kinds> "<one sentence>".', 1
-        if self.tests >= TESTS_PER_ITERATION:
-            return f"This iteration has used its {TESTS_PER_ITERATION} tests. Stop now.", 1
         workspace.drop_placeholders(self.workspace)
         if not workspace.is_clean(self.workspace):
             workspace.git(self.workspace, "add", "-A")
@@ -551,8 +549,6 @@ class Campaign:
         unknown = [kind for kind in kinds if kind not in known]
         if unknown:
             return f"No kind {', '.join(unknown)}. Name kinds from {known[0]} to {known[-1]}, or `all`.", 1
-        if self.tests >= TESTS_PER_ITERATION:
-            return f"This iteration has used its {TESTS_PER_ITERATION} tests. Stop now.", 1
         workspace.drop_placeholders(self.workspace)
         if not workspace.is_clean(self.workspace):
             if not hypothesis:

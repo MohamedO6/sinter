@@ -222,12 +222,6 @@ def test_a_gpu_budget_that_cannot_pay_for_one_more_iteration_stops_a_campaign(ca
     assert campaign.stop_reason() is None
 
 
-def test_an_iteration_has_a_limit_on_tests(campaign):
-    campaign.tests = 4
-    text, code = campaign.test([])
-    assert code == 1 and "used its 4 tests" in text
-
-
 # A scripted agent for the tests of a change that takes several iterations. ``body`` is Python that uses ``run``
 # and ``edit`` and fills ``out``.
 STEPS = '''

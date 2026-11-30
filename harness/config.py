@@ -13,7 +13,6 @@ CAMPAIGNS = Path(os.environ.get("HARNESS_CAMPAIGNS", "/Users/Shared/inference-ca
 WEIGHTS_VOLUME = "hf-cache"
 AGENT_MODEL = "claude-fable-5-2[1m]"  # the agent's model, unless --model names another; [1m] is a context of 1M tokens
 AGENT_EFFORT = "high"  # the agent's effort level
-TESTS_PER_ITERATION = 4  # each test is a paid GPU run
 QUICK_REPEATS = 3  # how many times a practice case runs in the quick stage of a test
 TIMED_PASSES = 4  # how many times the hidden case of each kind runs in each arm in the full stage of a test
 STEPS_PER_PROJECT = 15  # how many iterations one project may take; together they count as one failure

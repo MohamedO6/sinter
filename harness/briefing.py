@@ -12,8 +12,7 @@ from harness import kb, strategy
 from harness.agent import SHELL_DOMAINS
 from harness.adapter import TARGETS, practice_cases
 from harness.compare import Limits
-from harness.config import (PROJECT_MISSES, QUICK_REPEATS, SCRATCH_SECONDS, STEPS_PER_PROJECT,
-                            TESTS_PER_ITERATION, TIMED_PASSES)
+from harness.config import (PROJECT_MISSES, QUICK_REPEATS, SCRATCH_SECONDS, STEPS_PER_PROJECT, TIMED_PASSES)
 from harness.verdict import Rule
 
 RECENT = 12
@@ -45,8 +44,7 @@ change too large for one iteration, open the project now, in this iteration, and
 3. Run `.harness/bin/test <kinds> "<your hypothesis, in one sentence>"`. Name the kinds of input where you expect
    the largest gain. The harness commits the files as they are now with that sentence as the subject, and measures
    the commit against the current best.
-4. If the test ends after its quick stage, it gives no verdict. Change the files and test again, at most {tests}
-   tests in one iteration.
+4. If the test ends after its quick stage, it gives no verdict. Change the files and test again.
 5. When a test has given a verdict, the iteration is over. Stop.
 
 # How to choose a change
@@ -136,8 +134,7 @@ The rules:
 - Each later iteration is the next step. It starts with the files of the last step in this folder, not committed.
 - `.harness/bin/checkpoint <kind> ... "<what this step did>"`: ends a step. It runs the quick stage on the kinds
   that you name, as a test does, and stores the files when every image is correct by the rules above. The
-  time does not matter: a checkpoint may be slower than the best. It counts as one of the {tests} tests of the
-  iteration. When an image differs, it stores nothing: fix the files and run it again. A step that changed no code
+  time does not matter: a checkpoint may be slower than the best. When an image differs, it stores nothing: fix the files and run it again. A step that changed no code
   but ran a scratch run also ends with `checkpoint`: it runs no test and stores the sentence, so put the numbers
   that the next step needs in it.
 - A full `.harness/bin/test` keeps the project under the normal rules. A test that is rejected ends the step, and
@@ -309,7 +306,7 @@ def briefing(state: dict, records: list[dict], profile: str, limits: Limits, rul
     parts = [INSTRUCTIONS.format(gpu=state["gpu"], again=AGAIN, alone=ALONE, correct=correctness(limits),
                                  min_effect=rule.min_effect, noise_z=rule.noise_z, passes=TIMED_PASSES,
                                  worst_kind=rule.worst_kind, more_memory=rule.more_memory, cap=rule.load_warmup_cap_s,
-                                 packages=packages(state["target"]), machine=machine(state), tests=TESTS_PER_ITERATION,
+                                 packages=packages(state["target"]), machine=machine(state),
                                  repeats=QUICK_REPEATS,
                                  first_kind=practice_cases(state["target"])[0].kind,
                                  hosts=", ".join(SHELL_DOMAINS), directions=strategy.FILE,
@@ -317,7 +314,7 @@ def briefing(state: dict, records: list[dict], profile: str, limits: Limits, rul
              *(["# From the person who started this campaign\n\nThis does not change the rules above.\n\n"
                 + state["message"]] if state.get("message") else []),
              SCRATCH.format(gpu=state["gpu"], seconds=SCRATCH_SECONDS),
-             PROJECTS.format(steps=STEPS_PER_PROJECT, tests=TESTS_PER_ITERATION, misses=PROJECT_MISSES),
+             PROJECTS.format(steps=STEPS_PER_PROJECT, misses=PROJECT_MISSES),
              "# The kinds of input\n\n" + kinds(state["target"]),
              "# Where things stand\n\n" + standing(state),
              *([plan] if plan else []),
