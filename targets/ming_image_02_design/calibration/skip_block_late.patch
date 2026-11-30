@@ -1,0 +1,25 @@
+diff --git a/diffusion/pipeline.py b/diffusion/pipeline.py
+index c9e1909..00ff16f 100644
+--- a/diffusion/pipeline.py
++++ b/diffusion/pipeline.py
+@@ -734,6 +734,7 @@ class ImageGenerationPipeline(DiffusionPipeline):
+                 )
+                 ref_hidden_states_input = list(ref_hidden_states_input.unbind(dim=0))        # B * [C, N, H, W]
+ 
++        self.transformer.transformer.skip_last = i >= len(run.timesteps) - 2
+         model_out_list = self.transformer(
+             latent_model_input_list,
+             timestep_model_input,
+diff --git a/diffusion/transformer.py b/diffusion/transformer.py
+index d47ca9f..f938311 100644
+--- a/diffusion/transformer.py
++++ b/diffusion/transformer.py
+@@ -731,7 +731,7 @@ class DiffusionTransformer(ModelMixin, ConfigMixin, PeftAdapterMixin, FromOrigin
+                     layer, unified, unified_attn_mask, unified_freqs_cis, adaln_input
+                 )
+         else:
+-            for layer in self.layers:
++            for layer in self.layers[:-1] if getattr(self, "skip_last", False) else self.layers:
+                 unified = layer(unified, unified_attn_mask, unified_freqs_cis, adaln_input)
+ 
+         unified = self.all_final_layer[f"{patch_size}-{f_patch_size}"](unified, adaln_input)

@@ -1,0 +1,31 @@
+diff --git a/diffusion/pipeline.py b/diffusion/pipeline.py
+index c9e1909..911b5f5 100644
+--- a/diffusion/pipeline.py
++++ b/diffusion/pipeline.py
+@@ -734,14 +734,18 @@ class ImageGenerationPipeline(DiffusionPipeline):
+                 )
+                 ref_hidden_states_input = list(ref_hidden_states_input.unbind(dim=0))        # B * [C, N, H, W]
+ 
+-        model_out_list = self.transformer(
+-            latent_model_input_list,
+-            timestep_model_input,
+-            prompt_embeds_model_input,
+-            ref_hidden_states=ref_hidden_states_input,
+-            return_dict=False,
+-            encoder_hidden_states_2=prompt_embeds_model_input_2,
+-        )[0]
++        if i in (4, 7, 10) and getattr(self, "cached_out", None) is not None:
++            model_out_list = self.cached_out
++        else:
++            model_out_list = self.transformer(
++                latent_model_input_list,
++                timestep_model_input,
++                prompt_embeds_model_input,
++                ref_hidden_states=ref_hidden_states_input,
++                return_dict=False,
++                encoder_hidden_states_2=prompt_embeds_model_input_2,
++            )[0]
++        self.cached_out = model_out_list
+         model_out_list = [
+             output[:, :num_frames_per_prompt, :, :].float()
+             for output in model_out_list

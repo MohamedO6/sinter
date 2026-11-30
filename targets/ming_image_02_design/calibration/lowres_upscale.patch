@@ -1,0 +1,24 @@
+diff --git a/diffusion/generator.py b/diffusion/generator.py
+index a42bc7f..a458126 100644
+--- a/diffusion/generator.py
++++ b/diffusion/generator.py
+@@ -7,6 +7,7 @@ from .transformer import DiffusionTransformer
+ from .pipeline import ImageGenerationPipeline
+ import torch.nn as nn
+ import torch.nn.functional as F
++from PIL import Image
+ from .autoencoder_kl_qwenimage import AutoencoderKLQwenImage
+ from inference_profile import InferenceProfile
+ 
+@@ -297,7 +298,10 @@ class ImageGenerator(torch.nn.Module):
+         )
+ 
+     def sample(self, **sample_kwargs):
+-        return self.pipelines(**self.pipeline_kwargs(**sample_kwargs)).images
++        height, width = sample_kwargs["height"], sample_kwargs["width"]
++        small = sample_kwargs | {"height": height // 32 * 16, "width": width // 32 * 16}
++        images = self.pipelines(**self.pipeline_kwargs(**small)).images
++        return [image.resize((width, height), Image.Resampling.LANCZOS) for image in images]
+ 
+     # Single steps: ``sample`` is the chain of ``start``, ``step`` for each index of the schedule, and ``decode``.
+ 

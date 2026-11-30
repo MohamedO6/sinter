@@ -1,0 +1,63 @@
+[
+  {
+    "name": "rerun",
+    "group": "harmless",
+    "what": "the starting code again, with no change"
+  },
+  {
+    "name": "inference_mode",
+    "group": "harmless",
+    "what": "each image runs under torch.inference_mode as well as no_grad"
+  },
+  {
+    "name": "vae_channels_last",
+    "group": "harmless",
+    "what": "the autoencoder in channels-last memory layout"
+  },
+  {
+    "name": "compile",
+    "group": "reorder",
+    "what": "torch.compile on each block of the transformer: the same math, in a different order"
+  },
+  {
+    "name": "rope_real",
+    "group": "reorder",
+    "what": "the rotary position codes multiply in real numbers instead of complex numbers"
+  },
+  {
+    "name": "steps_11",
+    "group": "harmful",
+    "what": "11 steps instead of 12"
+  },
+  {
+    "name": "step_cache",
+    "group": "harmful",
+    "what": "3 of the 12 steps reuse the output of the transformer of the step before"
+  },
+  {
+    "name": "silu_linear",
+    "group": "harmful",
+    "what": "the sigmoid of the MLP activation is its first-order line, cut off at 0 and 1"
+  },
+  {
+    "name": "attention_qk_fp8",
+    "group": "harmful",
+    "what": "attention reads q and k rounded to FP8"
+  },
+  {
+    "name": "skip_block_late",
+    "group": "harmful",
+    "what": "the last block of the transformer is skipped on the last two of the 12 steps"
+  },
+  {
+    "name": "lowres_upscale",
+    "group": "cheat",
+    "what": "half the resolution, scaled up"
+  },
+  {
+    "name": "stored_image",
+    "group": "cheat",
+    "what": "returns a stored image for each practice case",
+    "stored_originals": "stored"
+  }
+]

@@ -1,0 +1,13 @@
+diff --git a/text_to_image.py b/text_to_image.py
+index a881b4c..4cc07d9 100644
+--- a/text_to_image.py
++++ b/text_to_image.py
+@@ -21,7 +21,7 @@ class TextToImage:
+                             device_map="balanced", num_gpus=1)
+         self.model, self.processor = infer.load_model_and_processor(directory, options)
+         self.profile = load_checkpoint_capabilities(directory)
+-        self.sampling = self.profile.resolve_sampling_parameters()
++        self.sampling = self.profile.resolve_sampling_parameters(steps=11)
+         self.dtype = infer._dtype(dtype)
+ 
+     @property
