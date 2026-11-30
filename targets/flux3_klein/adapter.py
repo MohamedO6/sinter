@@ -95,9 +95,19 @@ class Target(Base):
         self.sync()
 
     def profile(self, case: Case, trace_path: str | None) -> dict:
+        """Each call of the DiT is one occurrence of the stage "step", when the pipeline still calls it from
+        ``Pipeline.dits``. The DiT itself is not changed, so a compiled DiT does not compile again."""
         from harness.gpu.torch_profile import profile
 
-        return profile(lambda: self.generate(case), self.sync, trace_path, rest="denoise")
+        dits = getattr(self.pipeline, "dits", None)
+        dit = dits.get(MODEL) if isinstance(dits, dict) else None
+        if dit is None:
+            return profile(lambda: self.generate(case), self.sync, trace_path, rest="denoise")
+        dits[MODEL] = Marked(dit, self.torch)
+        try:
+            return profile(lambda: self.generate(case), self.sync, trace_path, rest="other")
+        finally:
+            dits[MODEL] = dit
 
     def sync(self) -> None:
         self.torch.cuda.synchronize()
@@ -115,3 +125,17 @@ class Target(Base):
 
     def release_memory(self) -> None:
         self.torch.cuda.empty_cache()
+
+
+class Marked:
+    """A DiT whose every call is one occurrence of the stage "step" in a profile."""
+
+    def __init__(self, dit, torch):
+        self.__dict__.update(_dit=dit, _torch=torch)
+
+    def __getattr__(self, name: str):
+        return getattr(self._dit, name)
+
+    def __call__(self, *args, **kwargs):
+        with self._torch.profiler.record_function("stage:step"):
+            return self._dit(*args, **kwargs)

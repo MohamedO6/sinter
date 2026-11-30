@@ -29,8 +29,8 @@ def test_a_campaign_on_another_host_is_put_in_the_store_and_continued_from_it(tm
     common = ["--local", "--store", str(tmp_path / "store")]
     main(["campaign", "--host", "modal-cpu", "--target", "fake", *common, "--gpu-dollars", "1", "--agent-dollars", "2",
           "--hours", "3", "--max-failures-in-a-row", "4", "--max-iterations", "0", "--message", "Try it."])
-    (campaign_id, passed, hours), = started
-    assert campaign_id.startswith("fake-") and hours == 3 and f"campaign {campaign_id} runs in the sandbox sb-1" in \
+    (campaign_id, passed, hours, target), = started
+    assert campaign_id.startswith("fake-") and hours == 3 and target == "fake" and f"campaign {campaign_id} runs in the sandbox sb-1" in \
         capsys.readouterr().out
     assert passed == [*common, "--max-iterations", "0"] and not (tmp_path / "campaigns").exists()
 

@@ -2,6 +2,7 @@ import json
 import shutil
 import sys
 import time
+from pathlib import Path
 
 import pytest
 from conftest import FAST, FAST_BUT_ONE_KIND_SLOW, FEWER_STEPS, HIDDEN
@@ -9,7 +10,7 @@ from test_caches import CACHING
 
 from harness import workspace
 from harness.adapter import starting_code
-from harness.campaign import Campaign
+from harness.campaign import Campaign, scratch
 from harness.cases import dumps
 from harness.cli import main
 from harness.compare import Limits
@@ -56,12 +57,16 @@ def session(campaign: Campaign, tmp_path, edit, subject: str, kind: str = "1") -
 def test_a_good_change_is_kept_and_profiled(campaign, tmp_path):
     report = session(campaign, tmp_path, FAST, "compute each row once")
     state, (record,) = campaign.state, attempts(campaign.store, "fake")
-    assert report["tested"].startswith("Verdict: kept.") and "on average over the 3 kinds" in report["tested"]
+    test = record["id"]
+    assert report["tested"].startswith(f"Test {test}. `.harness/bin/kb test {test}` shows this answer again.\n"
+                                       "Verdict: kept.")
+    assert "on average over the 3 kinds" in report["tested"]
+    assert campaign.answer({"command": "kb", "arguments": ["test", test]})[0] + "\n" == report["tested"]
     assert report["tested"].strip().endswith("Verdict: kept. This iteration is over. Stop now.")
     assert "The practice prompts of the quick stage:" in report["tested"]
     assert "Each image ran 3 times" in report["tested"]
     assert "One profiled image of each arm: kind 1, 96x96" in report["tested"]
-    assert "stage generate" in report["tested"] and "kb profile" in report["tested"]
+    assert "stage step" in report["tested"] and "kb profile" in report["tested"]
     assert "No kind 9" in report["unknown"] and campaign.tests == 1
     assert "This iteration is over" in report["again"]
     assert "fakemodel.py" in report["diff"] and "Give your hypothesis" in report["no_hypothesis"]
@@ -110,27 +115,30 @@ def kept_edit(campaign: Campaign, tmp_path, kind: str, lose_profile: bool = Fals
     return modes
 
 
-def test_a_kept_change_reuses_the_profile_and_the_cache_of_its_test(campaign, tmp_path):
-    assert kept_edit(campaign, tmp_path, "1") == ["profile", "evaluate"]  # the one profile job is of the first best
+def test_a_kept_change_keeps_its_cache_and_the_next_test_profiles_it_on_every_kind(campaign, tmp_path):
+    assert kept_edit(campaign, tmp_path, "2") == ["profile", "evaluate"]  # the one profile job is of the first best
     state, store = campaign.state, campaign.store
-    assert store.keys(state["profile"]) == [f"{state['profile']}/profile.json"]
-    assert json.loads(store.get(f"{state['profile']}/profile.json"))["case"] == "p1"
-    text = campaign.answer({"command": "profile", "arguments": []})[0]
-    assert text.startswith("One image, 96x96") and "stage" in text
+    assert state["profile_commit"] == state["base"] != state["best"]
     assert store.get(f"caches/fake-1/{state['best']}.tar") == store.get("caches/fake-1/iteration-1.tar")
     results = [json.loads(store.get(key)) for key in store.keys("") if key.endswith("/result.json")]
     assert {result["job"]["mode"]: result["job"].get("campaign") for result in results} == \
         {"originals": None, "profile": "fake-1", "evaluate": "fake-1"}
-
-
-def test_a_kept_change_tested_on_another_kind_first_gets_a_profile_run(campaign, tmp_path):
-    assert kept_edit(campaign, tmp_path, "2") == ["profile", "evaluate", "profile"]
-    assert campaign.store.exists(f"{campaign.state['profile']}/result.json")
-
-
-def test_a_kept_change_whose_test_stored_no_profile_gets_a_profile_run(campaign, tmp_path):
-    assert kept_edit(campaign, tmp_path, "1", lose_profile=True) == ["profile", "evaluate", "profile"]
-    assert campaign.store.exists(f"{campaign.state['profile']}/result.json")
+    text = campaign.answer({"command": "profile", "arguments": []})[0]
+    assert "a best before the current one" in text and "replaces them" in text
+    jobs, run = [], campaign.runner.run
+    campaign.runner.run = lambda given: jobs.extend(given) or run(given)
+    for _ in range(2):
+        with scratch() as work:
+            best = workspace.export(campaign.workspace, state["best"], Path(work) / "candidate")
+            campaign.evaluate("checks", best, Path(work), groups=["practice"], kinds=["1"], practice_repeats=2)
+    assert [job.get("profile_kinds") for job in jobs] == ["best", None]  # only the first test on a best profiles it
+    assert state["profile_commit"] == state["best"] and state["profile"].startswith("checks/fake/")
+    text = campaign.answer({"command": "profile", "arguments": []})[0]
+    assert f"the current best, commit {state['best'][:12]}" in text and "Kind 1:" in text
+    assert text.splitlines()[4].split()[:2] == ["2", "128x64"]
+    files = campaign.workspace / ".harness" / "profiles"
+    assert sorted(path.name for path in files.iterdir()) == ["1.json", "1.txt", "2.json", "2.txt", "3.json", "3.txt"]
+    assert "8 times: " in (files / "2.txt").read_text() and state["best"] in (files / "2.txt").read_text()
 
 
 def test_another_machine_continues_a_campaign_from_the_store(campaign, tmp_path, capsys, monkeypatch):

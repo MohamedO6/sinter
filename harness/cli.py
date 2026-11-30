@@ -34,7 +34,8 @@ from harness.compare import Limits
 from harness.config import CAMPAIGNS, load_env, store_uri
 from harness.export import code_patches, export_branch
 from harness.evaluation import evaluation_job, limits, originals_job, read_result
-from harness.profiler import load_profile_job, load_summary, profile_job, read_profile, summary
+from harness.profiler import (kinds_table, load_profile_job, load_summary, profile_job, read_profile, read_profiles,
+                              summary)
 from harness.records import attempts, new_id
 from harness.runners import LocalRunner, ModalRunner
 from harness.store import open_store
@@ -239,7 +240,7 @@ def start_on_host(args) -> None:
     for name, value in (("--store", args.store), ("--model", args.model), ("--max-iterations", args.max_iterations),
                         ("--message", args.message if args.resume else None)):
         passed += [name, str(value)] if value is not None else []
-    sandbox = hosts.HOSTS[args.host](state["id"], passed, state["caps"]["hours"])
+    sandbox = hosts.HOSTS[args.host](state["id"], passed, state["caps"]["hours"], state["target"])
     print(f"campaign {state['id']} runs in the sandbox {sandbox}. This machine can go offline.")
     print(f"harness status --campaign {state['id']}\nharness stop --campaign {state['id']}")
 
@@ -272,14 +273,20 @@ def profile(args) -> None:
     job = load_profile_job if args.load else profile_job
     run = run_on.run([job(args.target, run_on.gpu, out, args.candidate or starting_code(args.target),
                           **options(args))])
-    made = read_profile(run_on.store, out, "load_profile.json" if args.load else "profile.json")
     report_run(run, read_result(run_on.store, out))
     if args.load:
+        made = read_profile(run_on.store, out, "load_profile.json")
         print(load_summary(made) if made else run.log[-3000:])
         print(f"every stack: {out}/load_stacks.txt")
-    else:
-        print(summary(made) if made else run.log[-3000:])
-        print(f"raw trace: {out}/trace.json.gz")
+        return
+    profiles = read_profiles(open_store(run_on.store), f"{out}/profiles/best")
+    if not profiles:
+        print(run.log[-3000:])
+        return
+    print(kinds_table(profiles))
+    for kind, made in profiles.items():
+        print(f"\nKind {kind}:\n{summary(made, top=None)}")
+    print(f"the profile of each kind: {out}/profiles/best/<kind>.json; the trace of the first kind: {out}/trace.json.gz")
 
 
 def export(args) -> None:

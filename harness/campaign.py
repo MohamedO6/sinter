@@ -25,7 +25,7 @@ from harness.briefing import briefing, strategy_briefing
 from harness.config import (HANDOFF_CHARS, HANDOFFS_SHOWN, PROJECT_MISSES, QUICK_REPEATS, SCRATCH_SECONDS,
                             STEPS_PER_PROJECT, STRATEGY_EVERY, TESTS_PER_ITERATION, TIMED_PASSES)
 from harness.evaluation import base_job, evaluation_job, limits, read_result
-from harness.profiler import comparison, profile_job, read_profile, read_test_profiles, summary
+from harness.profiler import comparison, kinds_table, profile_job, read_profiles, read_test_profiles, summary
 from harness.records import attempts, new_id, record_spend, write_attempt
 from harness.store import open_store
 from harness.verdict import Rule, decide, kind_table, measured, memory, practice_report
@@ -89,6 +89,8 @@ class Campaign:
         self.applied = None  # the change that a step of a project started from
         self.recorded = None  # the id of the last attempt that this iteration stored
         self.scripts = 0  # the scratch runs of this iteration
+        self.notes = []  # lines that the answer to the agent's command starts with
+        self.evaluated = None  # the store prefix of the test that the agent's command ran
 
     @classmethod
     def create(cls, folder: Path, target: str, runner, caps: dict, message: str = "",
@@ -169,9 +171,18 @@ class Campaign:
     # The agent's commands. Each returns the text that the agent sees, and an exit code.
 
     def evaluate(self, what: str, candidate: Path, work: Path, **fields) -> tuple[str, dict, dict]:
+        """Runs one evaluation. The first one on a best also profiles that best on every kind."""
         out = f"{what}/{self.state['target']}/{new_id()}"
-        best = workspace.export(self.workspace, self.state["best"], work / "best")
-        run = self.paid(evaluation_job(self.state["target"], self.runner.gpu, out, best, candidate, **fields))
+        best, commit = workspace.export(self.workspace, self.state["best"], work / "best"), self.state["best"]
+        stale = self.state.get("profile_commit") != commit
+        run = self.paid(evaluation_job(self.state["target"], self.runner.gpu, out, best, candidate,
+                                       **fields | ({"profile_kinds": "best"} if stale else {})))
+        test = out.rsplit("/", 1)[1]
+        self.evaluated = out
+        self.notes.append(f"Test {test}. `.harness/bin/kb test {test}` shows this answer again.")
+        if stale and self.adopt_profiles(f"{out}/profiles/best", commit):
+            self.notes.append("This test profiled the current best on every kind: .harness/profiles/ holds the new "
+                              "profiles.")
         return out, read_result(self.runner.store, out), run
 
     def failure(self, out: str, arm: dict) -> str:
@@ -573,8 +584,8 @@ class Campaign:
         if decision["verdict"] == "kept":
             cache = self.caches()["candidate"]["write"]  # the key of this iteration, taken before the best changes
             self.state |= {"best": commit, "streak": 0, "kept": self.state["kept"] + 1}
-            if kinds[0] != known[0] or not self.reuse_test(out, cache):
-                self.profile_best()
+            if self.store.exists(cache):  # the compile cache of the candidate is the one of the new best
+                self.store.put(self.caches()["best"]["write"], self.store.get(cache))
         else:
             workspace.reset(self.workspace, self.state["best"])
             if decision["verdict"] == "rejected":  # a harness failure does not count
@@ -666,34 +677,58 @@ class Campaign:
         self.store.put(key, json.dumps(json.loads(self.store.get(key)) | {"special_note": text}, indent=1).encode())
         return "The note is saved.", 0
 
-    def reuse_test(self, out: str, cache: str) -> bool:
-        """Makes the candidate's profile and compile cache of a kept test those of the new best.
-
-        The test must have profiled the kind that ``profile_best`` profiles. False when it stored no profile.
-        """
-        profile = f"{out}/profiles/candidate.json"
-        if not self.store.exists(profile):
-            return False
-        entry = f"profiles/{self.state['target']}/{new_id()}"
-        self.store.put(f"{entry}/profile.json", self.store.get(profile))
-        if self.store.exists(cache):
-            self.store.put(self.caches()["best"]["write"], self.store.get(cache))
-        self.state["profile"] = entry
-        return True
-
     def profile_best(self) -> None:
-        out = f"profiles/{self.state['target']}/{new_id()}"
+        """Profiles the current best on every kind, in a job of its own."""
+        out, commit = f"profiles/{self.state['target']}/{new_id()}", self.state["best"]
         with scratch() as work:
-            best = workspace.export(self.workspace, self.state["best"], Path(work) / "best")
+            best = workspace.export(self.workspace, commit, Path(work) / "best")
             self.paid(profile_job(self.state["target"], self.runner.gpu, out, best,
                                   caches={"best": self.caches()["best"]}))
-        if read_profile(self.runner.store, out):
-            self.state["profile"] = out
+        self.adopt_profiles(f"{out}/profiles/best", commit)
         self.save()
 
+    def adopt_profiles(self, prefix: str, commit: str) -> bool:
+        """Makes the profiles under ``prefix`` those of the best, when a job stored any. They profile ``commit``."""
+        if not self.store.keys(f"{prefix}/"):
+            return False
+        self.state |= {"profile": prefix, "profile_commit": commit}
+        self.save()
+        self.write_profiles()
+        return True
+
+    def profiles(self) -> dict[str, dict]:
+        first = practice_cases(self.state["target"])[0].kind
+        return read_profiles(self.store, self.state["profile"], first) if self.state["profile"] else {}
+
+    def write_profiles(self) -> None:
+        """Puts the whole profile of each kind into the workspace, as text and as JSON."""
+        folder = self.workspace / workspace.PRIVATE / "profiles"
+        shutil.rmtree(folder, ignore_errors=True)
+        folder.mkdir(parents=True)
+        commit = self.state.get("profile_commit") or "an earlier best"
+        for kind, profile in self.profiles().items():
+            (folder / f"{kind}.json").write_text(json.dumps(profile, indent=1))
+            (folder / f"{kind}.txt").write_text(f"Kind {kind}, the practice prompt, commit {commit}.\n"
+                                                + summary(profile, top=None) + "\n")
+        agent.give(self.workspace)
+
     def profile_text(self) -> str:
-        profile = self.state["profile"] and read_profile(self.runner.store, self.state["profile"])
-        return summary(profile) if profile else ""
+        """The profiles of the best for the briefing: one line for each kind, and the first kind in more detail."""
+        profiles = self.profiles()
+        if not profiles:
+            return ""
+        commit = self.state.get("profile_commit")
+        if commit == self.state["best"]:
+            whose = f"the current best, commit {commit[:12]}"
+        else:
+            whose = ((f"commit {commit[:12]}, a best before the current one" if commit else "an earlier best")
+                     + ". The next test or checkpoint profiles the current best on every kind and replaces them")
+        (first, profile), = list(profiles.items())[:1]
+        return (f"One image of the practice prompt of each kind, under the profiler, which slows an image. The "
+                f"profiles are of {whose}.\n\n{kinds_table(profiles)}\n\nKind {first}:\n{summary(profile)}\n\n"
+                "`.harness/profiles/<kind>.txt` holds the whole profile of each kind: every stage, with the time of "
+                "each occurrence, and every operation and kernel, with its stage and its whole name. "
+                "`.harness/profiles/<kind>.json` holds the same numbers.")
 
     def answer(self, request: dict) -> tuple[str, int]:
         if self.strategy and request["command"] not in ("directions", "profile", "kb", "handoff"):
@@ -728,10 +763,14 @@ class Campaign:
         """Answers the requests that the agent's commands have left in the workspace."""
         home = self.workspace / workspace.PRIVATE
         for path in sorted((home / "requests").glob("*.json")):
+            self.notes, self.evaluated = [], None  # the lines that the answer starts with, and the test it ran
             try:
                 text, code = self.answer(json.loads(path.read_text()))
             except Exception as error:  # the agent gets an answer in every case, so its command never hangs
                 text, code = f"The harness failed: {error!r}", 1
+            text = "\n".join(self.notes + [text])
+            if self.evaluated:
+                self.store.put(f"{self.evaluated}/answer.txt", text.encode())
             draft = home / "answers" / f"{path.stem}.tmp"
             draft.write_text(json.dumps({"text": text, "code": code}))
             draft.rename(draft.with_suffix(".json"))
@@ -752,6 +791,7 @@ class Campaign:
         started = time.time()  # the time of the iteration includes the first profile of the best
         if not self.state["profile"]:
             self.profile_best()
+        self.write_profiles()
         records = attempts(self.store, self.state["target"])
         if self.strategy:
             page = strategy_briefing(self.state, records, self.profile_text(), self.limits, self.rule,

@@ -93,6 +93,18 @@ def tool_commands(tools: dict) -> list[str]:
             *tools.get("commands", [])]
 
 
+def gpu_image(target: str):
+    """The image of the GPU box of a target: its pinned packages, and its kernel tools in layers on top."""
+    import modal
+
+    settings = runtime(target)
+    image = modal.Image.debian_slim(python_version=settings["python"]).pip_install(
+        *settings["pip"], extra_index_url=settings.get("extra_index_url"))
+    if tools := settings.get("kernel_tools"):  # layers on top, so the layer of the pinned packages stays as it is
+        image = image.apt_install(*tools["apt"]).run_commands(*tool_commands(tools))
+    return image
+
+
 class LocalRunner:
     gpu = "cpu"
 
@@ -155,14 +167,7 @@ class ModalRunner:
         self.practiced = set()  # the practice volumes that this runner has found complete
 
     def image(self):
-        import modal
-
-        settings = runtime(self.target)
-        image = modal.Image.debian_slim(python_version=settings["python"]).pip_install(
-            *settings["pip"], extra_index_url=settings.get("extra_index_url"))
-        if tools := settings.get("kernel_tools"):  # layers on top, so the layer of the pinned packages stays as it is
-            image = image.apt_install(*tools["apt"]).run_commands(*tool_commands(tools))
-        return image
+        return gpu_image(self.target)
 
     def download_weights(self) -> None:
         """Puts the weight files of the target on the weights volume. It runs on a CPU."""

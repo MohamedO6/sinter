@@ -23,6 +23,10 @@ The agent tests a change with `test`, which is one GPU run in two stages:
 
 After the quick stage, each arm makes one more image of the first kind that the agent names, under the profiler. The image is not timed for the verdict and not compared. The agent gets the two profiles side by side: the stages, the time the GPU is busy and idle, and the operations and kernels whose GPU time differs most. The profiles go to the store with the test, under `profiles/`, and `kb profile <test id>` shows them again.
 
+The harness stores the answer of each test and checkpoint with it, as `answer.txt`, and `kb test <test id>` shows it again. For a test from before it stored answers, `kb test` shows the record of the attempt.
+
+The first test or checkpoint on a best also profiles that best on every kind, before any case: one image of the practice prompt of each kind, after a warm-up of its shape. That adds a short warm-up and one profiled image per kind to that one test, and no sandbox. A campaign profiles its first best in a run of its own. Such a profile holds every stage, with the time of each occurrence, and every operation and kernel, by its whole name and with the stage that it belongs to. A target marks its stages; FLUX 3 Image Klein marks the text encoder, each step and the decode. The briefing shows one line per kind and the first kind in more detail, and the agent reads the whole profile of each kind in `.harness/profiles/<kind>.txt` and `.json` in its workspace.
+
 `scratch <script.py> [arguments]` runs one Python script of the agent on a GPU of the campaign's type, with the image and the packages of an evaluation, and returns its exit code, its time and the tail of what it printed. The whole of what it printed, up to 4 MB of each stream, goes to `.harness/scratch/<run>.stdout` and `.stderr`. No evaluation runs and no attempt is recorded. The script runs in a copy of the workspace, with the target's code and the harness importable, and with `$WEIGHTS_DIR` pointing at the weights, read-only. The code of the current best is in `../best`, which `$BEST_CODE` names. Files that it writes to `$SCRATCH_OUT` come back to `.harness/scratch/<run>/`. The agent keeps its scripts in `scratch/`, which git ignores, so a test never sees them.
 
 - It runs like the code under test in an arm: without the harness's secrets, as an unprivileged user, with no store and nothing about hidden cases in its sandbox. On Modal its sandbox has no network.
@@ -99,13 +103,14 @@ Install with `python -m venv .venv && .venv/bin/pip install -e ".[dev]"`. Each c
 | `--host` | Campaign loop and agent | Evaluations |
 | --- | --- | --- |
 | `laptop` (default) | This machine. It must stay awake and online. | A fresh Modal GPU sandbox for each |
-| `modal-cpu` | One Modal CPU sandbox. The command starts it and returns, and the sandbox ends when the campaign ends. | A fresh Modal GPU sandbox for each, started from the CPU sandbox |
+| `modal-cpu` | One Modal CPU sandbox, with the image of the target's GPU box and no GPU. The command starts it and returns, and the sandbox ends when the campaign ends. | A fresh Modal GPU sandbox for each, started from the CPU sandbox |
 
 After every iteration a campaign saves its state, its commits and its sessions to the store, under `campaigns/<id>/`. For each iteration `sessions/<n>.json` holds Claude Code's result objects, one for each run of the session, and `sessions/<n>.transcript.jsonl` holds the whole stream of the session: what the agent wrote, its tool calls and their results. The transcript holds only what the agent saw, so nothing about a hidden case. Modal ends a sandbox after 24 hours at most, and `--resume` continues the campaign from the last saved iteration.
 
 The agent works in the `workspace/` folder of the campaign. The agent reads the web with its search and fetch tools, and its shell runs in the Claude Code sandbox: it reads and writes only the workspace and reaches only the hosts in `SHELL_DOMAINS` in `harness/agent.py`.
 
 - On the laptop, a campaign folder is in `/Users/Shared/inference-campaigns/`.
+- The CPU sandbox runs the image of the target's GPU box, without the GPU, so the agent reads the source of its packages and runs its `python`, `nvcc` and `g++` there. The harness runs in a Python of its own, in `/opt/harness-python`, so its packages change none of the image. A target with no GPU box, such as the fake target, gets a plain Python image.
 - In the CPU sandbox, the harness runs as root and holds the keys. The agent runs as the user `agent`, which owns only the workspace: it cannot write the harness's files or read the harness's environment. Its Claude Code login is the Modal secret `claude-code`. Make it with `claude setup-token`, then `modal secret create claude-code CLAUDE_CODE_OAUTH_TOKEN=<the token>`.
 
 ## Compute

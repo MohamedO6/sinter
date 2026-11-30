@@ -64,3 +64,15 @@ def test_an_old_record_with_fields_that_no_attempt_has_now_is_listed(tmp_path):
     write_attempt(store, old, "")
     assert kb.attempts(store, "fake", "select id, verdict from attempts") == "id\tverdict\no1\tunfinished"
     assert attempt_log([old]) == "- o1 unfinished: unfinished work []"
+
+
+def test_the_answer_of_a_past_test_is_shown_again_and_an_older_test_shows_its_record(tmp_path):
+    store = LocalStore(tmp_path)
+    store.put("checks/fake/q1/answer.txt", b"Test q1.\nkind 1 ...")
+    write_attempt(store, {"id": "old1", "target": "fake", "verdict": "rejected", "reasons": ["slower"],
+                          "decision": {"speed": {"kinds": [{"kind": "2", "change": 0.03}]}}}, "")
+    assert kb.answer(["test", "q1"], store, "fake") == "Test q1.\nkind 1 ..."
+    old = kb.answer(["test", "old1"], store, "fake")
+    assert old.startswith("No answer is stored for old1. Its record:") and '"change": 0.03' in old
+    assert kb.answer(["test", "missing"], store, "fake") == "No test missing."
+    assert kb.answer(["test", "../x"], store, "fake") == "No test ../x."

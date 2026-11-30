@@ -50,3 +50,23 @@ class Target(Base):
 
     def stage_seconds(self) -> dict[str, float]:
         return {"generate": self.seconds}
+
+    def profile(self, case: Case, trace_path: str | None) -> dict:
+        """The time of each step, and of the rest of the image."""
+        inner, each = getattr(self.pipeline, "step", None), []
+        if inner is None:
+            return super().profile(case, trace_path)
+
+        def step(*args, **kwargs):
+            start = self.clock()
+            made = inner(*args, **kwargs)
+            each.append(self.clock() - start)
+            return made
+
+        self.pipeline.step = step
+        try:
+            self.generate(case)
+        finally:
+            del self.pipeline.step
+        steps = [{"name": "step", "seconds": sum(each), "calls": len(each), "each_seconds": each}] if each else []
+        return {"total_seconds": self.seconds, "stages": steps + [{"name": "other", "seconds": self.seconds - sum(each)}]}

@@ -85,7 +85,7 @@ def run(host: str, store_uri: str | None = None, model: str | None = None,
         else:
             current.backup()
             passed = ["--local", "--store", store_uri, "--max-iterations", "1"] + (["--model", model] if model else [])
-            hosts.HOSTS[host](current.state["id"], passed, CAPS["hours"])
+            hosts.HOSTS[host](current.state["id"], passed, CAPS["hours"], "fake")
             printed = wait(current.state["id"])
     ok, reason, session = verdict(open_store(store_uri), current.state["id"])
     lines = [f"{'PASS' if ok else 'FAIL'}: {reason}", f"campaign {current.state['id']} in {store_uri}"]

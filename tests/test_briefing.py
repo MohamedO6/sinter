@@ -1,10 +1,17 @@
-from harness.briefing import INSTRUCTIONS, SCRATCH, packages
+from harness.briefing import INSTRUCTIONS, SCRATCH, machine, packages
 
 
 def test_the_briefing_names_the_pinned_packages():
     assert "torch==" in packages("flux3_klein")
     assert packages("fake") == "not listed"
     assert "{packages}" in INSTRUCTIONS and "{hosts}" in INSTRUCTIONS
+
+
+def test_the_briefing_says_what_this_machine_has_of_the_gpu_box():
+    on_modal = machine({"target": "flux3_klein", "host": "modal-cpu"})
+    assert "`/usr/local/lib/python3.12/site-packages`" in on_modal and "`nvcc`" in on_modal
+    assert "does not have the packages" in machine({"target": "flux3_klein", "host": "laptop"})
+    assert machine({"target": "fake", "host": "modal-cpu"}) == ""  # the fake target has no GPU box
 
 
 def test_the_briefing_puts_the_profile_before_the_knowledge_base():
