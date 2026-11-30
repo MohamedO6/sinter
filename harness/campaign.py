@@ -10,7 +10,6 @@ After every iteration the campaign is also saved to the store, so that another m
 
 import base64
 import json
-import re
 import shutil
 import tempfile
 import time
@@ -24,8 +23,7 @@ from harness import agent, kb, strategy, workspace
 from harness.adapter import practice_cases
 from harness.briefing import briefing, strategy_briefing
 from harness.config import (HANDOFF_CHARS, HANDOFFS_SHOWN, PROJECT_MISSES, QUICK_REPEATS, SCRATCH_RUNS_PER_ITERATION,
-                            SCRATCH_SECONDS, STEPS_PER_CHANGE, STEPS_PER_PROJECT, STRATEGY_EVERY,
-                            TESTS_PER_ITERATION)
+                            SCRATCH_SECONDS, STEPS_PER_PROJECT, STRATEGY_EVERY, TESTS_PER_ITERATION)
 from harness.evaluation import evaluation_job, limits, read_result
 from harness.profiler import comparison, profile_job, read_profile, read_test_profiles, summary
 from harness.records import attempts, new_id, record_spend, write_attempt
@@ -84,7 +82,7 @@ class Campaign:
         self.rule = Rule()
         self.submitted = None  # the id of the attempt of this iteration
         self.tests = 0  # the tests of this iteration
-        self.chain = {}  # continues, change and step, when this iteration continues an earlier attempt
+        self.chain = {}  # project and step, when this iteration is a step of a project
         self.strategy = False  # whether this iteration is a strategy session
         self.direction = None  # the direction of a list that this iteration works on, as "<list>.<direction>"
         self.handoff = None  # the note that the agent left for the next session
@@ -244,7 +242,7 @@ class Campaign:
         return record
 
     def failed(self) -> None:
-        """Counts an iteration that kept nothing. The steps of one change count once, with its first step."""
+        """Counts an iteration that kept nothing. A step of a project counts when the project ends."""
         if not self.chain:
             self.add_failure()
 
@@ -362,9 +360,6 @@ class Campaign:
         if project := self.open_project():
             return (f"Project {project['name']!r} is open. One project is open at a time: finish it, or end it with "
                     '.harness/bin/abandon "<reason>".'), 1
-        if self.chain:
-            return (f"This iteration continues attempt {self.chain['continues']}. Open a project in an iteration "
-                    "that does not continue a change."), 1
         if len(arguments) != 2 or not all(argument.strip() for argument in arguments):
             return 'Give a name and a plan: .harness/bin/project "<name>" "<plan>".', 1
         name, plan = (argument.strip() for argument in arguments)
@@ -524,40 +519,9 @@ class Campaign:
                 f"or end the project with abandon. Steps in a row with no correct checkpoint: {project['misses']} "
                 f"of {PROJECT_MISSES}.\n\nThe steps so far:\n{steps or 'none'}")
 
-    def continue_attempt(self, arguments: list[str]) -> tuple[str, int]:
-        """Puts the change of an earlier attempt into the workspace, and makes this iteration a step of that change."""
-        if self.submitted or self.stop_reason():
-            return OVER, 1
-        if self.chain.get("project"):
-            return "This iteration is a step of the open project. Its files are in this folder already.", 1
-        if len(arguments) != 1 or not re.fullmatch(r"[\w-]+", arguments[0]):
-            return "Name one attempt: .harness/bin/continue <attempt id>.", 1
-        attempt, prefix = arguments[0], f"attempts/{self.state['target']}/{arguments[0]}"
-        if not self.store.exists(f"{prefix}/record.json"):
-            return f"No attempt {attempt}.", 1
-        earlier = json.loads(self.store.get(f"{prefix}/record.json"))
-        if earlier["verdict"] == "kept":
-            return f"Attempt {attempt} was kept. Its change is part of the code already.", 1
-        if self.chain:
-            return f"This iteration already continues attempt {self.chain['continues']}.", 1
-        workspace.drop_placeholders(self.workspace)
-        if not workspace.is_clean(self.workspace) or workspace.head(self.workspace) != self.state["best"]:
-            return "Run continue first, before you change a file.", 1
-        change = earlier.get("change") or earlier["id"]
-        steps = 1 + sum(record.get("change") == change for record in attempts(self.store, self.state["target"]))
-        if steps >= STEPS_PER_CHANGE:
-            return f"The change of attempt {attempt} has used its {STEPS_PER_CHANGE} steps. Start another change.", 1
-        self.chain = {"continues": attempt, "change": change, "step": steps + 1}
-        self.direction = self.direction or earlier.get("direction")
-        counted = f"This iteration is step {steps + 1} of {STEPS_PER_CHANGE} of that change."
-        if not workspace.apply_diff(self.workspace, self.store.get(f"{prefix}/change.diff").decode()):
-            return (f"The change of attempt {attempt} does not apply to the current best. Read it with "
-                    f"`.harness/bin/kb diff {attempt}` and make its edits by hand. {counted}"), 1
-        agent.give(self.workspace)
-        return f"The files of attempt {attempt} are in this folder, not committed. {counted}", 0
-
     def keep_unfinished(self) -> None:
-        """Stores the files of an iteration with no verdict as an attempt, so that a later iteration can continue."""
+        """Stores the files of an iteration with no verdict as an attempt. The next step of a project starts from
+        them."""
         workspace.drop_placeholders(self.workspace)
         tested = workspace.head(self.workspace)  # the commit of a test that gave no verdict has the hypothesis
         if not workspace.is_clean(self.workspace):
@@ -756,8 +720,6 @@ class Campaign:
         match request["command"]:
             case "test":
                 return self.test(request["arguments"])
-            case "continue":
-                return self.continue_attempt(request["arguments"])
             case "note":
                 return self.note(request["arguments"])
             case "scratch":

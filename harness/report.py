@@ -211,14 +211,6 @@ def rejected_lines(records: list[dict]) -> list[str]:
     return lines
 
 
-def change_lines(records: list[dict]) -> list[str]:
-    continued = [record for record in records if record.get("continues")]
-    kept = [record for record in records if record["verdict"] == "kept"]
-    return [f"CHANGES  {len(continued)} attempts continued an earlier one, in "
-            f"{len({record['change'] for record in continued})} changes; "
-            f"{sum(bool(record.get('continues')) for record in kept)} of the {len(kept)} kept came from those"]
-
-
 def long_summary(state: dict) -> list[str]:
     """The strategy sessions and the projects of a campaign, from its state."""
     lists, projects = state.get("strategies") or [], state.get("projects") or []
@@ -252,7 +244,7 @@ def kept_lines(records: list[dict]) -> list[str]:
         rules = record["decision"].get("rules") or {}
         by_steps = sum(group["B"] for group in rules.values())
         lines.append(f"         {record['id']}  {percent(record['decision']['speed']['improvement']):>6} faster  "
-                     f"{'project ' if record.get('project') else ''}step {record.get('step', 1)}  "
+                     + (f"project step {record['step']}  " if record.get("project") else "")
                      + (f"rule B on {by_steps} cases  " if by_steps else "") + hypothesis)
     if len(lines) == 1:
         lines[0] += "     none"
@@ -303,7 +295,7 @@ def text(loaded: dict, other: dict | None = None) -> str:
     records = [run["record"] for run in runs if run["record"]]
     sections = [head(state), *([unsaved_lines(state, loaded["unsaved"])] if loaded.get("unsaved") else []),
                 result_lines(state, records), iteration_lines(state, runs), test_lines(runs), scratch_lines(state),
-                rejected_lines(records), change_lines(records), long_lines(state), kept_lines(records),
+                rejected_lines(records), long_lines(state), kept_lines(records),
                 problem_lines(loaded["sessions"], runs)]
     if other is not None:
         sections.append(compare_lines(state, other))

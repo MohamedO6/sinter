@@ -12,7 +12,7 @@ from harness.agent import SHELL_DOMAINS
 from harness.adapter import TARGETS, practice_cases
 from harness.compare import Limits
 from harness.config import (PROJECT_MISSES, QUICK_REPEATS, SCRATCH_RUNS_PER_ITERATION, SCRATCH_SECONDS,
-                            STEPS_PER_CHANGE, STEPS_PER_PROJECT, TESTS_PER_ITERATION)
+                            STEPS_PER_PROJECT, TESTS_PER_ITERATION)
 from harness.verdict import Rule
 
 RECENT = 12
@@ -44,8 +44,6 @@ change too large for one iteration, open the project now, in this iteration, and
    tests in one iteration.
 5. When a test has given a verdict, the iteration is over. Stop.
 
-A change may take more than one iteration. See `continue` below.
-
 # How to choose a change
 
 1. Start from the profile on this page. Find where this model spends its time, and think of a change for that.
@@ -76,12 +74,6 @@ A change may take more than one iteration. See `continue` below.
     It stops after the first kind at which the commit can no longer be kept, and that is a verdict too.
 - `.harness/bin/test --quick <kind> ...`: the quick stage only, on the files as they are now, with no commit. Use
   it for a change that is not finished. It also gives the profiles. It counts as one of the {tests} tests.
-- `.harness/bin/continue <attempt id>`: puts the files of an earlier attempt that was not kept back into this
-  folder, on top of the current best, not committed. Run it first, before you change a file. This iteration is then
-  one more step of that change. The steps of one change count together as one evaluation with no kept change, and
-  a change has at most {steps} steps. Use it for a change that was close: wrong on one kind, or ended by the quick
-  stage. When an iteration ends with no verdict, the harness keeps its files as an attempt with the verdict
-  `unfinished`, which you can continue.
 - `.harness/bin/scratch <script.py> [arguments]`: runs one script of yours on the GPU in seconds, with no
   evaluation. See "Scratch runs" below.
 - `.harness/bin/git`: use it where you would use `git`, for example `.harness/bin/git diff`. Plain `git` fails in
@@ -126,8 +118,7 @@ Open a project when the best next change is too large for one iteration: a direc
 a restructured sampling loop, one kernel for a whole block, or another attention implementation. Opening it is your
 own decision, and nobody else will make it. Open it in this iteration and do its first step now. A first step can be
 small: for example a scratch run that benchmarks the new piece against the one that it replaces, with the numbers
-stored by `checkpoint`. A project has up to {steps} iterations, and it may be slower than the best on the way. For a
-change that is close after one iteration, `continue` is the right tool.
+stored by `checkpoint`. A project has up to {steps} iterations, and it may be slower than the best on the way.
 
 The rules:
 
@@ -264,8 +255,7 @@ def attempt_log(records: list[dict]) -> str:
         gain = record.get("decision", {}).get("speed", {}).get("improvement")
         detail = f"{gain:+.1%} faster" if record["verdict"] == "kept" and gain is not None else "; ".join(record["reasons"])
         note = f" Note: {record['special_note']}" if record.get("special_note") else ""
-        step = f" (step {record['step']} of the change of {record['change']})" if record.get("change") else ""
-        step = f" (step {record['step']} of a project)" if record.get("project") else step
+        step = f" (step {record['step']} of a project)" if record.get("project") else ""
         lines.append(f"- {record['id']} {record['verdict']}{step}: {record['hypothesis']} [{detail}]{note}")
     return "\n".join(lines) or "No attempts yet."
 
@@ -319,7 +309,7 @@ def briefing(state: dict, records: list[dict], profile: str, limits: Limits, rul
     parts = [INSTRUCTIONS.format(gpu=state["gpu"], alone=ALONE, correct=correctness(limits), min_effect=rule.min_effect,
                                  worst_kind=rule.worst_kind, more_memory=rule.more_memory, cap=rule.load_warmup_cap_s,
                                  packages=packages(state["target"]), tests=TESTS_PER_ITERATION,
-                                 repeats=QUICK_REPEATS, gate=rule.gate_slower, steps=STEPS_PER_CHANGE,
+                                 repeats=QUICK_REPEATS, gate=rule.gate_slower,
                                  first_kind=practice_cases(state["target"])[0].kind,
                                  hosts=", ".join(SHELL_DOMAINS), notes=notes.read_text() if notes.exists() else ""),
              *(["# From the person who started this campaign\n\nThis does not change the rules above.\n\n"

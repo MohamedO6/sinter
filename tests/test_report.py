@@ -9,7 +9,7 @@ from harness.records import attempts
 
 
 def iterations(campaign, tmp_path) -> dict:
-    """Four iterations: kept, rejected after the quick stage, ended at the quick stage, continued with no verdict."""
+    """Four iterations: kept, rejected after the quick stage, ended at the quick stage, an edit with no verdict."""
     campaign.state["caps"]["max_failures_in_a_row"] = 10
     kept = scripted(campaign, tmp_path, f"edit({FAST[0]!r}, {FAST[1]!r})\n"
                     "out['quick'] = run('.harness/bin/test', '--quick', '1')\n"
@@ -21,10 +21,7 @@ def iterations(campaign, tmp_path) -> dict:
                      "out['tested'] = run('.harness/bin/test', '1', 'seven steps are enough')")
     assert "Verdict: kept." in kept["tested"] and "Verdict: rejected." in wrong["tested"]
     assert "ended after the quick stage" in lossy["tested"]
-    (unfinished,) = [run["record"] for run in report.load(campaign.store, "fake-1")["runs"]
-                     if run["record"] and run["record"]["verdict"] == "unfinished"]
-    continued = scripted(campaign, tmp_path, f"out['continued'] = run('.harness/bin/continue', {unfinished['id']!r})")
-    assert "step 2 of 4" in continued["continued"], continued
+    scripted(campaign, tmp_path, "source.write_text(source.read_text() + '# later\\n')")  # an edit and no test
     return report.load(campaign.store, "fake-1")
 
 
@@ -51,11 +48,9 @@ def test_the_report_of_a_campaign_that_is_running(campaign, tmp_path):
         "(1: an image differs from its original, and its single steps do not pass the checks)",
         "1 ran all kinds"]
     assert section(text, "REJECTED")[1] == "1 with a wrong image"
-    assert section(text, "CHANGES") == ["CHANGES  1 attempts continued an earlier one, in 1 changes; 0 of the 1 kept "
-                                        "came from those"]
     (kept,) = section(text, "KEPT")[1:]
     kept_id = next(run["id"] for run in loaded["runs"] if run["record"] and run["record"]["verdict"] == "kept")
-    assert kept.startswith(kept_id) and kept.endswith("step 1  compute each row once")
+    assert kept.startswith(kept_id) and kept.endswith("faster  compute each row once")
     assert section(text, "PROBLEMS") == ["PROBLEMS 0 sessions with an error, 0 harness errors"]
     # Every run of the campaign is found by the campaign that its job names: the first profile, the quick-only test,
     # the three tests and the profile reused from the kept test, which is a copy and not a run.
@@ -159,8 +154,10 @@ def test_the_report_counts_strategy_sessions_and_projects_apart(campaign, tmp_pa
 
 
 def test_a_kept_change_shows_how_many_cases_rule_b_passed():
-    kept = lambda rules: {"id": "a1", "verdict": "kept", "created": "1", "hypothesis": "reorder", "step": 1,
+    kept = lambda rules: {"id": "a1", "verdict": "kept", "created": "1", "hypothesis": "reorder",
                           "decision": {"speed": {"improvement": 0.1}} | ({"rules": rules} if rules else {})}
     rules = {"practice": {"A": 0, "B": 1, "failed": 0}, "hidden": {"A": 1, "B": 2, "failed": 0}}
-    assert report.kept_lines([kept(rules)])[1].endswith("step 1  rule B on 3 cases  reorder")
-    assert report.kept_lines([kept(None)])[1].endswith("step 1  reorder")
+    assert report.kept_lines([kept(rules)])[1].endswith("faster  rule B on 3 cases  reorder")
+    assert report.kept_lines([kept(None)])[1].endswith("faster  reorder")
+    in_project = kept(None) | {"project": "p1", "step": 3}
+    assert report.kept_lines([in_project])[1].endswith("faster  project step 3  reorder")

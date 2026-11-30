@@ -53,3 +53,14 @@ def test_the_kernel_tool_pages_are_found_and_their_examples_are_python():
         for block in re.findall(r"```python\n(.*?)```", kb.show(page), re.S):
             compile(block, page, "exec")
     assert "kernels/cute-dsl.md" in kb.search(["tcgen05"])
+
+
+def test_an_old_record_with_fields_that_no_attempt_has_now_is_listed(tmp_path):
+    from harness.briefing import attempt_log
+
+    store = LocalStore(tmp_path)
+    old = {"id": "o1", "target": "fake", "created": "1", "verdict": "unfinished", "reasons": [], "decision": {},
+           "hypothesis": "unfinished work", "continues": "o0", "change": "o0", "step": 2}
+    write_attempt(store, old, "")
+    assert kb.attempts(store, "fake", "select id, verdict from attempts") == "id\tverdict\no1\tunfinished"
+    assert attempt_log([old]) == "- o1 unfinished: unfinished work []"

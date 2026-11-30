@@ -15,7 +15,6 @@ AGENT_MODEL = "claude-fable-5-2"  # the agent's model, unless a command names an
 AGENT_EFFORT = "high"  # the agent's effort level
 TESTS_PER_ITERATION = 4  # each test is a paid GPU run
 QUICK_REPEATS = 3  # how many times a practice case runs in the quick stage of a test
-STEPS_PER_CHANGE = 4  # how many attempts one change may take; together they count as one failure
 STEPS_PER_PROJECT = 15  # how many iterations one project may take; together they count as one failure
 PROJECT_MISSES = 3  # a project whose steps end this many times in a row with no correct checkpoint is closed
 HANDOFFS_SHOWN = 5  # the handoff notes of this many recent iterations are in the briefing

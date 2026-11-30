@@ -15,7 +15,7 @@ from harness.cli import main
 from harness.compare import Limits
 from harness.evaluation import originals_job
 from harness.export import code_patches, export_branch
-from harness.records import attempts, write_attempt
+from harness.records import attempts
 from harness.runners import LocalRunner
 from harness.store import LocalStore
 
@@ -251,63 +251,6 @@ def scripted(campaign: Campaign, tmp_path, body: str) -> dict:
     return campaign.iteration(arguments=[sys.executable, str(script)])
 
 
-def test_a_change_takes_several_iterations_and_counts_as_one_failure(campaign, tmp_path):
-    # Wrong only on images that are 64 pixels wide, so the quick stage on kind 1 passes and the full stage rejects.
-    wrong = f"edit({FAST[0]!r}, '        if x.shape[1] == 64:\\n    ' + {WRONG!r} + {FAST[1]!r})"
-    scripted(campaign, tmp_path, wrong + "\nout['tested'] = run('.harness/bin/test', '1', 'compute each row once')")
-    (first,) = attempts(campaign.store, "fake")
-    assert first["verdict"] == "rejected" and campaign.state["streak"] == 1 and "continues" not in first
-
-    again = scripted(campaign, tmp_path, f"out['continued'] = run('.harness/bin/continue', {first['id']!r})\n"
-                     "out['restored'] = source.read_text()\n"
-                     "out['tested'] = run('.harness/bin/test', '1', 'compute each row once, second try')")
-    second = max(attempts(campaign.store, "fake"), key=lambda record: record["created"] + record["id"])
-    assert "step 2 of 4" in again["continued"] and "x * 0" in again["restored"]  # the files of the first attempt
-    assert second["verdict"] == "rejected" and campaign.state["streak"] == 1  # the same change: no second failure
-    assert (second["continues"], second["change"], second["step"]) == (first["id"], first["id"], 2)
-
-    fixed = scripted(campaign, tmp_path, f"out['continued'] = run('.harness/bin/continue', {second['id']!r})\n"
-                     f"edit('        if x.shape[1] == 64:\\n    ' + {WRONG!r}, '')\n"
-                     "out['tested'] = run('.harness/bin/test', '1', 'compute each row once, fixed')")
-    third = next(record for record in attempts(campaign.store, "fake") if record.get("step") == 3)
-    assert "Verdict: kept." in fixed["tested"] and campaign.state["streak"] == 0 and campaign.state["kept"] == 1
-    assert (third["continues"], third["change"]) == (second["id"], first["id"])
-
-
-def test_an_iteration_with_no_verdict_can_be_continued(campaign, tmp_path):
-    scripted(campaign, tmp_path, f"edit({FAST[0]!r}, {FAST[1]!r})")  # an edit and no test
-    (unfinished,) = attempts(campaign.store, "fake")
-    assert unfinished["verdict"] == "unfinished" and unfinished["hypothesis"] == "unfinished work"
-    assert campaign.state["streak"] == 1 and "if True" not in (campaign.workspace / "fakemodel.py").read_text()
-    done = scripted(campaign, tmp_path, f"out['continued'] = run('.harness/bin/continue', {unfinished['id']!r})\n"
-                    "out['late'] = run('.harness/bin/continue', 'nothing')\n"
-                    "out['tested'] = run('.harness/bin/test', '1', 'compute each row once')")
-    assert "Verdict: kept." in done["tested"] and campaign.state["streak"] == 0
-    assert "if True" in (campaign.workspace / "fakemodel.py").read_text()  # the kept change came from the attempt
-    assert "already continues" in done["late"] or "No attempt" in done["late"]
-
-
-def test_a_change_has_a_limit_on_its_steps(campaign, tmp_path, monkeypatch):
-    monkeypatch.setattr("harness.campaign.STEPS_PER_CHANGE", 2)
-    scripted(campaign, tmp_path, f"edit({FAST[0]!r}, {WRONG!r} + {FAST[1]!r})")
-    (first,) = attempts(campaign.store, "fake")
-    scripted(campaign, tmp_path, f"run('.harness/bin/continue', {first['id']!r})")  # step 2, again with no verdict
-    second = next(record for record in attempts(campaign.store, "fake") if record.get("step") == 2)
-    assert campaign.state["streak"] == 1
-    third = scripted(campaign, tmp_path, f"out['continued'] = run('.harness/bin/continue', {second['id']!r})")
-    assert "has used its 2 steps" in third["continued"] and campaign.state["streak"] == 2
-    assert len(attempts(campaign.store, "fake")) == 2  # the refused iteration changed no file, so it left no attempt
-
-
-def test_a_change_that_does_not_apply_is_left_to_the_agent(campaign):
-    record = {"id": "stale", "target": "fake", "verdict": "rejected", "created": "2026-01-01 00:00:00"}
-    write_attempt(campaign.store, record, "--- a/fakemodel.py\n+++ b/fakemodel.py\n@@ -1,1 +1,1 @@\n-no such line\n+x\n")
-    text, code = campaign.continue_attempt(["stale"])
-    assert code == 1 and "does not apply" in text and "kb diff stale" in text and "step 2 of 4" in text
-    assert workspace.is_clean(campaign.workspace) and campaign.chain["change"] == "stale"
-    assert campaign.continue_attempt(["../x"])[0].startswith("Name one attempt")
-
-
 def test_a_session_that_fails_before_a_test_is_not_a_failure(campaign, monkeypatch):
     monkeypatch.setattr("harness.campaign.RETRY_S", 0)
     failed = [sys.executable, "-c", "print('{\"is_error\": true, \"result\": \"usage limit reached\"}')"]
@@ -405,9 +348,8 @@ def test_a_project_runs_past_four_steps_and_is_kept_by_a_full_test(campaign, tmp
     assert "Project 'one pass' is open" in first["opened"] and "The checkpoint is stored: step 1 of 15" in first["end"]
     assert project["step"] == 1 and project["status"] == "open" and campaign.state["streak"] == 0
     for n in range(2, 6):
-        later = step(campaign, tmp_path, n, "out['continued'] = run('.harness/bin/continue', 'x')\n"
-                     "out['again'] = run('.harness/bin/project', 'other', 'plan')")
-        assert f"# step {n - 1}" in later["start"] and "step of the open project" in later["continued"]
+        later = step(campaign, tmp_path, n, "out['again'] = run('.harness/bin/project', 'other', 'plan')")
+        assert f"# step {n - 1}" in later["start"]
         assert "One project is open at a time" in later["again"] and f"step {n} of 15" in later["end"]
     page = (campaign.folder / "sessions" / "005.briefing.md").read_text()
     assert "# The open project" in page and "This iteration is step 5 of 15" in page and "blur each row once" in page
