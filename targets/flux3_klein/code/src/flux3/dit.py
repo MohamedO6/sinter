@@ -800,9 +800,12 @@ class LastLayer(nn.Module):
         self.linear = nn.Linear(hidden, out_channels, bias=False)
         self.adaLN_modulation = nn.Sequential(nn.SiLU(), nn.Linear(hidden, 2 * hidden, bias=False))
 
-    def forward(self, x: Tensor, vec: Tensor | None, act: Tensor | None = None) -> Tensor:
-        """act: silu(vec), when the caller has made it."""
-        shift, scale = (self.adaLN_modulation(vec) if act is None else self.adaLN_modulation[1](act)).chunk(2, dim=-1)
+    def forward(self, x: Tensor, vec: Tensor | None, act: Tensor | None = None, rows: Tensor | None = None) -> Tensor:
+        """act: silu(vec), when the caller has made it. rows: the (shift | scale) row that the linear of the modulation
+        gave for act, when the caller has made that."""
+        if rows is None:
+            rows = self.adaLN_modulation(vec) if act is None else self.adaLN_modulation[1](act)
+        shift, scale = rows.chunk(2, dim=-1)
         fp32 = ()
         one = shift.shape[0] != x.shape[0]  # one modulation for all rows
         modulated = layernorm_modulate(x, shift[:1] if one else shift, scale[:1] if one else scale)
@@ -994,6 +997,8 @@ _res_checked: dict[tuple[int, int], bool] = {}  # by the count of segments and t
 _res_masks: dict[tuple, tuple[Tensor, ...]] = {}
 _res_gates: list[tuple[Tensor, Tensor]] = []
 _qk_off = _v_off = _pad_off = _glue_off = _res_off = False
+_slots_off = False  # True: every step computes its text blocks and its modulation itself
+SLOT_ROWS = 2560  # the text rows of one pass of DiT.schedule_table over the text blocks
 
 
 def _epilogues():
@@ -1377,6 +1382,34 @@ class Block(nn.Module):
             return got if ok else None
         return run()
 
+    def forward_slots(self, x: Tensor, freqs: Tensor, slots: int, mod: Tensor, gate: Tensor) -> Tensor:
+        """The kernels of _forward_bf16 on `slots` samples of the same length laid end to end, each with a modulation
+        of its own: x (slots * T, K) bf16, freqs (slots * T, 64, 2, 2) fp32, mod (slots * T, 2 K) bf16 with the
+        (shift | scale) of each row, gate (slots, 1, K) bf16. No token attends to a token of another slot."""
+        rows, k = x.shape
+        t, heads, n = rows // slots, self.heads, self.heads * 128
+        x_mod = torch.empty_like(x)
+        _fp8._cuda.ln_modulate(x, mod, mod[:, k:], x_mod, mod.stride(0), mod.stride(0), 1e-6)
+        merged = F.linear(x_mod, self.in_weight)  # q, k, v, gate_in, up side by side
+        packed = torch.empty(rows, 2 * heads, 64, dtype=torch.int32, device=x.device)
+        _qk_norm_rope_kernel[(rows, 2 * heads // 4)](merged.view(torch.int32), self.in_norm, freqs, packed,
+                                                     merged.shape[1] // 2, heads, HP=4, P=64, num_warps=1,
+                                                     enable_fp_fusion=False)
+        halves = packed.view(torch.bfloat16).view(slots, t, 2, heads, 128)
+        v = merged[:, 2 * n:3 * n].view(slots, t, heads, 128).transpose(1, 2)
+        with sdpa_kernel(SDPBackend.CUDNN_ATTENTION):
+            chunk = F.scaled_dot_product_attention(halves[:, :, 0].transpose(1, 2), halves[:, :, 1].transpose(1, 2), v)
+        attn = torch.empty(rows, n, dtype=torch.bfloat16, device=x.device)
+        attn.view(slots, t, heads, 128).copy_(chunk.transpose(1, 2))
+        gate_in, up = merged[:, 3 * n:].chunk(2, dim=-1)
+        hidden = torch.empty(rows, up.shape[1], dtype=torch.bfloat16, device=x.device)
+        _silu_mul_rows_kernel[(rows, up.shape[1] // 1024)](gate_in, up, hidden, gate_in.stride(0), up.stride(0),
+                                                           K=up.shape[1], BLOCK=1024, num_warps=4, enable_fp_fusion=False)
+        i16 = torch.int16
+        view = lambda v: v.view(i16).view(slots, t, k)
+        return _gated_residual(view(x), gate.view(i16), view(self.attn_out(attn)),
+                               view(self.mlp_out(hidden))).view(torch.bfloat16).view(rows, k)
+
     def interleave_mlp(self) -> None:
         """Reorders the rows of an FP8 mlp_in so that each (gate_in, up) pair of its output is adjacent: one int32 of
         the output is then one pair, and a contiguous kernel reads it. An output column does not depend on its place."""
@@ -1600,7 +1633,101 @@ class DiT(nn.Module):
             chunks.append(chunks[0].new_zeros(pad, 4))
         return torch.cat(chunks)
 
-    def invariants(self, packed: Packed) -> dict:
+    def slots(self, packed: Packed) -> bool:
+        """Whether a sampling call on this pack runs as schedule_table and forward(slot=...): one sample of text and
+        image tokens on the GPU, FP8 blocks for the image, merged bf16 text blocks and the CUDA kernels."""
+        blocks = self.txt_mode_blocks
+        return (self.flow_map and not _slots_off and not _glue_off and not _txt_off and packed.num_samples == 1
+                and _fp8._cuda is not None and _triton is not None and packed.data["image"].is_cuda
+                and packed.data["image"].shape[0] > 0 and packed.data["text"].shape[0] > 0
+                and packed.data["image_cond"].shape[0] == 0 and packed.data["text"].dtype == torch.bfloat16
+                and isinstance(self.single_blocks[0].q_proj, FP8Linear)
+                and all(b.in_weight is not None and b.in_weight.shape[1] == HIDDEN and type(b.attn_out) is nn.Linear
+                        and type(b.mlp_out) is nn.Linear for b in blocks))
+
+    def schedule_table(self, text: Tensor, ids: Tensor, timesteps: Tensor, times: Tensor) -> Tensor:
+        """What the steps of a schedule compute from the text and from their two times alone, for all the steps of
+        times at once. text, ids and timesteps are those of the text of a pack of slots(); times (2, S) fp32 holds the
+        time of the image before each step and the time the step jumps to. Returns (S, W) bf16, one row per step: the
+        text rows after the blocks of the text mode (T x K), then the rows that the linears of the modulations give:
+        the early one of the image (3 K), the single-stream ones of the text and of the image (3 K each) and the one of
+        the last layer (2 K). The text has the same time in every step, so its blocks see the step only through the
+        time it jumps to, and no token of a step attends to a token of another."""
+        k, rows, slots, dtype = HIDDEN, text.shape[0], times.shape[1], text.dtype
+        ref = self.ref_time_in(_time_embed(times[1], dtype))
+        act = F.silu(self.time_in(_time_embed(times[0], dtype)) + ref)
+        zero = self.time_in(_time_embed(timesteps[:1], dtype))  # every text row has this time
+        act_text = _add_silu(ref, zero)
+        if act_text is None:
+            act_text = F.silu(ref + zero)
+        early = self.early_stream_modulations["txt"].lin(act_text)
+        parts = [self.early_stream_modulations["image"].lin(act), self.single_stream_modulations["txt"].lin(act_text),
+                 self.single_stream_modulations["image"].lin(act), self.final_layer["image"].adaLN_modulation[1](act)]
+        table = torch.empty(slots, rows * k + sum(p.shape[1] for p in parts), device=text.device, dtype=dtype)
+        table[:, rows * k:] = torch.cat(parts, dim=1)
+        per = slots  # the slots of one pass over the text blocks: a power of two, at most SLOT_ROWS rows when above one
+        while per > 1 and (per * rows > SLOT_ROWS or slots % per):
+            per //= 2
+        widen = lambda t: t[None].expand(per, *t.shape).reshape(per * rows, *t.shape[1:])
+        embedded, freqs = widen(self.txt_in(text)), widen(rope_embed(ids[None])[0, 0])
+        for first in range(0, slots, per):
+            mod = early[first:first + per, None, :2 * k].expand(per, rows, 2 * k).reshape(per * rows, 2 * k)
+            gate = early[first:first + per, None, 2 * k:]
+            x = embedded
+            for block in self.txt_mode_blocks:
+                x = block.forward_slots(x, freqs, per, mod, gate)
+            table[first:first + per, :rows * k] = x.view(per, rows * k)
+        return table
+
+    def _forward_slot(self, packed: Packed, static: dict, slot: Tensor) -> Tensor:
+        """forward for a pack of slots(), with a row of schedule_table in place of what it holds."""
+        data, k = packed.data, HIDDEN
+        tokens, rows = data["image"].shape[0], data["text"].shape[0]
+        cut = rows * k
+        text = slot[:cut].view(rows, k)
+        first = tuple(slot[cut + i * k:cut + (i + 1) * k].view(1, k) for i in range(3))  # shift, scale, gate
+        single = {"text": slot[cut + 3 * k:cut + 6 * k].view(1, 3 * k), "image": slot[cut + 6 * k:cut + 9 * k].view(1, 3 * k)}
+        last = slot[cut + 9 * k:cut + 11 * k].view(1, 2 * k)
+        grow = self._zero_rows(packed, "image")
+        n = tokens + grow
+        early = LazyModulation(lambda: tuple(t.expand(n, -1) for t in fp32_modulation(first)))
+        compact = (first[0], first[1], first[2], (1 << 30,) * 3) + _gain(first[1], n)
+        x = self.emb_in["image"](data["image"])
+        if grow:
+            x = F.pad(x, (0, 0, 0, grow))
+        freqs = static.get(("rope", "image"))
+        if freqs is None or freqs.shape[2] != n:
+            freqs = rope_embed((F.pad(packed.ids["image"], (0, 0, 0, grow)) if grow else packed.ids["image"])[None])
+        for block in self.content_mode_blocks["image"]:
+            x = block(x, freqs, packed.mode_indices["image"], early, compact, True)
+
+        pad = -(tokens + rows) % ROW_ALIGNMENT
+        h = torch.cat([x[:tokens], text] + ([x.new_zeros(pad, k)] if pad else []))
+        freqs = static.get(("rope", "single"))
+        if freqs is None or freqs.shape[2] != h.shape[0]:
+            freqs = rope_embed(self._single_ids(packed, packed.ids, ("image", "text"))[None])
+        big = 1 << 30
+        segs = (tokens, tokens + rows if pad else big, big)
+        order = [single["image"], single["text"]] + [None] * bool(pad)
+        comp = _mod_compact(order, k)
+        if comp is not None:
+            compact = (comp[0], comp[1], comp[2], segs) + ((comp[3],) if h.shape[0] >= _fp8.CUDA_ROWS else ())
+        else:
+            comp = torch.cat([r if r is not None else slot.new_zeros(1, 3 * k) for r in order]).chunk(3, dim=-1)
+            comp = [c.contiguous() for c in comp]
+            compact = (comp[0], comp[1], comp[2], segs) + _gain(comp[1], h.shape[0])
+
+        def full():  # the modulation of every row, for a block that does not read the compact form
+            counts = (tokens, rows) + ((pad,) if pad else ())
+            return fp32_modulation(tuple(torch.cat([c[j:j + 1].expand(count, -1) for j, count in enumerate(counts)])
+                                         for c in compact[:3]))
+        mods = LazyModulation(full)
+        bounds = [(0, tokens + rows)]
+        for block in self.single_blocks:
+            h = block(h, freqs, bounds, mods, compact, True)
+        return self.final_layer["image"](h[:tokens], None, None, last)
+
+    def invariants(self, packed: Packed, slots: bool = False) -> dict:
         """What forward makes from the ids, the text and the times of the modes other than the image: the rotations of
         each stream (with their table for the q/k epilogue), the embedded text and the time embedding of these modes.
         A sampling call changes none of these inputs between its steps, so it makes them once and every step gets them
@@ -1618,6 +1745,11 @@ class DiT(nn.Module):
                 f = freqs[0, 0]
                 freqs.table = torch.stack((f[..., 0, 0], f[..., 1, 0]), dim=-1).reshape(f.shape[0], -1).contiguous()
             return freqs
+        if slots:  # what _forward_slot reads
+            grow = self._zero_rows(packed, "image")
+            static["rope", "image"] = rotations(F.pad(packed.ids["image"], (0, 0, 0, grow)) if grow else packed.ids["image"])
+            static["rope", "single"] = rotations(self._single_ids(packed, packed.ids, active))
+            return static
         for m in active:
             total = packed.data[m].shape[0]
             ids = packed.ids[m]
@@ -1632,13 +1764,17 @@ class DiT(nn.Module):
         static["rope", "single"] = rotations(self._single_ids(packed, packed.ids, active))
         return static
 
-    def forward(self, packed: Packed, timesteps_ref: Tensor | None = None, static: dict | None = None) -> Tensor:
+    def forward(self, packed: Packed, timesteps_ref: Tensor | None = None, static: dict | None = None,
+                slot: Tensor | None = None) -> Tensor:
         """Velocity prediction for the image tokens, in packed.data["image"] order.
         timesteps_ref: flow map only, the time each sample jumps to.
-        static: the result of invariants(packed), while the inputs it was made from keep their values."""
+        static: the result of invariants(packed), while the inputs it was made from keep their values.
+        slot: the row of schedule_table for the two times of this call, which are then read from it alone."""
         if (timesteps_ref is not None) != self.flow_map:
             raise ValueError("timesteps_ref is required by, and only by, a flow-map DiT")
         static = static or {}
+        if slot is not None:
+            return self._forward_slot(packed, static, slot)
         data, ids, timesteps = dict(packed.data), dict(packed.ids), dict(packed.timesteps)
         # an empty mode has no token in the single stream and nothing reads its blocks: it is not run
         active = tuple(m for m in MODES if data[m].shape[0] > 0)
