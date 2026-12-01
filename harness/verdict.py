@@ -448,8 +448,8 @@ def decide(result: dict, limits: Limits, rule: Rule = Rule(), arm: str = "candid
 
 
 def kind_table(rows: list[dict]) -> str:
-    """The time of each kind before and after: the geometric means of its runs. With the rows of ``speed`` it also
-    shows the uncertainty of the change of each kind. With the rows of hidden_report, it shows the image check, and the
+    """The time of each kind before and after: the geometric means of its runs. With the rows of ``speed`` it shows
+    the change of each kind as the verdict counts it, each pair of processes the same, and its uncertainty. With the rows of hidden_report, it shows the image check, and the
     rule that passed it with step limits."""
     private = bool(rows) and "same" in rows[0]
     rules = private and "rule" in rows[0]
@@ -460,5 +460,6 @@ def kind_table(rows: list[dict]) -> str:
         rule = f"{row['rule'] or '-':<5}" if rules else ""
         check = f"{str(row['same']):<6}{rule}{row['worst']:>11.4f}" if private else ""
         lines.append(f"{row['kind']:<6}{row['size']:<11}{check}{row['best_s']:>9.3f}{row['candidate_s']:>9.3f}"
-                     f"{1 - row['candidate_s'] / row['best_s']:>8.1%}" + (f"{row['uncertainty']:>7.1%}" if spread else ""))
+                     f"{row.get('faster', 1 - row['candidate_s'] / row['best_s']):>8.1%}"
+                     + (f"{row['uncertainty']:>7.1%}" if spread else ""))
     return "\n".join(lines)

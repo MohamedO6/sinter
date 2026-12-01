@@ -12,7 +12,7 @@ from harness.campaign import Campaign
 from harness.compare import Limits, StepLimits
 from harness.gpu.evaluate import run_job
 from harness.verdict import (Rule, between, change, decide, early_stop, hidden_report, judge, look_z, memory, plan,
-                             pool, speed, spread, timed, variance)
+                             kind_table, pool, speed, spread, timed, variance)
 
 RULE = Rule()
 LIMITS = Limits(mean=0.01, worst=0.5)
@@ -328,3 +328,10 @@ def test_the_error_of_a_check_after_a_hidden_case_is_not_shown():
     assert "secret" not in json.dumps(made)
     made = decide(stepped(("p1", "practice", FAR, check() | {"error": "my bug"})), STEPS, RULE)
     assert made["practice"][0]["checks"]["error"] == "my bug"
+
+
+def test_the_table_of_kinds_shows_the_change_that_the_verdict_counts():
+    row = {"kind": "1", "size": "96x96", "best_s": 1.0, "candidate_s": 0.97 ** 0.75 * 0.99 ** 0.25,
+           "best_runs": [1.0] * 4, "candidate_runs": [0.99, 0.97, 0.97, 0.97], "processes": [1, 2, 2, 2]}
+    table = kind_table(speed([row], RULE)["kinds"])
+    assert f"{1 - (0.99 * 0.97) ** 0.5:.1%}" in table.splitlines()[1]  # each pair of processes counts the same
