@@ -22,6 +22,9 @@ A job is a JSON object, and the file holds one job or a list of jobs:
   stop             {"limits": ..., "rule": ...}, the allowed difference and the verdict rule (evaluate). With it the
                    cases run kind by kind, the smallest image first: a short warm-up, then the hidden case. The job
                    ends after the kind at which the arm "candidate" can no longer be kept against the arm "best".
+                   After the last kind it looks at the gain (``harness.verdict.judge``), and while the gain is
+                   undecided, a fresh pair of processes times the kinds again before the next look. The looks go to
+                   "looks" of the arm "candidate", and the runs of the second pair of processes have "process": 2.
   quick            the kinds of the quick stage of a job with ``stop``. Their practice cases run first, each
                    ``practice_repeats`` times, as whole images that are compared. The job ends there if an image
                    differs. Then every kind runs, these kinds first and with no further warm-up.
@@ -80,7 +83,7 @@ import time
 import traceback
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import asdict
 from pathlib import Path
 
@@ -93,7 +96,7 @@ from harness.compare import Limits, difference, within
 from harness.gpu.arm import UNPRIVILEGED, Arm
 from harness.store import open_store
 from harness.checks import rule_b
-from harness.verdict import Rule, early_stop, outcomes
+from harness.verdict import Rule, early_stop, judge, outcomes
 
 DEFAULTS = {"groups": ["practice", "hidden"], "kinds": None, "practice_repeats": 1, "save_images": ["candidate"],
             "short_warmup": [], "stop": None, "quick": [], "profile": None, "profile_kinds": None, "repeats": 2, "passes": 1,
@@ -164,15 +167,17 @@ def load_cases(job: dict, store) -> list[Case]:
     return sorted(cases, key=lambda case: case.group != "practice")
 
 
-def restore_caches(arms: list[Arm], job: dict, store) -> None:
-    """Puts the stored compile caches of each arm in its home folder, before the arm loads."""
+def restore_caches(arms: list[Arm], job: dict, store, packed: dict[str, bytes] | None = None) -> None:
+    """Puts the stored compile caches of each arm in its home folder, before the arm loads, and then the cache that
+    this job packed for it, if any."""
     with spent("caches"):
         for arm in arms:
             home = arm.out / "home"
-            for key in job["caches"].get(arm.name, {}).get("read", []):
-                if store.exists(key):
-                    with tarfile.open(fileobj=io.BytesIO(store.get(key))) as tar:
-                        tar.extractall(home, filter="data")  # no links and no paths that leave the folder
+            caches = job["caches"].get(arm.name, {})
+            stored = [store.get(key) for key in caches.get("read", []) if store.exists(key)]
+            for data in stored + ([packed[caches["write"]]] if packed and caches.get("write") in packed else []):
+                with tarfile.open(fileobj=io.BytesIO(data)) as tar:
+                    tar.extractall(home, filter="data")  # no links and no paths that leave the folder
             if os.geteuid() == 0:
                 for folder, _, names in os.walk(home):
                     for path in [folder, *(os.path.join(folder, name) for name in names)]:
@@ -427,9 +432,10 @@ def differs(job: dict, runs: list[dict], checked: list[dict]) -> str | None:
     return DIFFERS + (", and its single steps do not pass the checks" if limits.steps else "")
 
 
-def stop_reason(job: dict, cases: list[Case], runs: dict[str, list[dict]], checked: list[dict] = ()) -> str | None:
+def stop_reason(job: dict, cases: list[Case], runs: dict[str, list[dict]], checked: list[dict] = (),
+                seconds: float | None = None) -> str | None:
     """Why the candidate can no longer be kept, from the hidden cases that have run and the checks of the
-    candidate. None while it can."""
+    candidate, with ``seconds`` for the runs of a second look. None while it can."""
     rule = Rule(**job["stop"]["rule"])
     group = {case.id: case.group for case in cases}
     pairs = {}  # the runs of each hidden case that has run, in the order of the cases
@@ -444,7 +450,107 @@ def stop_reason(job: dict, cases: list[Case], runs: dict[str, list[dict]], check
         return why
     return early_stop([{"best_runs": [best["seconds"] for best, _ in made],
                         "candidate_runs": [candidate["seconds"] for _, candidate in made]} for made in pairs.values()],
-                      left, rule)
+                      left, rule, seconds)
+
+
+def warm_shape(arm: Arm, case: Case, job: dict, warmups: dict[str, float]) -> bool:
+    """The short warm-up of the shape of ``case`` in ``arm``. False when the worker failed."""
+    with spent("generate"):
+        warmed = arm.request({"op": "warm", "case": asdict(case)}, job["generate_timeout_s"])
+    if warmed is not None:
+        warmups[arm.name] += warmed["seconds"]
+    return warmed is not None
+
+
+def time_image(arm: Arm, case: Case, job: dict, runs: dict[str, list[dict]], originals: dict, kept: dict,
+               process: int | None = None) -> np.ndarray | None:
+    """One timed image of ``case`` in ``arm``, compared with its original and added to ``runs``, with the pair of
+    processes that made it when that is not the first. None when the worker failed. An image to save goes to
+    ``kept``."""
+    run = run_case(arm, case, job)
+    if run is None:
+        return None
+    image = run.pop("image")
+    with spent("compare"):
+        runs[arm.name].append(run | {"case": case.id, "diff": difference(image, originals[case.id])}
+                              | ({"process": process} if process else {}))
+    if arm.name in job["save_images"]:
+        kept[f"{job['out']}/images/{arm.name}/{case.id}.png"] = image
+    return image
+
+
+def timed_kinds(cases: list[Case], runs: dict[str, list[dict]], costs: dict) -> list[dict]:
+    """The rows of ``harness.verdict`` for the hidden cases that have run: the runs of the two arms, the pair of
+    processes of each run, and what one more run and one more warm-up of a kind cost, from ``costs``."""
+    rows, warms = [], [costs[case.kind, "warm_s"] for case in cases if costs[case.kind, "warm_s"]]
+    for case in cases:
+        made = [(best, candidate) for best, candidate in zip(runs["best"], runs["candidate"])
+                if candidate["case"] == case.id]
+        if case.group == "hidden" and made:
+            rows.append({"kind": case.kind, "best_runs": [best["seconds"] for best, _ in made],
+                         "candidate_runs": [candidate["seconds"] for _, candidate in made],
+                         "processes": [candidate.get("process", 1) for _, candidate in made],
+                         "pair_s": costs[case.kind, "time_s"] / len(made),
+                         "warm_s": costs[case.kind, "warm_s"] or (float(np.mean(warms)) if warms else 0.0)})
+    return rows
+
+
+def time_again(arms: list[Arm], job: dict, cases: list[Case], runs: dict[str, list[dict]], originals: dict,
+               kept: dict, begun: dict[str, int], costs: dict, failed_in: dict, warmups: dict[str, float],
+               checked: list[dict], looks: list[dict], workdir: Path, store, packed: dict | None) -> tuple[dict | None,
+                                                                                                        list[Arm]]:
+    """The second look of a test whose first look left the gain undecided. The arms that made the first runs stop,
+    and a fresh pair of processes, with the compile caches that the job read and packed, times each kind as many
+    times as the first look planned, a short warm-up first, for at most the extra seconds of the rule with its load.
+    The arm that goes first after a warm-up is the other one than in the first runs. Its runs are those of process 2.
+    Returns why the job stopped, or None, and the fresh arms."""
+    rule = Rule(**job["stop"]["rule"])
+    start = time.time()
+    for arm in arms:
+        arm.stop()
+    folder = workdir / "again"
+    folder.mkdir()
+    folder.chmod(0o755)
+    fresh = [Arm(arm.name, job["target"], Path(job["arms"][arm.name]), folder) for arm in arms]
+    restore_caches(fresh, job, store, packed)
+    with spent("load"), ThreadPoolExecutor(len(fresh)) as pool:
+        loaded = list(pool.map(lambda arm: arm.request({"op": "load"}, job["load_timeout_s"]), fresh))
+    for arm, load in zip(fresh, loaded):
+        if not load:
+            failed_in[arm.name] = "hidden"
+    hidden = [case for case in cases if case.group == "hidden"]
+    warming = {case.kind: case for case in cases if case.group == "practice"}
+    over = lambda: time.time() - start >= rule.extra_seconds
+    for case, count in zip(hidden, looks[-1]["runs"]):
+        if not count or over() or any(failed_in.values()):
+            continue
+        with cost(costs, case.kind, "warm_s"):
+            for arm in fresh:
+                if not warm_shape(arm, warming[case.kind], job, warmups):
+                    failed_in[arm.name] = "hidden"
+        for index in range(count):
+            if over() or any(failed_in.values()):
+                break
+            with cost(costs, case.kind, "time_s"):
+                for arm in reversed(fresh) if (begun[case.id] + 1 + index) % 2 else fresh:
+                    if time_image(arm, case, job, runs, originals, kept, process=2) is None:
+                        failed_in[arm.name] = "hidden"
+                        break
+        if why := differs(job, [run for run in runs["candidate"] if run["case"] == case.id], checked):
+            return {"stage": "full", "kinds": len(hidden), "of": len(hidden), "why": why}, fresh
+    if not any(failed_in.values()):
+        looks.append(judge(timed_kinds(hidden, runs, costs), 2, 0.0, rule) | {"extra_seconds": time.time() - start})
+    return None, fresh
+
+
+@contextmanager
+def cost(costs: dict, kind: str, part: str):
+    """Adds the wall time of the block to ``costs[kind, part]``."""
+    start = time.time()
+    try:
+        yield
+    finally:
+        costs[kind, part] += time.time() - start
 
 
 def late_checks(arms: list[Arm], checked: dict, pending: list, held: dict, limits: Limits | None, runs: dict,
@@ -499,6 +605,9 @@ def evaluate(job: dict, store, workdir: Path) -> dict:
             kind_errors = profile_kinds(arm, load, job, store)
             failed_in[arm.name] = None if arm.status == "ok" else "practice"
     public_log_bytes, stopped, packed, turns, begun = {}, None, None, {"practice": 0, "hidden": 0}, {}
+    costs = defaultdict(float)  # the wall time of the warm-ups and of the timed images of each kind, in both arms
+    rule = Rule(**job["stop"]["rule"]) if job["stop"] else None
+    reload = max((load["seconds"] for load in loaded if load), default=0.0)  # what loading the arms again costs
     profiles, profile_errors = {}, {}
     practice = [case for case in cases if case.group == "practice" and (not job["stop"] or case.kind in job["quick"])
                 for _ in range(job["practice_repeats"])]  # the cases that run as whole images, before any hidden case
@@ -536,22 +645,16 @@ def evaluate(job: dict, store, workdir: Path) -> dict:
             turn = turns[case.group] - 1
         for arm in reversed(alive) if turn % 2 else alive:  # the arm that goes first alternates
             if case.group == "practice" and (position >= len(practice) or arm.name in job["short_warmup"]):
-                with spent("generate"):
-                    warmed = arm.request({"op": "warm", "case": asdict(case)}, job["generate_timeout_s"])
-                if warmed is None:
+                with cost(costs, case.kind, "warm_s"):
+                    warmed = warm_shape(arm, case, job, warmups)
+                if not warmed:
                     failed_in[arm.name] = where
-                else:
-                    warmups[arm.name] += warmed["seconds"]
                 continue
-            run = run_case(arm, case, job)
-            if run is None:
+            with cost(costs, case.kind, "time_s") if case.group == "hidden" else nullcontext():
+                image = time_image(arm, case, job, runs, originals, kept)
+            if image is None:
                 failed_in[arm.name] = where
                 continue
-            image = run.pop("image")
-            with spent("compare"):
-                runs[arm.name].append(run | {"case": case.id, "diff": difference(image, originals[case.id])})
-            if arm.name in job["save_images"]:
-                kept[f"{job['out']}/images/{arm.name}/{case.id}.png"] = image
             if arm.name in checked and timed_at[case.id] == position and (not wanted or outside(arm, case, wanted)):
                 held[arm.name, case.id] = image
                 if outside(arm, case, stop_limits):  # the stop rule needs the checks of this case now
@@ -575,16 +678,24 @@ def evaluate(job: dict, store, workdir: Path) -> dict:
                 why = differs(job, runs["candidate"], list(checked.get("candidate", {}).values()))
             else:  # after the last run of a hidden case
                 why = case.group == "hidden" and timed_at[case.id] == position and stop_reason(
-                    job, cases, runs, list(checked.get("candidate", {}).values()))
+                    job, cases, runs, list(checked.get("candidate", {}).values()), rule.extra_seconds - reload)
             if why:
                 done = len({case.id for case in order[:position + 1] if case.group == "hidden"})
                 stopped = {"stage": "quick" if position < len(practice) else "full", "kinds": done,
                            "of": sum(case.group == "hidden" for case in cases), "why": why}
                 break
+    looks, fresh = [], []
+    if job["stop"] and not stopped and not any(failed_in.values()):
+        hidden = [case for case in cases if case.group == "hidden"]
+        looks.append(judge(timed_kinds(hidden, runs, costs), 1, rule.extra_seconds - reload, rule)
+                     | {"extra_seconds": 0.0})
     if checks:
         with spent("checks"):
             late_checks(arms, checked, pending, held, wanted or stop_limits, runs, {case.id: case for case in cases},
                         originals, seed, job, store, late=bool(public_log_bytes))
+    if looks and looks[-1]["outcome"] == "undecided" and not any(failed_in.values()):
+        stopped, fresh = time_again(arms, job, cases, runs, originals, kept, begun, costs, failed_in, warmups,
+                                    list(checked.get("candidate", {}).values()), looks, workdir, store, packed)
     result = {}
     for arm, load in zip(arms, loaded):
         arm.stop()
@@ -602,8 +713,15 @@ def evaluate(job: dict, store, workdir: Path) -> dict:
         if arm.name in checked:
             result[arm.name]["checks"] = {"seed": seed, "cases": sorted(checked[arm.name].values(),
                                                                         key=lambda record: timed_at[record["case"]])}
+    for arm in fresh:  # the pair of processes of the second look
+        arm.stop()
+        store.put(f"{job['out']}/logs/{arm.name}-again.log", arm.log_path.read_bytes())
+        if arm.status != "ok":
+            result[arm.name] |= {"status": arm.status, "error": arm.error, "failed_in": "hidden"}
     if stopped:
         result["candidate"]["stopped"] = stopped
+    if looks:
+        result["candidate"]["looks"] = looks
     if packed is not None or "hidden" not in job["groups"]:
         save_caches(arms, job, store, packed)
     with spent("save_images"), ThreadPoolExecutor(THREADS) as pool:

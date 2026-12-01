@@ -9,6 +9,7 @@ A decision holds nothing about a single hidden image, so the agent may see all o
 """
 
 from dataclasses import dataclass
+from statistics import NormalDist
 
 import numpy as np
 
@@ -30,25 +31,136 @@ class Rule:
     reach_factor: float = 1.5
     # The peak GPU memory may go up by at most this, so that the best and a candidate still fit on one GPU.
     more_memory: float = 0.25
+    # A test looks at its gain up to `looks` times. While the gain is neither kept nor out of reach, the test loads
+    # both arms again, in a fresh pair of processes, and times the hidden prompts there before its next look, for at
+    # most extra_seconds in all with the load. The gain is out of reach when, if the true gain were the one measured
+    # so far, the timings that the seconds left allow would reach the bar of the last look less than reach_chance of
+    # the time.
+    looks: int = 2
+    extra_seconds: float = 240.0
+    reach_chance: float = 0.1
+
+
+def processes(row: dict) -> list[np.ndarray]:
+    """The logs of the time ratios of the runs of one kind, each candidate run against the best run next to it, by
+    the pair of processes that ran them ("processes" of the row, one number per run; one pair without it)."""
+    logs = np.log(np.array(row["candidate_runs"]) / np.array(row["best_runs"]))
+    index = np.array(row.get("processes") or [1] * len(logs))
+    return [logs[index == process] for process in dict.fromkeys(index.tolist())]
 
 
 def change(row: dict) -> float:
-    """The log of the time ratio of one kind: the mean over its runs, each candidate run against the best run next to
-    it."""
-    return float(np.mean(np.log(np.array(row["candidate_runs"]) / np.array(row["best_runs"]))))
+    """The log of the time ratio of one kind: the mean over its pairs of processes of the mean of their runs. Each pair
+    counts the same, however many runs it made: a process can be faster or slower on a kind for as long as it runs."""
+    return float(np.mean([logs.mean() for logs in processes(row)]))
 
 
 def variance(row: dict) -> float:
-    """The variance of ``change``, from the spread of its runs. A kind with one run shows no spread: 0."""
-    logs = np.log(np.array(row["candidate_runs"]) / np.array(row["best_runs"]))
-    return float(np.var(logs, ddof=1) / len(logs)) if len(logs) > 1 else 0.0
+    """The variance of ``change`` from the spread of the runs inside each pair of processes. A pair with one run
+    shows no spread: 0."""
+    parts = processes(row)
+    return float(sum(np.var(logs, ddof=1) / len(logs) for logs in parts if len(logs) > 1) / len(parts) ** 2)
 
 
-def needed(variances: list[float], kinds: int, rule: Rule) -> tuple[float, float]:
+def between(row: dict) -> float:
+    """The variance of ``change`` from the spread between its pairs of processes; with one pair, ``variance``."""
+    parts = processes(row)
+    if len(parts) < 2:
+        return variance(row)
+    return float(np.var([logs.mean() for logs in parts], ddof=1) / len(parts))
+
+
+def spread(kinds: list[dict]) -> float:
+    """The variance of the change, summed over the kinds: from the runs inside each pair of processes, or from the
+    differences between the pairs when they differ more, as they do when a process is faster or slower on a kind for
+    as long as it runs. Inside one pair of processes, more runs do not make such a difference smaller."""
+    return max(sum(variance(row) for row in kinds), sum(between(row) for row in kinds))
+
+
+def look_z(rule: Rule, look: int) -> float:
+    """How many times its uncertainty the gain must be at the look-th look at it. Look j keeps unchanged code by
+    chance at most 1 / (j (j + 1)) as often as one look at noise_z does. These shares add up to 1 over any number of
+    looks, so all the looks together keep unchanged code no more often than one look at noise_z."""
+    normal = NormalDist()
+    return normal.inv_cdf(1 - normal.cdf(-rule.noise_z) / (look * (look + 1)))
+
+
+def needed(variances: list[float], kinds: int, rule: Rule, look: int = 1) -> tuple[float, float]:
     """The uncertainty of the change averaged over ``kinds`` kinds, as a fraction of the time, and the gain that a
-    kept change needs. Kinds whose variance is not in ``variances`` count as having none."""
+    kept change needs at its look-th look. Kinds whose variance is not in ``variances`` count as having none."""
     uncertainty = float(np.sqrt(sum(variances))) / kinds
-    return float(1 - np.exp(-uncertainty)), float(max(rule.min_effect, 1 - np.exp(-rule.noise_z * uncertainty)))
+    bar = 1 - np.exp(-look_z(rule, look) * uncertainty)
+    return float(1 - np.exp(-uncertainty)), float(max(rule.min_effect, bar))
+
+
+def pair_seconds(row: dict) -> float:
+    """What one more timing of a kind in both arms costs: measured by the test in "pair_s", or the times of its
+    images."""
+    return row.get("pair_s") or float(np.mean(row["best_runs"]) + np.mean(row["candidate_runs"]))
+
+
+def run_spread(row: dict) -> float:
+    """The standard deviation of one run of a kind inside a pair of processes."""
+    parts = processes(row)
+    free = sum(len(logs) - 1 for logs in parts)
+    return float(np.sqrt(sum(np.sum((logs - logs.mean()) ** 2) for logs in parts) / free)) if free else 0.0
+
+
+def plan(kinds: list[dict], seconds: float) -> list[int]:
+    """How many times a fresh pair of processes times each kind within ``seconds``, where the runs cut the uncertainty
+    of the mean most for their time: in proportion to s_k / sqrt(c_k), with s_k the spread of the runs of kind k
+    (``run_spread``) and c_k the cost of one run in both arms (``pair_seconds``). A kind that is timed pays its
+    warm-up, "warm_s", and gets two runs at least, so that their spread shows."""
+    weight = np.array([run_spread(row) / np.sqrt(pair_seconds(row)) for row in kinds])
+    cost = np.array([pair_seconds(row) for row in kinds])
+    warm = np.array([row.get("warm_s", 0.0) for row in kinds])
+
+    def runs(scale: float) -> tuple[np.ndarray, float]:
+        made = np.floor(scale * weight)
+        made[made < 2] = 0
+        return made, float(np.sum(made * cost) + np.sum(warm[made > 0]))
+
+    low, high = 0.0, 1.0
+    while runs(high)[1] <= seconds and high < 1e12:
+        low, high = high, high * 2
+    for _ in range(60):
+        middle = (low + high) / 2
+        low, high = (middle, high) if runs(middle)[1] <= seconds else (low, middle)
+    return [int(count) for count in runs(low)[0]]
+
+
+def projected(kinds: list[dict], runs: list[int]) -> float:
+    """``variance`` summed over the kinds, once a fresh pair of processes has timed each kind ``runs`` times."""
+    total = 0.0
+    for row, count in zip(kinds, runs):
+        pairs = len(processes(row))
+        inside = variance(row) * pairs ** 2  # the sum over the pairs of the variance of their means
+        total += (inside + run_spread(row) ** 2 / count) / (pairs + 1) ** 2 if count else variance(row)
+    return total
+
+
+def judge(kinds: list[dict], look: int, seconds: float, rule: Rule, last: int | None = None) -> dict:
+    """The outcome of the look-th look at the gain: "kept", "out of reach", or "undecided" with "runs", how many times a
+    fresh pair of processes is to time each kind within ``seconds`` before the next look. The last look is ``last``,
+    look ``rule.looks`` by default."""
+    last = last or rule.looks
+    now = spread(kinds)
+    gain = -float(np.mean([change(row) for row in kinds]))
+    uncertainty, bar = needed([now], len(kinds), rule, look)
+    made = {"look": look, "timings": sum(len(row["best_runs"]) for row in kinds),
+            "improvement": float(1 - np.exp(-gain)), "uncertainty": uncertainty, "needed": bar}
+    if made["improvement"] >= bar:
+        return made | {"outcome": "kept"}
+    runs = plan(kinds, seconds) if look < last else [0] * len(kinds)
+    then = projected(kinds, runs)
+    if not any(runs) or then >= now:
+        return made | {"outcome": "out of reach"}
+    # If the true gain were the one measured so far, the gain at the next look would spread around it by this much.
+    around = np.sqrt(1 / then - 1 / now) * then / len(kinds)
+    target = max(-np.log(1 - rule.min_effect), look_z(rule, look + 1) * np.sqrt(then) / len(kinds))
+    if NormalDist().cdf((gain - target) / around) < rule.reach_chance:
+        return made | {"outcome": "out of reach"}
+    return made | {"outcome": "undecided", "runs": runs}
 
 
 def plainly_slower(row: dict, rule: Rule) -> bool:
@@ -73,9 +185,10 @@ def repeat_gain(kinds: list[dict], rule: Rule) -> tuple[float, float]:
     return float(np.mean(differences)), max(rule.min_effect, rule.noise_z * uncertainty)
 
 
-def speed(kinds: list[dict], rule: Rule) -> dict:
+def speed(kinds: list[dict], rule: Rule, look: int = 1) -> dict:
     """``kinds`` has one row per kind of input: kind, size, best_s, candidate_s, best_runs and candidate_runs. The
-    runs of the two arms are in pairs, in the order in which they ran. Each kind counts the same."""
+    runs of the two arms are in pairs, in the order in which they ran. Each kind counts the same. ``look`` is the
+    look of the test at its gain that these runs make."""
     if not kinds:
         return {"kinds": [], "faster": False, "reasons": ["no timed image"]}
     for row in kinds:
@@ -84,12 +197,13 @@ def speed(kinds: list[dict], rule: Rule) -> dict:
     # The geometric mean of the times, so that a large image counts the same as a small one.
     best, candidate = (float(np.exp(np.mean([np.log(row[key]) for row in kinds]))) for key in ("best_s", "candidate_s"))
     improvement = float(1 - np.exp(np.mean([change(row) for row in kinds])))
-    uncertainty, bar = needed([variance(row) for row in kinds], len(kinds), rule)
+    uncertainty, bar = needed([spread(kinds)], len(kinds), rule, look)
     slowest = min(kinds, key=lambda row: row["faster"])
     reasons = []
     if improvement < bar:
         reasons.append(f"faster by {improvement:.2%} ± {uncertainty:.2%} on average over the kinds, and a kept change "
-                       f"needs {bar:.2%}: {rule.noise_z:g} times the uncertainty, and at least {rule.min_effect:.1%}")
+                       f"needs {bar:.2%} at look {look}: {look_z(rule, look):.2f} times the uncertainty, and at least "
+                       f"{rule.min_effect:.1%}")
     repeat, explained = repeat_gain(kinds, rule)
     if repeat > explained:
         reasons.append(f"the later runs of a hidden prompt gain {repeat:.2%} more than its first run, more than the "
@@ -98,7 +212,8 @@ def speed(kinds: list[dict], rule: Rule) -> dict:
         if plainly_slower(row, rule):
             reasons.append(f"kind {row['kind']} is more than {rule.worst_kind:.0%} slower: {row['faster']:.1%} ± "
                            f"{row['uncertainty']:.1%}")
-    return {"kinds": kinds, "improvement": improvement, "uncertainty": uncertainty, "needed": bar,
+    return {"kinds": kinds, "improvement": improvement, "uncertainty": uncertainty, "needed": bar, "look": look,
+            "timings": [min(len(row["best_runs"]) for row in kinds), max(len(row["best_runs"]) for row in kinds)],
             "slowest_kind": slowest["kind"],
             "slowest_change": slowest["faster"], "best_s": best, "candidate_s": candidate,
             "faster": not reasons, "reasons": reasons}
@@ -125,19 +240,23 @@ def timed(seconds: list[float]) -> float:
     return float(np.mean(seconds[1:] or seconds))
 
 
-def early_stop(kinds: list[dict], left: int, rule: Rule) -> str | None:
+def early_stop(kinds: list[dict], left: int, rule: Rule, seconds: float | None = None) -> str | None:
     """Why a candidate can no longer be faster by the rule, while ``left`` kinds have not run. None while it can.
 
     ``kinds`` has best_runs and candidate_runs of each kind that has run, in the order of the runs. The kinds that are
-    left are assumed to add no uncertainty, so the gain that this needs is never more than the rule needs at the end.
+    left are assumed to add no uncertainty, and a fresh pair of processes to time the kinds that have run for
+    ``seconds`` (the extra seconds of the rule by default) with no difference between the pairs, so the gain that this
+    needs is never more than the rule needs at either look.
     """
     gains = [1 - np.exp(change(row)) for row in kinds]
     if plainly_slower(kinds[-1], rule):
         return f"a kind is more than {rule.worst_kind:.0%} slower"
     most = min(0.99, max(rule.reach_floor, rule.reach_factor * max(gains)))
     logs = sum(np.log(1 - gain) for gain in gains) + left * np.log(1 - most)
-    _, bar = needed([variance(row) for row in kinds], len(kinds) + left, rule)
-    if 1 - np.exp(logs / (len(kinds) + left)) < bar:
+    count = len(kinds) + left
+    more = projected(kinds, plan(kinds, rule.extra_seconds if seconds is None else seconds))
+    bar = min(needed([spread(kinds)], count, rule)[1], needed([more], count, rule, 2)[1] if rule.looks > 1 else 1.0)
+    if 1 - np.exp(logs / count) < bar:
         return "the gain on average that a kept change needs is out of reach"
     return None
 
@@ -227,13 +346,14 @@ def hidden_report(result: dict, limits: Limits, arm: str = "candidate") -> list[
         if case["group"] != "hidden":
             continue
         row = rows.setdefault(kind_of(case), {"kind": kind_of(case), "size": size_of(case), "same": True, "worst": 0.0,
-                                              "best_runs": [], "candidate_runs": []})
+                                              "best_runs": [], "candidate_runs": [], "processes": []})
         row["same"] &= judged[candidate["case"]]["rule"] is not None
         if limits.steps:
             row["rule"] = judged[candidate["case"]]["rule"]
         row["worst"] = max(row["worst"], candidate["diff"]["worst"])
         row["best_runs"].append(best["seconds"])
         row["candidate_runs"].append(candidate["seconds"])
+        row["processes"].append(candidate.get("process", 1))
     for row in rows.values():  # the geometric means, so that candidate_s / best_s is the mean change of the runs
         row["best_s"], row["candidate_s"] = (float(np.exp(np.mean(np.log(row[key])))) for key in ("best_runs",
                                                                                                  "candidate_runs"))
@@ -273,9 +393,10 @@ def decide(result: dict, limits: Limits, rule: Rule = Rule(), arm: str = "candid
             beyond = ", and its single steps do not pass the checks" if limits.steps else ""
             decision["reasons"].append(f"an image of a {name} case differs from its original{beyond}")
 
-    kinds = [{key: row[key] for key in ("kind", "size", "best_s", "candidate_s", "best_runs", "candidate_runs")}
+    kinds = [{key: row[key] for key in ("kind", "size", "best_s", "candidate_s", "best_runs", "candidate_runs",
+                                        "processes")}
              for row in hidden_report(result, limits, arm)]
-    decision["speed"] = speed(kinds, rule)
+    decision["speed"] = speed(kinds, rule, len(candidate.get("looks", [])) or 1)
     decision["reasons"] += decision["speed"]["reasons"]
     warmup = candidate["load_seconds"] + candidate.get("warmup_seconds", 0.0) \
         + sum(c["seconds"] for _, c in pairs if group(c) == "practice")

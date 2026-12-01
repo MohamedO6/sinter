@@ -192,7 +192,20 @@ def test_lines(runs: list[dict]) -> list[str]:
     if broken:
         lines.append(f"         {len(broken)} failed in the full stage")
     lines.append(f"         {len(recorded) - len(early) - len(broken)} ran all kinds")
-    return lines
+    looks = [looks_of(run["result"]) for run in recorded]
+    more = [made for made in looks if len(made) > 1]
+    line = f"         {len(more)} timed more while undecided"
+    if more:
+        extra = [made[-1]["extra_seconds"] for made in more]
+        ends = Counter(made[-1]["outcome"] for made in more)
+        line += (f", {np.mean(extra):.0f} s more on average and {max(extra):.0f} s at most; then "
+                 + ", ".join(f"{n} {outcome}" for outcome, n in sorted(ends.items())))
+    return lines + [line]
+
+
+def looks_of(result: dict | None) -> list[dict]:
+    """The looks of a test at its gain."""
+    return ((result or {}).get("arms") or {}).get("candidate", {}).get("looks") or []
 
 
 def scratch_lines(state: dict) -> list[str]:

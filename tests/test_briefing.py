@@ -78,3 +78,13 @@ def test_the_briefing_says_that_nobody_answers_and_invites_a_project():
 def test_the_briefing_names_the_kernel_tools():
     assert "nvidia-cutlass-dsl" in packages("flux3_klein") and "flash-attn-4" in packages("flux3_klein")
     assert "kb show kernels/tools.md" in SCRATCH
+
+
+def test_the_briefing_says_that_a_test_times_more_while_its_gain_is_undecided():
+    from harness.briefing import briefing
+    from harness.compare import Limits
+
+    state = {"target": "fake", "gpu": "cpu", "iterations": 0, "streak": 0, "gpu_dollars": 0.0,
+             "caps": {"max_failures_in_a_row": 3, "gpu_dollars": 1.0, "hours": 1.0}}
+    page = " ".join(briefing(state, [], "", Limits(1.0, 2.0)).split())
+    assert "While the gain is neither enough nor out of reach" in page and "z grows with each look (2.74, 3.08)" in page

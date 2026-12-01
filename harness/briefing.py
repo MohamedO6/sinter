@@ -14,7 +14,7 @@ from harness.adapter import TARGETS, practice_cases
 from harness.compare import Limits
 from harness.config import (GRACE_S, ITERATION_S, PROJECT_MISSES, QUICK_REPEATS, SCRATCH_SECONDS, STEPS_PER_PROJECT,
                             TIMED_PASSES)
-from harness.verdict import Rule
+from harness.verdict import Rule, look_z
 
 RECENT = 12
 ALONE = """\
@@ -79,7 +79,8 @@ and a kept test sets the count of evaluations in a row with no kept change to 0.
   - The full stage then runs every kind, your kinds first and then the smallest image first. For each kind it
     warms the shape with one short call, then it times a hidden prompt {passes} times in a row, your commit and the
     current best in turn, and compares each image with its original. It stops after the first kind at which the
-    commit can no longer be kept, and that is a verdict too.
+    commit can no longer be kept, and that is a verdict too. After the last kind, while the gain is undecided, it
+    runs the kinds again in a fresh pair of processes (see Rules).
 - `.harness/bin/scratch <script.py> [arguments]`: runs one script of yours on the GPU in seconds, with no
   evaluation. See "Scratch runs" below.
 - `.harness/bin/git`: use it where you would use `git`, for example `.harness/bin/git diff`. Plain `git` fails in
@@ -98,10 +99,16 @@ and a kept test sets the count of evaluations in a row with no kept change to 0.
 
 - A commit is kept only if it is correct and faster.
 {correct}
-- Faster: the time of the hidden prompts, averaged over the kinds, is lower by more than {noise_z:g} times its
-  uncertainty, and by at least {min_effect:.1%}. The uncertainty comes from the spread of the {passes} runs of each
-  kind in the same test, and the answer of a test shows it after the gain, as ±. Each kind counts the same, whatever
-  its size. A gain that only the later runs of a hidden prompt have, such as from a cache of its results, does not
+- Faster: the time of the hidden prompts, averaged over the kinds, is lower by more than z times its uncertainty,
+  and by at least {min_effect:.1%}. Each kind counts the same, whatever its size. A test looks at the gain after
+  {passes} runs of every kind. While the gain is neither enough nor out of reach, the test loads your commit and the
+  current best again, in a fresh pair of processes, runs the kinds there, most those whose runs spread most for the
+  time of an image, for at most {extra:.0f} s with the load, and looks again: {looks} looks at most. The uncertainty
+  comes from the spread of the runs inside each pair of processes, or from the difference between the pairs when
+  that is larger: a process can be faster or slower on a kind for as long as it runs. Each pair counts the same.
+  z grows with each look ({z}), so that all the looks together keep unchanged code no more often than one look at
+  {noise_z:g}. The answer shows the uncertainty after the gain, as ±, how many runs each prompt had and what each
+  look found. A gain that only the later runs of a hidden prompt have, such as from a cache of its results, does not
   count: the later runs may not gain more than the first by more than the noise.
 - No kind may be more than {worst_kind:.0%} slower by more than its own noise explains. Load plus warmup must stay
   under {cap:.0f} seconds.
@@ -321,6 +328,8 @@ def briefing(state: dict, records: list[dict], profile: str, limits: Limits, rul
     notes = TARGETS / state["target"] / "agent_notes.md"
     parts = [INSTRUCTIONS.format(gpu=state["gpu"], again=AGAIN, alone=ALONE, correct=correctness(limits),
                                  min_effect=rule.min_effect, noise_z=rule.noise_z, passes=TIMED_PASSES,
+                                 extra=rule.extra_seconds, looks=rule.looks,
+                                 z=", ".join(f"{look_z(rule, look):.2f}" for look in range(1, rule.looks + 1)),
                                  worst_kind=rule.worst_kind, more_memory=rule.more_memory, cap=rule.load_warmup_cap_s,
                                  packages=packages(state["target"]), machine=machine(state),
                                  repeats=QUICK_REPEATS,

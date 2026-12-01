@@ -46,7 +46,7 @@ def test_the_report_of_a_campaign_that_is_running(campaign, tmp_path):
         "TESTS    0 quick only", "0 stored checkpoints of projects", "1 ended at the quick stage",
         "0 failed before the full stage", "1 stopped early in the full stage, after 2.0 of 3 kinds on average",
         "(1: an image differs from its original, and its single steps do not pass the checks)",
-        "1 ran all kinds"]
+        "1 ran all kinds", "0 timed more while undecided"]
     assert section(text, "REJECTED")[1] == "1 with a wrong image"
     (kept,) = section(text, "KEPT")[1:]
     kept_id = next(run["id"] for run in loaded["runs"] if run["record"] and run["record"]["verdict"] == "kept")
@@ -183,3 +183,14 @@ def test_a_kept_change_shows_how_many_cases_rule_b_passed():
     assert report.kept_lines([kept(None)])[1].endswith("faster  reorder")
     in_project = kept(None) | {"project": "p1", "step": 3}
     assert report.kept_lines([in_project])[1].endswith("faster  project step 3  reorder")
+
+
+def test_the_report_counts_the_tests_that_timed_more_while_undecided():
+    looks = lambda *ends: [{"outcome": "undecided", "extra_seconds": 0.0}] + [
+        {"outcome": end, "extra_seconds": seconds} for end, seconds in ends]
+    runs = [{"where": "attempts", "id": str(index), "record": {"verdict": "rejected"},
+             "result": {"arms": {"best": {"status": "ok"}, "candidate": {"status": "ok", "looks": made}}}}
+            for index, made in enumerate([looks(("kept", 100.0)), looks(("undecided", 80.0), ("out of reach", 240.0)),
+                                          [{"outcome": "kept", "extra_seconds": 0.0}]])]
+    assert report.test_lines(runs)[-1] == ("         2 timed more while undecided, 170 s more on average and 240 s "
+                                           "at most; then 1 kept, 1 out of reach")

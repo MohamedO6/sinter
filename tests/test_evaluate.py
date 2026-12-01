@@ -6,10 +6,11 @@ from conftest import FAST, FAST_BUT_ONE_KIND_SLOW, FEWER_STEPS, base_job, edited
 
 from harness.adapter import Target, practice_cases, starting_code
 from harness.compare import Limits
+from harness import verdict
 from harness.gpu import evaluate
 from harness.gpu.evaluate import run_job
 from harness.gpu.worker import handle
-from harness.verdict import Rule
+from harness.verdict import Rule, decide
 
 
 def result(store, tmp_path, **fields) -> dict:
@@ -187,3 +188,36 @@ def test_a_saved_image_keeps_its_alpha_channel():
 
     image = np.random.default_rng(0).integers(0, 256, (8, 8, 4), dtype=np.uint8)
     assert np.array_equal(np.asarray(Image.open(io.BytesIO(evaluate.to_png(image)))), image)
+
+
+def test_a_test_times_again_in_a_fresh_pair_of_processes_while_its_gain_is_undecided(store, tmp_path, monkeypatch):
+    """The candidate gains 0.8%, and its runs spread by 1% on either side: four runs of each kind leave that
+    undecided, and more runs in a second pair of processes keep it."""
+    counts, run_case, order = {}, evaluate.run_case, {}
+
+    def noisy(arm, case, job):
+        order.setdefault(case.id, []).append((arm.name, arm.out.parent.name))
+        made = run_case(arm, case, job)
+        if made and arm.name == "candidate" and case.group == "hidden":
+            counts[case.id] = counts.get(case.id, 0) + 1
+            made["seconds"] *= 1 - 0.008 + 0.01 * (-1) ** counts[case.id]
+        return made
+
+    monkeypatch.setattr(evaluate, "run_case", noisy)
+    monkeypatch.setattr(verdict, "plan", lambda kinds, seconds: [6] * len(kinds))  # whatever a run of the fake costs
+    same = str(starting_code("fake"))
+    stop = STOP | {"rule": STOP["rule"] | {"extra_seconds": 120.0}}
+    made = result(store, tmp_path, arms={"best": same, "candidate": same}, stop=stop, passes=4)
+    candidate = made["arms"]["candidate"]
+    looks = candidate["looks"]
+    assert [look["outcome"] for look in looks] == ["undecided", "kept"] and looks[0]["timings"] == 12
+    assert looks[0]["runs"] == [6, 6, 6] and looks[1]["timings"] == 30 and looks[1]["extra_seconds"] > 0
+    assert candidate["status"] == "ok" and "stopped" not in candidate
+    assert {run.get("process", 1) for run in candidate["runs"]} == {1, 2}
+    assert len(candidate["runs"]) == len(made["arms"]["best"]["runs"]) == looks[1]["timings"]
+    assert store.exists("attempt/logs/candidate-again.log")
+    again = next(case for case, arms in order.items() if len(arms) > 8)
+    assert order[again][8][1] == "again" and order[again][8][0] != order[again][0][0]  # the other arm goes first
+    decision = decide(made, Limits(**STOP["limits"]), Rule(**stop["rule"]))
+    assert decision["verdict"] == "kept" and decision["speed"]["look"] == 2
+    assert decision["speed"]["needed"] == pytest.approx(looks[1]["needed"])
