@@ -73,7 +73,7 @@ A case with no stored states, code with no single steps, or a check that did not
 
 `limits.json` holds the step limits of a GPU type next to its pixel limits, and `harness calibrate` derives them (see `harness/calibration.py`). A target or GPU type without step limits uses rule A only, and its campaigns run no checks. With step limits, a test checks only the cases whose image is outside the tight pixel limits, and the loop check runs on three of them. The quick stage, the early stop of the full stage and the verdict use the same rules. The agent sees the rule and the checks of each practice case, and only pass or fail of a hidden case.
 
-`targets/flux3_klein/README.md` lists the 24 kinds of FLUX 3 Image Klein, and `targets/ming_image_02_design/README.md` the 12 kinds of Ming-Image-0.2-Design.
+`targets/flux3_klein/README.md` lists the 24 kinds of FLUX 3 Image Klein, and `targets/ming_image_02_design/README.md` the 7 kinds of Ming-Image-0.2-Design.
 
 ## Layout
 

@@ -8,8 +8,9 @@
   multiple of 32. The autoencoder decodes four channels.
 - The code makes each image at the nearest size of a fixed list, at the 1024 or the 2048 level, and scales it to
   the size asked for when they differ. Kind 8 (1920 x 1080) is made at 1280 x 720.
-- Kinds 1 to 9 have a caption of 512 tokens, kind 10 of 320, and kinds 11 and 12 of 1664 (structured JSON
-  prompts). A hidden prompt has the caption length of its kind, with other words.
+- The kinds are 1, 2, 3, 7, 8, 10 and 12. Kinds 1, 2, 3, 7 and 8 have a caption of 512 tokens, kind 10 of 320,
+  and kind 12 of 1664 (a structured JSON prompt). A hidden prompt has the caption length of its kind, with other
+  words.
 - The harness loads the model once with `text_to_image.TextToImage(model_directory)`. Then it calls
   `TextToImage.generate(prompt, width, height, seed)` for each image and takes the returned PIL image. Keep both of
   these as they are. Everything behind them is yours to change.
