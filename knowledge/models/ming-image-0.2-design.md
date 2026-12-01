@@ -74,3 +74,13 @@ Two runs on 2026-11-30 of the starting code in the harness's image (torch 2.11, 
 - A load took 46 to 50 s. The first image of a shape took up to 2.4 s longer than the second.
 - Two runs of each case gave the same image bit for bit, and the decode of the chain of single steps gave the original image. The step checks of the original code against its own stored states gave an error of 0 on every step.
 - In a profile of one 2048×2048 image (kind 1), the 12 steps took 10.25 s of 11.39 s. The largest kernels were cuDNN's fused attention (`cudnn_generated_fort_native_sdpa_sm90_flash_fprop_wgmma_f16`, 4.21 s in 408 calls), the matrix products (2.81 s) and FP32 elementwise multiplies (0.66 s).
+
+### On the B200
+
+The originals and the calibration run `20261201-070000-full` of 2026-12-01, on the 24 practice and hidden cases.
+
+- An image of the starting code took 1.5 to 24.1 s, with a median of 6.25 s. Two arms fit on the GPU. Two runs of each case gave the same image bit for bit.
+- A reordering of the transformer's arithmetic moves the final image as much as a harmful change does. `torch.compile` on each block and rotary position codes in real numbers gave a mean difference of 10.9 and 12.2 and a worst spot of 174 and 183, of 255. Their largest single-step error was 0.055. The harmful candidates had single-step errors of 0.23 to 0.68. So the pixel limits pass only changes outside the transformer, and the single-step check judges the rest.
+- `torch.compile` on each block of the transformer took 25.6% less time over the kinds.
+- With compiled blocks, the first image of a process differed from the chain of its own single steps (mean 2.08, worst spot 143.9), and every later image matched it bit for bit. One 2-step image at load removed the difference.
+
