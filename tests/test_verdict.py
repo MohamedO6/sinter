@@ -12,7 +12,7 @@ from harness.campaign import Campaign
 from harness.compare import Limits, StepLimits
 from harness.gpu.evaluate import run_job
 from harness.verdict import (Rule, between, change, decide, early_stop, hidden_report, judge, look_z, memory, plan,
-                             speed, spread, timed, variance)
+                             pool, speed, spread, timed, variance)
 
 RULE = Rule()
 LIMITS = Limits(mean=0.01, worst=0.5)
@@ -153,6 +153,18 @@ def test_the_early_stop_allows_for_the_extra_timing_of_the_test():
     rows = spread_kinds([0.01] * 20, [0.05] * 20, -0.001)
     assert early_stop(rows, 4, Rule(extra_seconds=0)) is not None
     assert early_stop(rows, 4, RULE) is None
+
+
+def test_the_runs_of_earlier_tests_pool_as_pairs_of_processes_of_their_own():
+    own = [{"kind": "1", "best_s": 1.0, "candidate_s": 0.99, "best_runs": [1.0, 1.0], "candidate_runs": [0.99, 0.99]}]
+    earlier = [{"test": "t1", "kinds": [{"kind": "1", "best_runs": [1.0] * 4, "candidate_runs": [0.97] * 4,
+                                         "processes": [1, 1, 2, 2]},
+                                        {"kind": "2", "best_runs": [1.0], "candidate_runs": [0.5], "processes": [1]}]}]
+    (row,) = pool(own, earlier)
+    assert row["processes"] == ["1", "1", "t1/1", "t1/1", "t1/2", "t1/2"]
+    assert change(row) == pytest.approx((np.log(0.99) + 2 * np.log(0.97)) / 3)  # each pair counts the same
+    assert row["candidate_s"] == pytest.approx(0.99 ** (1 / 3) * 0.97 ** (2 / 3)) and own[0]["best_runs"] == [1.0, 1.0]
+    assert pool(own, []) is own
 
 
 def test_a_practice_case_is_timed_without_its_first_run():
