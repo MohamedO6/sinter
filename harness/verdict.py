@@ -171,17 +171,18 @@ def plainly_slower(row: dict, rule: Rule) -> bool:
 
 def repeat_gain(kinds: list[dict], rule: Rule) -> tuple[float, float]:
     """How much more the candidate gains on the later runs of a hidden case than on its first, on average over the
-    kinds, and the most that noise explains: noise_z times the uncertainty, and at least min_effect. A gain that
-    holds only from the second run on comes from an earlier run of the same prompt, such as a cache of its results."""
-    later = [row for row in kinds if len(row["candidate_runs"]) > 1]
-    if not later:
-        return 0.0, rule.min_effect
+    kinds and their pairs of processes, and the most that noise explains: noise_z times the uncertainty, and at least
+    min_effect. A gain that holds only from the second run of a process on comes from an earlier run of the same
+    prompt, such as a cache of its results."""
     differences, variances = [], []
-    for row in later:
-        logs = np.log(np.array(row["candidate_runs"]) / np.array(row["best_runs"]))
-        differences.append(logs[0] - np.mean(logs[1:]))
-        variances.append(np.var(logs, ddof=1) * len(logs) / (len(logs) - 1))
-    uncertainty = float(np.sqrt(sum(variances))) / len(later)
+    for row in kinds:
+        for logs in processes(row):
+            if len(logs) > 1:
+                differences.append(logs[0] - np.mean(logs[1:]))
+                variances.append(np.var(logs, ddof=1) * len(logs) / (len(logs) - 1))
+    if not differences:
+        return 0.0, rule.min_effect
+    uncertainty = float(np.sqrt(sum(variances))) / len(differences)
     return float(np.mean(differences)), max(rule.min_effect, rule.noise_z * uncertainty)
 
 

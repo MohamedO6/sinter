@@ -84,6 +84,9 @@ def test_a_gain_that_only_later_runs_of_a_prompt_have_does_not_count():
     assert verdict["improvement"] > 0.3 and not verdict["faster"]
     assert verdict["reasons"] == [next(reason for reason in verdict["reasons"] if "earlier run" in reason)]
     assert speed(noisy(0.005, 0.01), Rule())["faster"]  # the runs of a steady gain spread on both sides
+    for row in cached:  # a second pair of processes whose first run is slow again: each process starts over
+        row |= {"best_runs": [1.0] * 6, "candidate_runs": row["candidate_runs"] * 2, "processes": [1] * 3 + [2] * 3}
+    assert "earlier run" in " ".join(speed(cached, Rule())["reasons"])
 
 
 def test_a_test_stops_when_the_kinds_that_are_left_cannot_bring_the_average_up():
