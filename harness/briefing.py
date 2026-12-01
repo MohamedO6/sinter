@@ -107,8 +107,11 @@ and a kept test sets the count of evaluations in a row with no kept change to 0.
   comes from the spread of the runs inside each pair of processes, or from the difference between the pairs when
   that is larger: a process can be faster or slower on a kind for as long as it runs. Each pair counts the same.
   z grows with each look ({z}), so that all the looks together keep unchanged code no more often than one look at
-  {noise_z:g}. The answer shows the uncertainty after the gain, as ±, how many runs each prompt had and what each
-  look found. A gain that only the later runs of a hidden prompt have, such as from a cache of its results, does not
+  {noise_z:g}. A test of the same files (the same git tree) against the same best as earlier tests of this campaign
+  pools their runs with its own: each of their pairs of processes counts as one more pair, and their looks count, so
+  its first look is the one after their last. Its own images decide whether its images are correct. The answer
+  shows the uncertainty after the gain, as ±, how many runs each prompt had, what each look found and which tests
+  it pooled with. A gain that only the later runs of a hidden prompt have, such as from a cache of its results, does not
   count: the later runs may not gain more than the first by more than the noise.
 - No kind may be more than {worst_kind:.0%} slower by more than its own noise explains. Load plus warmup must stay
   under {cap:.0f} seconds.

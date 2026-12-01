@@ -46,7 +46,7 @@ def test_the_report_of_a_campaign_that_is_running(campaign, tmp_path):
         "TESTS    0 quick only", "0 stored checkpoints of projects", "1 ended at the quick stage",
         "0 failed before the full stage", "1 stopped early in the full stage, after 2.0 of 3 kinds on average",
         "(1: an image differs from its original, and its single steps do not pass the checks)",
-        "1 ran all kinds", "0 timed more while undecided"]
+        "1 ran all kinds", "0 timed more while undecided", "0 pooled their runs with earlier tests of the same files"]
     assert section(text, "REJECTED")[1] == "1 with a wrong image"
     (kept,) = section(text, "KEPT")[1:]
     kept_id = next(run["id"] for run in loaded["runs"] if run["record"] and run["record"]["verdict"] == "kept")
@@ -192,5 +192,7 @@ def test_the_report_counts_the_tests_that_timed_more_while_undecided():
              "result": {"arms": {"best": {"status": "ok"}, "candidate": {"status": "ok", "looks": made}}}}
             for index, made in enumerate([looks(("kept", 100.0)), looks(("undecided", 80.0), ("out of reach", 240.0)),
                                           [{"outcome": "kept", "extra_seconds": 0.0}]])]
-    assert report.test_lines(runs)[-1] == ("         2 timed more while undecided, 170 s more on average and 240 s "
+    runs[1]["record"]["pooled"] = ["0"]
+    assert report.test_lines(runs)[-1] == "         1 pooled their runs with earlier tests of the same files"
+    assert report.test_lines(runs)[-2] == ("         2 timed more while undecided, 170 s more on average and 240 s "
                                            "at most; then 1 kept, 1 out of reach")

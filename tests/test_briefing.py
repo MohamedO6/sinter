@@ -88,3 +88,4 @@ def test_the_briefing_says_that_a_test_times_more_while_its_gain_is_undecided():
              "caps": {"max_failures_in_a_row": 3, "gpu_dollars": 1.0, "hours": 1.0}}
     page = " ".join(briefing(state, [], "", Limits(1.0, 2.0)).split())
     assert "While the gain is neither enough nor out of reach" in page and "z grows with each look (2.74, 3.08)" in page
+    assert "against the same best as earlier tests of this campaign pools their runs with its own" in page

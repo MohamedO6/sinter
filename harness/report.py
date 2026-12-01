@@ -200,7 +200,8 @@ def test_lines(runs: list[dict]) -> list[str]:
         ends = Counter(made[-1]["outcome"] for made in more)
         line += (f", {np.mean(extra):.0f} s more on average and {max(extra):.0f} s at most; then "
                  + ", ".join(f"{n} {outcome}" for outcome, n in sorted(ends.items())))
-    return lines + [line]
+    pooled = [run for run in recorded if run["record"].get("pooled")]
+    return lines + [line, f"         {len(pooled)} pooled their runs with earlier tests of the same files"]
 
 
 def looks_of(result: dict | None) -> list[dict]:

@@ -310,6 +310,9 @@ def test_a_repeat_of_the_same_files_pools_its_runs_with_the_earlier_test(campaig
     assert [first["decision"]["speed"]["look"], again["decision"]["speed"]["look"]] == [1, 2]
     runs = lambda record: len(record["decision"]["speed"]["kinds"][0]["best_runs"])
     assert runs(again) == 2 * runs(first)
+    query = "select pooled from attempts where pooled != ''"
+    listing = campaign.answer({"command": "kb", "arguments": ["attempts", query]})
+    assert first["id"] in listing[0]
 
 
 def test_a_session_that_fails_before_a_test_is_not_a_failure(campaign, monkeypatch):
