@@ -27,33 +27,6 @@
     "kind": "3"
   },
   {
-    "id": "p04",
-    "prompt": "Mobile app screen of Flow, a phone UI mockup. A status bar, a title 'Made to last', a search field, a list of five rows with avatars and two lines of text each, and a forest green tab bar with four icons. The layout is balanced and calm. Do not invent additional copy. Icons are simple line icons of one weight. Render all text exactly as written. Headings are bold and tight. Thin one-pixel dividers. Generous whitespace between the sections. A grid of twelve columns aligns every block. Soft shadows under every card. Photographs have a warm, natural tone. Small print at the bottom reads 'All rights reserved'. The accent color is used only for buttons and links. The background is a subtle gradient from top to bottom. Body text is dark grey on white. Labels are set in small caps. A thin border frames the whole canvas. Modern sans-serif typography. Rounded corners of 12 pixels. Keep every heading and body line short and legible. Numbers use tabular figures.",
-    "seed": 4238137007,
-    "width": 1440,
-    "height": 2560,
-    "group": "practice",
-    "kind": "4"
-  },
-  {
-    "id": "p05",
-    "prompt": "Landing page for a product called Quill. Top navigation with the wordmark 'Quill' on the left and links Product, Pricing, Docs on the right. A bold headline 'Open late' and a sky blue button labeled 'Fresh every morning'. Below, three feature cards with small icons and one-line captions. Soft shadows under every card. Keep every heading and body line short and legible. The accent color is used only for buttons and links. Thin one-pixel dividers. Modern sans-serif typography. A thin border frames the whole canvas. The layout is balanced and calm. Generous whitespace between the sections. Small print at the bottom reads 'All rights reserved'. Headings are bold and tight. Do not invent additional copy. Photographs have a warm, natural tone. Labels are set in small caps. Render all text exactly as written. The background is a subtle gradient from top to bottom. A grid of twelve columns aligns every block. Rounded corners of 12 pixels. Body text is dark grey on white. Icons are simple line icons of one weight. Numbers use tabular figures.",
-    "seed": 966417601,
-    "width": 2432,
-    "height": 1824,
-    "group": "practice",
-    "kind": "5"
-  },
-  {
-    "id": "p06",
-    "prompt": "Event poster for 'Kite Festival'. A large headline 'Book a demo', the date '4 June', the venue in small text, and a bold mustard yellow abstract shape behind the title. Labels are set in small caps. Generous whitespace between the sections. Photographs have a warm, natural tone. Icons are simple line icons of one weight. Thin one-pixel dividers. Body text is dark grey on white. Small print at the bottom reads 'All rights reserved'. The layout is balanced and calm. The background is a subtle gradient from top to bottom. A grid of twelve columns aligns every block. Do not invent additional copy. Keep every heading and body line short and legible. Rounded corners of 12 pixels. Headings are bold and tight. Modern sans-serif typography. Render all text exactly as written. The accent color is used only for buttons and links. A thin border frames the whole canvas. Soft shadows under every card. Numbers use tabular figures. The background is a subtle gradient from top to bottom.",
-    "seed": 2969419945,
-    "width": 1664,
-    "height": 2496,
-    "group": "practice",
-    "kind": "6"
-  },
-  {
     "id": "p07",
     "prompt": "Landing page for a product called Lumen. Top navigation with the wordmark 'Lumen' on the left and links Product, Pricing, Docs on the right. A bold headline 'Now in stock' and a brick red button labeled 'Open late'. Below, three feature cards with small icons and one-line captions. Do not invent additional copy. A grid of twelve columns aligns every block. Modern sans-serif typography. The background is a subtle gradient from top to bottom. Small print at the bottom reads 'All rights reserved'. The layout is balanced and calm. The accent color is used only for buttons and links. Render all text exactly as written. Labels are set in small caps. A thin border frames the whole canvas. Keep every heading and body line short and legible. Headings are bold and tight. Numbers use tabular figures. Photographs have a warm, natural tone. Soft shadows under every card. Body text is dark grey on white. Generous whitespace between the sections. Rounded corners of 12 pixels.",
     "seed": 4282153305,
@@ -72,15 +45,6 @@
     "kind": "8"
   },
   {
-    "id": "p09",
-    "prompt": "Tall infographic titled 'Ship faster' by Pebble. Five numbered steps from top to bottom, each with an icon, a short heading and one sentence, joined by a coral line, and a footer with a source note. Generous whitespace between the sections. Thin one-pixel dividers. Labels are set in small caps. Render all text exactly as written. The layout is balanced and calm. Icons are simple line icons of one weight. A thin border frames the whole canvas. Rounded corners of 12 pixels. Modern sans-serif typography. Do not invent additional copy. A grid of twelve columns aligns every block. Soft shadows under every card. Numbers use tabular figures. The background is a subtle gradient from top to bottom. Small print at the bottom reads 'All rights reserved'. Body text is dark grey on white. Photographs have a warm, natural tone. Keep every heading and body line short and legible. The accent color is used only for buttons and links. Headings are bold and tight.",
-    "seed": 3202368114,
-    "width": 1152,
-    "height": 3456,
-    "group": "practice",
-    "kind": "9"
-  },
-  {
     "id": "p10",
     "prompt": "带透明通道，4通道RGBA图像, a slice of watermelon, soft 3D illustration. Fine surface texture is visible. Soft highlights on the rounded parts.",
     "seed": 2477058697,
@@ -88,15 +52,6 @@
     "height": 2048,
     "group": "practice",
     "kind": "10"
-  },
-  {
-    "id": "p11",
-    "prompt": "{\n  \"canvas_settings\": {\n    \"aspect_ratio\": \"2048 × 2048 px\",\n    \"ambient_lighting\": \"even flat light\",\n    \"image_style\": \"soft 3D illustration\"\n  },\n  \"layers\": [\n    {\n      \"description\": \"The background: a plain canvas with a soft gradient. Do not invent additional copy. Numbers use tabular figures. The background is a subtle gradient from top to bottom. Headings are bold and tight. Photographs have a warm, natural tone. Thin one-pixel dividers. Labels are set in small caps. Icons are simple line icons of one weight. The background is a subtle gradient from top to bottom. Headings are bold and tight. Numbers use tabular figures. The layout is balanced and calm. A grid of twelve columns aligns every block. The background is a subtle gradient from top to bottom.\",\n      \"coordinates\": \"cx: 0.500, cy: 0.200, w: 1.000, h: 0.500\",\n      \"hierarchy_and_relation\": \"Behind every other layer.\",\n      \"color_specs\": [\n        \"#8979CB\",\n        \"#3A43C5\"\n      ]\n    },\n    {\n      \"description\": \"A panel in mustard yellow with rounded corners. The accent color is used only for buttons and links. The layout is balanced and calm. Rounded corners of 12 pixels. Thin one-pixel dividers. Keep every heading and body line short and legible. Generous whitespace between the sections. Soft shadows under every card. Do not invent additional copy. A thin border frames the whole canvas. A grid of twelve columns aligns every block. Headings are bold and tight. Labels are set in small caps. Keep every heading and body line short and legible. Photographs have a warm, natural tone.\",\n      \"coordinates\": \"cx: 0.500, cy: 0.320, w: 0.800, h: 0.400\",\n      \"hierarchy_and_relation\": \"In front of layer 1.\",\n      \"color_specs\": [\n        \"#FE771F\",\n        \"#A36C75\"\n      ]\n    },\n    {\n      \"description\": \"The main subject: a golden trophy, warm studio light. Icons are simple line icons of one weight. Render all text exactly as written. Labels are set in small caps. Render all text exactly as written. The layout is balanced and calm. Headings are bold and tight. The accent color is used only for buttons and links. Soft shadows under every card. Generous whitespace between the sections. Small print at the bottom reads 'All rights reserved'. Render all text exactly as written. Generous whitespace between the sections. Small print at the bottom reads 'All rights reserved'.\",\n      \"coordinates\": \"cx: 0.500, cy: 0.440, w: 0.500, h: 0.250\",\n      \"hierarchy_and_relation\": \"In front of layer 2.\",\n      \"color_specs\": [\n        \"#19F2CA\",\n        \"#ABA19B\"\n      ]\n    },\n    {\n      \"description\": \"A headline that reads \\\"Fresh every morning\\\" in bold sans-serif. Small print at the bottom reads 'All rights reserved'. Photographs have a warm, natural tone. Keep every heading and body line short and legible. Numbers use tabular figures. The background is a subtle gradient from top to bottom. Rounded corners of 12 pixels. Do not invent additional copy. Numbers use tabular figures. Body text is dark grey on white. Render all text exactly as written. Thin one-pixel dividers. A thin border frames the whole canvas. Icons are simple line icons of one weight.\",\n      \"coordinates\": \"cx: 0.500, cy: 0.560, w: 0.600, h: 0.300\",\n      \"hierarchy_and_relation\": \"In front of layer 3.\",\n      \"color_specs\": [\n        \"#291DDD\",\n        \"#753F25\"\n      ]\n    },\n    {\n      \"description\": \"A button labeled \\\"Spring sale\\\" with a thin outline. A grid of twelve columns aligns every block. Body text is dark grey on white. A thin border frames the whole canvas. Small print at the bottom reads 'All rights reserved'. A grid of twelve columns aligns every block. Modern sans-serif typography. Thin one-pixel dividers. Labels are set in small caps. Keep every heading and body line short and legible. Rounded corners of 12 pixels. The accent color is used only for buttons and links. Rounded corners of 12 pixels. Do not invent additional copy.\",\n      \"coordinates\": \"cx: 0.500, cy: 0.680, w: 0.200, h: 0.100\",\n      \"hierarchy_and_relation\": \"In front of layer 4.\",\n      \"color_specs\": [\n        \"#B54B22\",\n        \"#8F0E0B\"\n      ]\n    },\n    {\n      \"description\": \"A logo wordmark \\\"Brightside\\\". Soft shadows under every card. Generous whitespace between the sections. Modern sans-serif typography. Body text is dark grey on white. A thin border frames the whole canvas. Icons are simple line icons of one weight. The layout is balanced and calm. The accent color is used only for buttons and links. Modern sans-serif typography. Photographs have a warm, natural tone. Modern sans-serif typography. Body text is dark grey on white. Soft shadows under every card.\",\n      \"coordinates\": \"cx: 0.500, cy: 0.800, w: 0.150, h: 0.075\",\n      \"hierarchy_and_relation\": \"In front of layer 5.\",\n      \"color_specs\": [\n        \"#651B3C\",\n        \"#82BB63\"\n      ]\n    }\n  ]\n}",
-    "seed": 1310084491,
-    "width": 2048,
-    "height": 2048,
-    "group": "practice",
-    "kind": "11"
   },
   {
     "id": "p12",

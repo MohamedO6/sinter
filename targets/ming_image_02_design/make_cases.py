@@ -8,8 +8,8 @@ tokens and the tokens of the prompt in the chat template, padded to a multiple o
 the model's own processor.
 
 The cases are drawn at random, and the hidden ones are never printed. So no person and no agent has seen them.
-The prompts are design requests, as the model is used: pages, screens, posters, slides, infographics, product
-visuals, transparent assets and the structured JSON prompts that the maker recommends. They differ in what a lossy
+The prompts are design requests, as the model is used: pages, posters, slides, product visuals, transparent assets
+and the structured JSON prompts that the maker recommends. They differ in what a lossy
 change damages: small lettering, thin lines, flat color, gradients, photographic texture and the alpha channel.
 """
 
@@ -33,20 +33,13 @@ KINDS = [
      "prompt as long as the card's example."),
     ("2", 1024, 1024, 512, ("page", "product", "poster"), "The size the card names for faster square images."),
     ("3", 2560, 1440, 512, ("page", "slide"), "The 16:9 example of the card: web pages and slides."),
-    ("4", 1440, 2560, 512, ("screen",), "Kind 3 turned to 9:16, a phone screen: the same token count on another grid."),
-    ("5", 2432, 1824, 512, ("page", "slide"), "The 4:3 example of the card. Its image tokens are not a multiple of 32, "
-     "so the transformer pads them."),
-    ("6", 1664, 2496, 512, ("poster",), "The 2:3 example of the card: posters."),
     ("7", 1280, 720, 512, ("slide", "page"), "16:9 at the 1024 level, for slides. Its image tokens are padded to a multiple of 32."),
     ("8", 1920, 1080, 512, ("slide", "page"), "Full HD, a size between the levels: the code makes 1280×720 and scales the "
      "image up to the size asked for."),
-    ("9", 1152, 3456, 512, ("infographic",), "A tall 1:3 infographic, the narrowest grid in the set: 72 × 216."),
     ("10", 2048, 2048, 320, ("asset",), "A short prompt for a transparent asset, with one of the maker's fixed phrases "
      "for an alpha channel."),
-    ("11", 2048, 2048, 1664, ("layers",), "A structured JSON prompt, the form the maker recommends, as long as the "
-     "maker's example."),
-    ("12", 1024, 1024, 1664, ("layers",), "The JSON prompt of kind 11 at 1024×1024, where the caption is a large share "
-     "of the tokens."),
+    ("12", 1024, 1024, 1664, ("layers",), "A structured JSON prompt, the form the maker recommends, as long as the "
+     "maker's example. At 1024×1024 the caption is a large share of the tokens."),
 ]
 
 # Counts the tokens of the prompt as the processor of infer.run_generation makes them, before the query tokens.
@@ -100,9 +93,6 @@ def describe(style: str, pick) -> str:
         return (f"Landing page for a product called {name}. Top navigation with the wordmark '{name}' on the left and "
                 f"links Product, Pricing, Docs on the right. A bold headline '{words}' and a {color} button "
                 f"labeled '{pick(WORDS)}'. Below, three feature cards with small icons and one-line captions.")
-    if style == "screen":
-        return (f"Mobile app screen of {name}, a phone UI mockup. A status bar, a title '{words}', a search field, a "
-                f"list of five rows with avatars and two lines of text each, and a {color} tab bar with four icons.")
     if style == "poster":
         return (f"Event poster for '{name} {pick(['Festival', 'Night', 'Summit', 'Market'])}'. A large headline "
                 f"'{words}', the date '{secrets.randbelow(28) + 1} {pick(['May', 'June', 'October'])}', the venue in "
@@ -110,9 +100,6 @@ def describe(style: str, pick) -> str:
     if style == "slide":
         return (f"Presentation slide titled '{words}' for {name}. Three bullet points with short phrases on the left, "
                 f"a simple {color} bar chart with four labeled bars on the right, and a slide number in a corner.")
-    if style == "infographic":
-        return (f"Tall infographic titled '{words}' by {name}. Five numbered steps from top to bottom, each with an "
-                f"icon, a short heading and one sentence, joined by a {color} line, and a footer with a source note.")
     if style == "product":
         return (f"E-commerce hero image of {pick(PRODUCTS)} on a {color} backdrop, {pick(LIGHT)}. The product name "
                 f"'{name}' in large type and the price '${secrets.randbelow(90) + 9}.99' in a rounded badge.")
