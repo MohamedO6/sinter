@@ -45,6 +45,9 @@ A job is a JSON object, and the file holds one job or a list of jobs:
   release_memory   true to return cached GPU memory after each image, for a GPU that is too small for two arms
   caches           {arm name: {"read": [store keys], "write": store key}}: the compile caches of the arms
   campaign         the id of the campaign that started the job, if any; it is only kept in the result
+  pooled           the earlier tests of the same files against the same best, whose runs the looks of a job with
+                   ``stop`` pool with its own (``harness.verdict.pool``): [{"test": id, "kinds": rows}]
+  first_look       the number of the first look of the job: one more than the last look of the pooled tests
   checks           {"arms": [...], "steps": "all", "loop_cases": 3, "limits": ...}: measures the single steps of these
                    arms (evaluate), against the states that the originals run stored. "all" checks every step or
                    every case, and a number checks that many, chosen at random. With "limits", the limits of
@@ -96,12 +99,13 @@ from harness.compare import Limits, difference, within
 from harness.gpu.arm import UNPRIVILEGED, Arm
 from harness.store import open_store
 from harness.checks import rule_b
-from harness.verdict import Rule, early_stop, judge, outcomes
+from harness.verdict import Rule, early_stop, judge, outcomes, pool
 
 DEFAULTS = {"groups": ["practice", "hidden"], "kinds": None, "practice_repeats": 1, "save_images": ["candidate"],
             "short_warmup": [], "stop": None, "quick": [], "profile": None, "profile_kinds": None, "repeats": 2, "passes": 1,
             "load_timeout_s": 600,
-            "generate_timeout_s": 300, "release_memory": False, "caches": {}, "checks": None}
+            "generate_timeout_s": 300, "release_memory": False, "caches": {}, "checks": None, "pooled": [],
+            "first_look": 1}
 # Every step is checked: the steps differ in how far a change of rounding moves them, and a test must not
 # depend on which steps it draws.
 CHECKS = {"arms": ["candidate"], "steps": "all", "loop_cases": 3}
@@ -448,9 +452,10 @@ def stop_reason(job: dict, cases: list[Case], runs: dict[str, list[dict]], check
     last = list(pairs.values())[-1]
     if why := differs(job, [candidate for _, candidate in last], list(checked)):
         return why
-    return early_stop([{"best_runs": [best["seconds"] for best, _ in made],
-                        "candidate_runs": [candidate["seconds"] for _, candidate in made]} for made in pairs.values()],
-                      left, rule, seconds)
+    kind = {case.id: case.kind for case in cases}
+    rows = [{"kind": kind[case], "best_runs": [best["seconds"] for best, _ in made],
+             "candidate_runs": [candidate["seconds"] for _, candidate in made]} for case, made in pairs.items()]
+    return early_stop(pool(rows, job["pooled"]), left, rule, seconds, job["first_look"])
 
 
 def warm_shape(arm: Arm, case: Case, job: dict, warmups: dict[str, float]) -> bool:
@@ -479,9 +484,10 @@ def time_image(arm: Arm, case: Case, job: dict, runs: dict[str, list[dict]], ori
     return image
 
 
-def timed_kinds(cases: list[Case], runs: dict[str, list[dict]], costs: dict) -> list[dict]:
+def timed_kinds(cases: list[Case], runs: dict[str, list[dict]], costs: dict, pooled: list[dict]) -> list[dict]:
     """The rows of ``harness.verdict`` for the hidden cases that have run: the runs of the two arms, the pair of
-    processes of each run, and what one more run and one more warm-up of a kind cost, from ``costs``."""
+    processes of each run, and what one more run and one more warm-up of a kind cost, from ``costs``, with the runs of
+    the ``pooled`` tests."""
     rows, warms = [], [costs[case.kind, "warm_s"] for case in cases if costs[case.kind, "warm_s"]]
     for case in cases:
         made = [(best, candidate) for best, candidate in zip(runs["best"], runs["candidate"])
@@ -492,7 +498,7 @@ def timed_kinds(cases: list[Case], runs: dict[str, list[dict]], costs: dict) -> 
                          "processes": [candidate.get("process", 1) for _, candidate in made],
                          "pair_s": costs[case.kind, "time_s"] / len(made),
                          "warm_s": costs[case.kind, "warm_s"] or (float(np.mean(warms)) if warms else 0.0)})
-    return rows
+    return pool(rows, pooled)
 
 
 def time_again(arms: list[Arm], job: dict, cases: list[Case], runs: dict[str, list[dict]], originals: dict,
@@ -539,7 +545,8 @@ def time_again(arms: list[Arm], job: dict, cases: list[Case], runs: dict[str, li
         if why := differs(job, [run for run in runs["candidate"] if run["case"] == case.id], checked):
             return {"stage": "full", "kinds": len(hidden), "of": len(hidden), "why": why}, fresh
     if not any(failed_in.values()):
-        looks.append(judge(timed_kinds(hidden, runs, costs), 2, 0.0, rule) | {"extra_seconds": time.time() - start})
+        looks.append(judge(timed_kinds(hidden, runs, costs, job["pooled"]), looks[-1]["look"] + 1, 0.0, rule,
+                           job["first_look"] + rule.looks - 1) | {"extra_seconds": time.time() - start})
     return None, fresh
 
 
@@ -687,7 +694,8 @@ def evaluate(job: dict, store, workdir: Path) -> dict:
     looks, fresh = [], []
     if job["stop"] and not stopped and not any(failed_in.values()):
         hidden = [case for case in cases if case.group == "hidden"]
-        looks.append(judge(timed_kinds(hidden, runs, costs), 1, rule.extra_seconds - reload, rule)
+        looks.append(judge(timed_kinds(hidden, runs, costs, job["pooled"]), job["first_look"],
+                           rule.extra_seconds - reload, rule, job["first_look"] + rule.looks - 1)
                      | {"extra_seconds": 0.0})
     if checks:
         with spent("checks"):

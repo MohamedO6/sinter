@@ -12,7 +12,7 @@ from harness.campaign import Campaign
 from harness.compare import Limits, StepLimits
 from harness.gpu.evaluate import run_job
 from harness.verdict import (Rule, between, change, decide, early_stop, hidden_report, judge, look_z, memory, plan,
-                             speed, spread, timed, variance)
+                             kind_table, pool, speed, spread, timed, variance)
 
 RULE = Rule()
 LIMITS = Limits(mean=0.01, worst=0.5)
@@ -84,6 +84,9 @@ def test_a_gain_that_only_later_runs_of_a_prompt_have_does_not_count():
     assert verdict["improvement"] > 0.3 and not verdict["faster"]
     assert verdict["reasons"] == [next(reason for reason in verdict["reasons"] if "earlier run" in reason)]
     assert speed(noisy(0.005, 0.01), Rule())["faster"]  # the runs of a steady gain spread on both sides
+    for row in cached:  # a second pair of processes whose first run is slow again: each process starts over
+        row |= {"best_runs": [1.0] * 6, "candidate_runs": row["candidate_runs"] * 2, "processes": [1] * 3 + [2] * 3}
+    assert "earlier run" in " ".join(speed(cached, Rule())["reasons"])
 
 
 def test_a_test_stops_when_the_kinds_that_are_left_cannot_bring_the_average_up():
@@ -150,6 +153,18 @@ def test_the_early_stop_allows_for_the_extra_timing_of_the_test():
     rows = spread_kinds([0.01] * 20, [0.05] * 20, -0.001)
     assert early_stop(rows, 4, Rule(extra_seconds=0)) is not None
     assert early_stop(rows, 4, RULE) is None
+
+
+def test_the_runs_of_earlier_tests_pool_as_pairs_of_processes_of_their_own():
+    own = [{"kind": "1", "best_s": 1.0, "candidate_s": 0.99, "best_runs": [1.0, 1.0], "candidate_runs": [0.99, 0.99]}]
+    earlier = [{"test": "t1", "kinds": [{"kind": "1", "best_runs": [1.0] * 4, "candidate_runs": [0.97] * 4,
+                                         "processes": [1, 1, 2, 2]},
+                                        {"kind": "2", "best_runs": [1.0], "candidate_runs": [0.5], "processes": [1]}]}]
+    (row,) = pool(own, earlier)
+    assert row["processes"] == ["1", "1", "t1/1", "t1/1", "t1/2", "t1/2"]
+    assert change(row) == pytest.approx((np.log(0.99) + 2 * np.log(0.97)) / 3)  # each pair counts the same
+    assert row["candidate_s"] == pytest.approx(0.99 ** (1 / 3) * 0.97 ** (2 / 3)) and own[0]["best_runs"] == [1.0, 1.0]
+    assert pool(own, []) is own
 
 
 def test_a_practice_case_is_timed_without_its_first_run():
@@ -313,3 +328,10 @@ def test_the_error_of_a_check_after_a_hidden_case_is_not_shown():
     assert "secret" not in json.dumps(made)
     made = decide(stepped(("p1", "practice", FAR, check() | {"error": "my bug"})), STEPS, RULE)
     assert made["practice"][0]["checks"]["error"] == "my bug"
+
+
+def test_the_table_of_kinds_shows_the_change_that_the_verdict_counts():
+    row = {"kind": "1", "size": "96x96", "best_s": 1.0, "candidate_s": 0.97 ** 0.75 * 0.99 ** 0.25,
+           "best_runs": [1.0] * 4, "candidate_runs": [0.99, 0.97, 0.97, 0.97], "processes": [1, 2, 2, 2]}
+    table = kind_table(speed([row], RULE)["kinds"])
+    assert f"{1 - (0.99 * 0.97) ** 0.5:.1%}" in table.splitlines()[1]  # each pair of processes counts the same

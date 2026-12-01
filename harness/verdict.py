@@ -77,6 +77,31 @@ def spread(kinds: list[dict]) -> float:
     return max(sum(variance(row) for row in kinds), sum(between(row) for row in kinds))
 
 
+def pool(kinds: list[dict], earlier: list[dict]) -> list[dict]:
+    """``kinds`` with the runs of earlier tests of the same files against the same best added to the kind of the same
+    name. Each pair of processes of an earlier test is a pair of its own. ``earlier`` holds "test", the id of each
+    earlier test, and "kinds", its own rows."""
+    if not earlier:
+        return kinds
+    made = []
+    for row in kinds:
+        row = dict(row)
+        own = [str(process) for process in row.get("processes") or [1] * len(row["best_runs"])]
+        best, candidate = list(row["best_runs"]), list(row["candidate_runs"])
+        for test in earlier:
+            for other in (other for other in test["kinds"] if other["kind"] == row["kind"]):
+                best += other["best_runs"]
+                candidate += other["candidate_runs"]
+                pairs = other.get("processes") or [1] * len(other["best_runs"])
+                own += [f"{test['test']}/{process}" for process in pairs]
+        row |= {"best_runs": best, "candidate_runs": candidate, "processes": own}
+        if "best_s" in row:  # the geometric means, as in hidden_report
+            row["best_s"], row["candidate_s"] = (float(np.exp(np.mean(np.log(row[key])))) for key in ("best_runs",
+                                                                                                     "candidate_runs"))
+        made.append(row)
+    return made
+
+
 def look_z(rule: Rule, look: int) -> float:
     """How many times its uncertainty the gain must be at the look-th look at it. Look j keeps unchanged code by
     chance at most 1 / (j (j + 1)) as often as one look at noise_z does. These shares add up to 1 over any number of
@@ -171,17 +196,18 @@ def plainly_slower(row: dict, rule: Rule) -> bool:
 
 def repeat_gain(kinds: list[dict], rule: Rule) -> tuple[float, float]:
     """How much more the candidate gains on the later runs of a hidden case than on its first, on average over the
-    kinds, and the most that noise explains: noise_z times the uncertainty, and at least min_effect. A gain that
-    holds only from the second run on comes from an earlier run of the same prompt, such as a cache of its results."""
-    later = [row for row in kinds if len(row["candidate_runs"]) > 1]
-    if not later:
-        return 0.0, rule.min_effect
+    kinds and their pairs of processes, and the most that noise explains: noise_z times the uncertainty, and at least
+    min_effect. A gain that holds only from the second run of a process on comes from an earlier run of the same
+    prompt, such as a cache of its results."""
     differences, variances = [], []
-    for row in later:
-        logs = np.log(np.array(row["candidate_runs"]) / np.array(row["best_runs"]))
-        differences.append(logs[0] - np.mean(logs[1:]))
-        variances.append(np.var(logs, ddof=1) * len(logs) / (len(logs) - 1))
-    uncertainty = float(np.sqrt(sum(variances))) / len(later)
+    for row in kinds:
+        for logs in processes(row):
+            if len(logs) > 1:
+                differences.append(logs[0] - np.mean(logs[1:]))
+                variances.append(np.var(logs, ddof=1) * len(logs) / (len(logs) - 1))
+    if not differences:
+        return 0.0, rule.min_effect
+    uncertainty = float(np.sqrt(sum(variances))) / len(differences)
     return float(np.mean(differences)), max(rule.min_effect, rule.noise_z * uncertainty)
 
 
@@ -240,13 +266,13 @@ def timed(seconds: list[float]) -> float:
     return float(np.mean(seconds[1:] or seconds))
 
 
-def early_stop(kinds: list[dict], left: int, rule: Rule, seconds: float | None = None) -> str | None:
+def early_stop(kinds: list[dict], left: int, rule: Rule, seconds: float | None = None, first: int = 1) -> str | None:
     """Why a candidate can no longer be faster by the rule, while ``left`` kinds have not run. None while it can.
 
     ``kinds`` has best_runs and candidate_runs of each kind that has run, in the order of the runs. The kinds that are
     left are assumed to add no uncertainty, and a fresh pair of processes to time the kinds that have run for
     ``seconds`` (the extra seconds of the rule by default) with no difference between the pairs, so the gain that this
-    needs is never more than the rule needs at either look.
+    needs is never more than the rule needs at either look of the test, the first of which is look ``first``.
     """
     gains = [1 - np.exp(change(row)) for row in kinds]
     if plainly_slower(kinds[-1], rule):
@@ -255,7 +281,8 @@ def early_stop(kinds: list[dict], left: int, rule: Rule, seconds: float | None =
     logs = sum(np.log(1 - gain) for gain in gains) + left * np.log(1 - most)
     count = len(kinds) + left
     more = projected(kinds, plan(kinds, rule.extra_seconds if seconds is None else seconds))
-    bar = min(needed([spread(kinds)], count, rule)[1], needed([more], count, rule, 2)[1] if rule.looks > 1 else 1.0)
+    bar = min(needed([spread(kinds)], count, rule, first)[1],
+              needed([more], count, rule, first + 1)[1] if rule.looks > 1 else 1.0)
     if 1 - np.exp(logs / count) < bar:
         return "the gain on average that a kept change needs is out of reach"
     return None
@@ -396,7 +423,11 @@ def decide(result: dict, limits: Limits, rule: Rule = Rule(), arm: str = "candid
     kinds = [{key: row[key] for key in ("kind", "size", "best_s", "candidate_s", "best_runs", "candidate_runs",
                                         "processes")}
              for row in hidden_report(result, limits, arm)]
-    decision["speed"] = speed(kinds, rule, len(candidate.get("looks", [])) or 1)
+    # The runs of earlier tests of the same files against the same best count too, and so do their looks.
+    job = result.get("job", {})
+    first = job.get("first_look", 1)
+    decision["speed"] = speed(pool(kinds, job.get("pooled", [])), rule,
+                              first - 1 + (len(candidate.get("looks", [])) or 1))
     decision["reasons"] += decision["speed"]["reasons"]
     warmup = candidate["load_seconds"] + candidate.get("warmup_seconds", 0.0) \
         + sum(c["seconds"] for _, c in pairs if group(c) == "practice")
@@ -417,8 +448,8 @@ def decide(result: dict, limits: Limits, rule: Rule = Rule(), arm: str = "candid
 
 
 def kind_table(rows: list[dict]) -> str:
-    """The time of each kind before and after: the geometric means of its runs. With the rows of ``speed`` it also
-    shows the uncertainty of the change of each kind. With the rows of hidden_report, it shows the image check, and the
+    """The time of each kind before and after: the geometric means of its runs. With the rows of ``speed`` it shows
+    the change of each kind as the verdict counts it, each pair of processes the same, and its uncertainty. With the rows of hidden_report, it shows the image check, and the
     rule that passed it with step limits."""
     private = bool(rows) and "same" in rows[0]
     rules = private and "rule" in rows[0]
@@ -429,5 +460,6 @@ def kind_table(rows: list[dict]) -> str:
         rule = f"{row['rule'] or '-':<5}" if rules else ""
         check = f"{str(row['same']):<6}{rule}{row['worst']:>11.4f}" if private else ""
         lines.append(f"{row['kind']:<6}{row['size']:<11}{check}{row['best_s']:>9.3f}{row['candidate_s']:>9.3f}"
-                     f"{1 - row['candidate_s'] / row['best_s']:>8.1%}" + (f"{row['uncertainty']:>7.1%}" if spread else ""))
+                     f"{row.get('faster', 1 - row['candidate_s'] / row['best_s']):>8.1%}"
+                     + (f"{row['uncertainty']:>7.1%}" if spread else ""))
     return "\n".join(lines)

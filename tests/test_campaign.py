@@ -297,6 +297,24 @@ def test_a_session_goes_on_after_a_verdict(campaign, tmp_path):
     assert workspace.head(campaign.workspace) == state["best"] and workspace.is_clean(campaign.workspace)
 
 
+def test_a_repeat_of_the_same_files_pools_its_runs_with_the_earlier_test(campaign, tmp_path):
+    report = scripted(campaign, tmp_path, "source.write_text(source.read_text() + '# the same code\\n')\n"
+                      "out['first'] = run('.harness/bin/test', '1', 'a comment')\n"
+                      "out['again'] = run('.harness/bin/test', '1', 'the same comment again')")
+    records = attempts(campaign.store, "fake")
+    first, again = sorted(records, key=lambda record: len(record["pooled"]))
+    assert first["pooled"] == [] and again["pooled"] == [first["id"]] and first["tree"] == again["tree"]
+    assert first["commit"] != again["commit"] and "Verdict: rejected." in report["first"]
+    assert f"pooled its runs with those of 1 earlier test of the same files against the same best ({first['id']})" \
+           in report["again"] and "test looked first at look 2" in report["again"]
+    assert [first["decision"]["speed"]["look"], again["decision"]["speed"]["look"]] == [1, 2]
+    runs = lambda record: len(record["decision"]["speed"]["kinds"][0]["best_runs"])
+    assert runs(again) == 2 * runs(first)
+    query = "select pooled from attempts where pooled != ''"
+    listing = campaign.answer({"command": "kb", "arguments": ["attempts", query]})
+    assert first["id"] in listing[0]
+
+
 def test_a_session_that_fails_before_a_test_is_not_a_failure(campaign, monkeypatch):
     monkeypatch.setattr("harness.campaign.RETRY_S", 0)
     failed = [sys.executable, "-c", "print('{\"is_error\": true, \"result\": \"usage limit reached\"}')"]

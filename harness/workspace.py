@@ -99,6 +99,11 @@ def drop_placeholders(folder: Path) -> None:
             path.unlink()
 
 
+def tree(folder: Path, commit: str) -> str:
+    """The git tree of ``commit``: the same for the same files."""
+    return git(folder, "rev-parse", f"{commit}^{{tree}}").strip()
+
+
 def subject(folder: Path, commit: str) -> str:
     return git(folder, "log", "-1", "--format=%s", commit).strip()
 

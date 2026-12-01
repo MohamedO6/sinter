@@ -10,7 +10,7 @@ from harness import verdict
 from harness.gpu import evaluate
 from harness.gpu.evaluate import run_job
 from harness.gpu.worker import handle
-from harness.verdict import Rule, decide
+from harness.verdict import Rule, decide, hidden_report
 
 
 def result(store, tmp_path, **fields) -> dict:
@@ -221,3 +221,18 @@ def test_a_test_times_again_in_a_fresh_pair_of_processes_while_its_gain_is_undec
     decision = decide(made, Limits(**STOP["limits"]), Rule(**stop["rule"]))
     assert decision["verdict"] == "kept" and decision["speed"]["look"] == 2
     assert decision["speed"]["needed"] == pytest.approx(looks[1]["needed"])
+
+
+def test_the_looks_of_a_job_pool_the_runs_of_earlier_tests_and_go_on_from_their_last_look(store, tmp_path):
+    same, limits = str(starting_code("fake")), Limits(**STOP["limits"])
+    first = result(store, tmp_path, arms={"best": same, "candidate": same}, stop=STOP, passes=2)
+    earlier = [{"test": "t0", "kinds": [{key: row[key] for key in ("kind", "best_runs", "candidate_runs", "processes")}
+                                         for row in hidden_report(first, limits)]}]
+    (tmp_path / "again").mkdir()
+    made = result(store, tmp_path / "again", arms={"best": same, "candidate": same}, stop=STOP, passes=2,
+                  pooled=earlier, first_look=2)
+    assert [look["look"] for look in made["arms"]["candidate"]["looks"]] == [2]
+    assert made["arms"]["candidate"]["looks"][0]["timings"] == 12  # 2 runs of 3 kinds in this job and in t0
+    speed = decide(made, limits)["speed"]
+    assert speed["look"] == 2 and speed["timings"] == [4, 4]
+    assert set(speed["kinds"][0]["processes"]) == {"1", "t0/1"}

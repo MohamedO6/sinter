@@ -28,7 +28,7 @@ from harness.evaluation import base_job, evaluation_job, limits, read_result
 from harness.profiler import comparison, kinds_table, profile_job, read_profiles, read_test_profiles, summary
 from harness.records import attempts, new_id, record_spend, write_attempt
 from harness.store import open_store
-from harness.verdict import Rule, decide, kind_table, measured, memory, practice_report
+from harness.verdict import Rule, decide, hidden_report, kind_table, measured, memory, practice_report
 
 RETRY_S = 600  # the wait after a session that failed before it ran a test, for example at a usage limit
 ENDING = ("{why}, so the campaign is ending and this command runs nothing. Write your handoff with "
@@ -282,15 +282,15 @@ class Campaign:
         return "\n\n".join(part for part in (table, self.profile_answer(out)) if part), 0
 
     def record(self, attempt: str, commit: str, verdict: str, reasons: list[str], decision: dict, run: dict,
-               hypothesis: str | None = None) -> dict:
-        """Stores one attempt of this iteration, with its change against the current best."""
+               hypothesis: str | None = None, **fields) -> dict:
+        """Stores one attempt of this iteration, with its change against the current best, and ``fields``."""
         record = {"id": attempt, "target": self.state["target"], "gpu": self.runner.gpu,
                   "campaign": self.state["id"], "created": time.strftime("%Y-%m-%d %H:%M:%S"),
                   "parent": self.state["best"], "commit": commit,
                   "hypothesis": hypothesis or workspace.subject(self.workspace, commit),
                   "verdict": verdict, "reasons": reasons, "decision": decision,
                   "seconds": run["seconds"], "dollars": run["dollars"], "special_note": None,
-                  "direction": self.direction} | self.chain
+                  "direction": self.direction} | self.chain | fields
         self.last_diff = workspace.diff(self.workspace, self.state["best"], commit)
         write_attempt(self.store, record, self.last_diff)
         self.records.append(record)
@@ -625,21 +625,37 @@ class Campaign:
         if commit == self.state["best"]:
             return "Nothing to test. The files are the same as the current best.", 1
         self.tests += 1
+        # The earlier tests of the same files against the same best: their runs pool with this test's, and their
+        # looks count, so that a repeat adds runs and is no new draw.
+        tree = workspace.tree(self.workspace, commit)
+        series = self.state.setdefault("series", {}).setdefault(f"{self.state['best']}:{tree}", [])
+        pooled = [{"test": earlier["test"], "kinds": self.own_runs(earlier["test"])} for earlier in series]
         with scratch() as work:
             candidate = workspace.export(self.workspace, commit, Path(work) / "candidate")
             stop = {"limits": asdict(self.limits), "rule": asdict(self.rule)}
             out, result, run = self.evaluate("attempts", candidate, Path(work), quick=kinds, stop=stop,
                                              practice_repeats=QUICK_REPEATS, passes=TIMED_PASSES, profile=kinds[0],
-                                             caches=self.caches(), **self.checks())
+                                             caches=self.caches(), pooled=pooled,
+                                             first_look=series[-1]["look"] + 1 if series else 1, **self.checks())
         quick, code = self.quick_answer(out, result)
         stopped = result.get("arms", {}).get("candidate", {}).get("stopped") or {}
         if code or stopped.get("stage") == "quick":  # no verdict: the iteration goes on
             why = f"\nThe test ended after the quick stage: {stopped['why']}." if stopped else ""
             return f"{quick}{why}\nNo attempt is recorded. The files stay in this folder, committed.", 1
         decision = decide(result, self.limits, self.rule)
-        self.record(out.rsplit("/", 1)[1], commit, decision["verdict"], decision["reasons"], decision, run)
+        test = out.rsplit("/", 1)[1]
+        self.record(test, commit, decision["verdict"], decision["reasons"], decision, run, tree=tree,
+                    pooled=[earlier["test"] for earlier in series])
         text = [f"Verdict: {decision['verdict']}."] + [f"- {reason}" for reason in decision["reasons"]]
         speed = decision.get("speed", {})
+        if "look" in speed:
+            series.append({"test": test, "look": speed["look"]})
+        if "improvement" in speed and pooled:
+            text.append(f"This test pooled its runs with those of {len(pooled)} earlier "
+                        f"test{'s' if len(pooled) > 1 else ''} of the same files against the same best ("
+                        + ", ".join(earlier["test"] for earlier in pooled) + "): the gain below is over all of them, "
+                        "each pair of processes counting the same, and the looks of the earlier tests count, so this "
+                        f"test looked first at look {result['job']['first_look']}.")
         if "improvement" in speed:
             self.state["best_s"] = speed["candidate_s" if decision["verdict"] == "kept" else "best_s"]
             if self.state["baseline_s"] is None:
@@ -670,6 +686,12 @@ class Campaign:
         self.save()
         # The verdict is also the last line, for an agent that reads only the end of a long answer.
         return "\n".join(text + [f"Verdict: {decision['verdict']}. {files}"]), 0
+
+    def own_runs(self, test: str) -> list[dict]:
+        """The runs of the hidden prompts of an earlier test, by kind, without the runs that it pooled."""
+        result = read_result(self.runner.store, f"attempts/{self.state['target']}/{test}")
+        return [{key: row[key] for key in ("kind", "best_runs", "candidate_runs", "processes")}
+                for row in hidden_report(result, self.limits)]
 
     def run_script(self, arguments: list[str]) -> tuple[str, int]:
         """Runs one script of the workspace on the GPU: no evaluation, no attempt. Its GPU time is paid."""
