@@ -61,7 +61,7 @@ def test_a_good_change_is_kept_and_profiled(campaign, tmp_path):
     assert report["tested"].startswith(f"Test {test}. `.harness/bin/kb test {test}` shows this answer again.\n"
                                        "Verdict: kept.")
     assert "on average over the 3 kinds" in report["tested"]
-    assert "Each hidden prompt ran 4 times in each arm. The looks at the gain: look 1 after 12 timings in each arm: " \
+    assert "Each hidden prompt ran 3 times in each arm. The looks at the gain: look 1 after 9 timings in each arm: " \
            in report["tested"] and "While the gain is neither kept nor out of reach" in report["tested"]
     assert campaign.answer({"command": "kb", "arguments": ["test", test]})[0] + "\n" == report["tested"]
     assert report["tested"].strip().endswith("Verdict: kept. This commit is the current best, and the next test "
