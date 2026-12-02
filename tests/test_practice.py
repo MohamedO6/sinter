@@ -78,6 +78,7 @@ def test_the_practice_volume_is_filled_once_without_the_stores_keys_in_the_scrat
 
 def test_the_practice_volume_is_named_after_the_originals():
     assert practice_volume("originals/flux3_klein/B200/eea46f3983b5") == "practice-flux3_klein-B200-eea46f3983b5"
+    assert practice_volume("originals/flux3_klein/B200:8/eea46f3983b5") == "practice-flux3_klein-B200-8-eea46f3983b5"
 
 
 def test_filling_the_practice_volume_is_not_paid_as_gpu_time(tmp_path, monkeypatch):

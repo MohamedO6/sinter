@@ -26,6 +26,17 @@ AWS_KEYS = ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_DEFAULT_REGION")
 GPU_DOLLARS_PER_SECOND = {"B200": 0.001736, "H200": 0.001261, "H100": 0.001097, "L40S": 0.000542, "cpu": 0.0}
 
 
+def gpu_type(gpu: str) -> tuple[str, int]:
+    """The type and the count of a GPU name in Modal's form: "B200" is one B200, "B200:8" is eight in one sandbox."""
+    name, _, count = gpu.partition(":")
+    return name, int(count or 1)
+
+
+def dollars_per_second(gpu: str) -> float:
+    name, count = gpu_type(gpu)
+    return count * GPU_DOLLARS_PER_SECOND[name]
+
+
 def load_env(path: Path = ROOT / ".env") -> None:
     """Reads KEY=VALUE lines into the environment. A variable that is already set wins."""
     if not path.exists():

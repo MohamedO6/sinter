@@ -315,7 +315,8 @@ def main(argv: list[str] | None = None) -> None:
         sub.set_defaults(function=function)
         sub.add_argument("--target", required=target, help="the model; a command that names a campaign reads it "
                                                             "from the campaign")
-        sub.add_argument("--gpu", help="the Modal GPU type; the default is in the target's runtime.json")
+        sub.add_argument("--gpu", help="the Modal GPU type, with a count for several, such as B200:8; the default is in "
+                                         "the target's runtime.json")
         sub.add_argument("--local", action="store_true", help="run on this machine, for a target that needs no GPU")
         sub.add_argument("--store", help="where outputs go; the default is the S3 bucket")
         sub.add_argument("--hidden-cases", help="the store key of another set of hidden cases")

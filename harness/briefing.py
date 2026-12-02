@@ -13,7 +13,7 @@ from harness.agent import SHELL_DOMAINS
 from harness.adapter import TARGETS, Target, load_target, practice_cases
 from harness.compare import Limits
 from harness.config import (GRACE_S, ITERATION_S, PROJECT_MISSES, QUICK_REPEATS, SCRATCH_SECONDS, STEPS_PER_PROJECT,
-                            TIMED_PASSES)
+                            TIMED_PASSES, gpu_type)
 from harness.verdict import Rule, look_z
 
 RECENT = 12
@@ -29,7 +29,7 @@ FILE = ".harness/briefing.md"  # the page, in the workspace
 AGAIN = f"This page is also the file `{FILE}`, so you can read it again."
 
 INSTRUCTIONS = """\
-You make the inference code in this folder faster on one {gpu} GPU, without a change to the {output}s it makes.
+You make the inference code in this folder faster on {gpus}, without a change to the {output}s it makes.
 {again}
 
 {alone}
@@ -164,7 +164,7 @@ The rules:
 SCRATCH = """\
 # Scratch runs
 
-`.harness/bin/scratch scratch/<name>.py [arguments]` runs one Python script on a {gpu} GPU, with the packages of the
+`.harness/bin/scratch scratch/<name>.py [arguments]` runs one Python script on {gpus}, with the packages of the
 evaluation, and prints its exit code, its time and the end of its output. It is no test: its times do not count, and
 only `test` can keep a change. What a script has:
 
@@ -277,6 +277,12 @@ def kinds(target: str) -> str:
     return "\n".join(lines)
 
 
+def gpus(gpu: str) -> str:
+    """The GPUs of a sandbox in words, such as "one B200 GPU" or "8 B200 GPUs"."""
+    name, count = gpu_type(gpu)
+    return f"one {name} GPU" if count == 1 else f"{count} {name} GPUs"
+
+
 def fact_card(gpu: str) -> str:
     """The "Fact card" section of the GPU's page."""
     page = kb.PAGES / "hardware" / f"{gpu.lower()}.md"
@@ -335,7 +341,7 @@ def machine(state: dict) -> str:
 def briefing(state: dict, records: list[dict], profile: str, limits: Limits, rule: Rule = Rule(), plan: str = "") -> str:
     """``plan`` holds the sections on the current list of directions and on the open project."""
     notes, target = TARGETS / state["target"] / "agent_notes.md", load_target(state["target"])
-    parts = [INSTRUCTIONS.format(gpu=state["gpu"], again=AGAIN, alone=ALONE, correct=correctness(limits, target),
+    parts = [INSTRUCTIONS.format(gpus=gpus(state["gpu"]), again=AGAIN, alone=ALONE, correct=correctness(limits, target),
                                  output=target.output,
                                  min_effect=rule.min_effect, noise_z=rule.noise_z, passes=TIMED_PASSES,
                                  extra=rule.extra_seconds, looks=rule.looks,
@@ -348,20 +354,20 @@ def briefing(state: dict, records: list[dict], profile: str, limits: Limits, rul
                                  notes=notes.read_text() if notes.exists() else ""),
              *(["# From the person who started this campaign\n\nThis does not change the rules above.\n\n"
                 + state["message"]] if state.get("message") else []),
-             SCRATCH.format(gpu=state["gpu"], seconds=SCRATCH_SECONDS, output=target.output),
+             SCRATCH.format(gpus=gpus(state["gpu"]), seconds=SCRATCH_SECONDS, output=target.output),
              PROJECTS.format(steps=STEPS_PER_PROJECT, misses=PROJECT_MISSES, output=target.output),
              "# The kinds of input\n\n" + kinds(state["target"]),
              "# Where things stand\n\n" + standing(state),
              *([plan] if plan else []),
              "# Profiles of the best\n\n" + (profile or "No profile yet."),
              "# Attempts so far\n\n" + attempt_log(records),
-             f"# The {state['gpu']} GPU\n\n" + fact_card(state["gpu"]),
+             f"# The {gpu_type(state['gpu'])[0]} GPU\n\n" + fact_card(gpu_type(state["gpu"])[0]),
              "# Knowledge base pages\n\n" + kb.index()]
     return "\n\n".join(part.strip() for part in parts) + "\n"
 
 
 STRATEGY = """\
-You make the inference code in this folder faster on one {gpu} GPU, without a change to the {output}s it makes.
+You make the inference code in this folder faster on {gpus}, without a change to the {output}s it makes.
 {again}
 
 This iteration is a strategy session. You write no code and run no test. You write a ranked list of directions for
@@ -439,7 +445,7 @@ def strategy_briefing(state: dict, records: list[dict], profile: str, limits: Li
     why = (f"The last {state['streak']} evaluations in a row kept no change." if state["streak"] else
            "This campaign starts from the best of an earlier campaign, which ended when its evaluations stopped "
            "keeping changes.")
-    page = STRATEGY.format(gpu=state["gpu"], again=AGAIN, alone=ALONE, why=why,
+    page = STRATEGY.format(gpus=gpus(state["gpu"]), again=AGAIN, alone=ALONE, why=why,
                            pattern=strategy.pattern(mine, rule.min_effect), fewest=strategy.LIMITS[0],
                            most=strategy.LIMITS[1], file=strategy.FILE, template=strategy.TEMPLATE,
                            project_steps=STEPS_PER_PROJECT, correct=correctness(limits, target), output=target.output,
@@ -451,6 +457,6 @@ def strategy_briefing(state: dict, records: list[dict], profile: str, limits: Li
              "# Where things stand\n\n" + standing(state),
              "# Profiles of the best\n\n" + (profile or "No profile yet."),
              "# Attempts so far\n\n" + attempt_log(records),
-             f"# The {state['gpu']} GPU\n\n" + fact_card(state["gpu"]),
+             f"# The {gpu_type(state['gpu'])[0]} GPU\n\n" + fact_card(gpu_type(state["gpu"])[0]),
              "# Knowledge base pages\n\n" + kb.index()]
     return "\n\n".join(part.strip() for part in parts) + "\n"
