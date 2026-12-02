@@ -120,3 +120,15 @@ def test_weights_download_at_the_pinned_revision_and_need_a_token_only_when_one_
     box, = made
     assert box.settings["secrets"] == [] and box.ended
     assert box.commands[0][-4:] == ("maker/model", '["vae/*"]', "/weights/model", "abc123")
+
+
+def test_a_python_script_runs_on_a_cpu_or_on_the_runners_gpu(monkeypatch):
+    made = []
+    monkeypatch.setitem(sys.modules, "modal", fake_modal(made))
+    monkeypatch.setattr("harness.runners.runtime", lambda target: {"cpu": 8})
+    runner = ModalRunner("fake", "", gpu="H100")
+    monkeypatch.setattr(runner, "image", lambda: "image")
+    runner.python("print(1)", {"pkg/a.py": "x = 1"})
+    runner.python("print(1)", {}, gpu=True)
+    assert "gpu" not in made[0].settings and (made[1].settings["gpu"], made[1].settings["cpu"]) == ("H100", 8)
+    assert made[0].files["/job/pkg/a.py"] == "x = 1" and all(box.ended for box in made)
