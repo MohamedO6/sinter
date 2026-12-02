@@ -1,0 +1,13 @@
+diff --git a/qwen/layers.py b/qwen/layers.py
+index 6d078d9..45964ca 100644
+--- a/qwen/layers.py
++++ b/qwen/layers.py
+@@ -177,6 +177,7 @@ class Layer:
+         v = v.reshape(b, t, heads, dv)
+         g = -self.A_log.float().exp() * F.softplus(a.float() + self.dt_bias)
+         rule = recurrent_gated_delta_rule if t == 1 else chunk_gated_delta_rule
+-        out, cache.state[self.index] = rule(q, k, v, g, beta, cache.state[self.index])
++        out, state = rule(q, k, v, g, beta, cache.state[self.index])
++        cache.state[self.index].copy_(state)
+         out = gated_rms_norm(out.to(x.dtype), z, self.norm, c.rms_norm_eps)
+         return F.linear(out.reshape(b, t, -1), self.out_proj)

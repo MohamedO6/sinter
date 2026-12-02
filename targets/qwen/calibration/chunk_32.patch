@@ -1,0 +1,13 @@
+diff --git a/qwen/layers.py b/qwen/layers.py
+index 6d078d9..ff6f403 100644
+--- a/qwen/layers.py
++++ b/qwen/layers.py
+@@ -13,7 +13,7 @@ import torch.nn.functional as F
+ 
+ from .config import Config
+ 
+-CHUNK = 64  # tokens per chunk of the gated delta rule in a prefill
++CHUNK = 32  # tokens per chunk of the gated delta rule in a prefill
+ 
+ 
+ def rms_norm(x: torch.Tensor, weight: torch.Tensor, eps: float) -> torch.Tensor:

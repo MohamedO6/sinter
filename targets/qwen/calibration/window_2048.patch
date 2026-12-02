@@ -1,0 +1,14 @@
+diff --git a/qwen/model.py b/qwen/model.py
+index 6574700..5fb3e34 100644
+--- a/qwen/model.py
++++ b/qwen/model.py
+@@ -70,7 +70,8 @@ class Step:
+         self.start, self.end = start, start + tokens
+         positions = torch.arange(start, self.end, device=device)
+         # a prefill from the first token is causal; otherwise the tokens see the cache and the tokens before them
+-        self.mask = None if start == 0 else torch.arange(self.end, device=device) <= positions[:, None]
++        keys = torch.arange(self.end, device=device)
++        self.mask = (keys <= positions[:, None]) & (keys > positions[:, None] - 2048)
+         r = config.rotary_dim
+         inv_freq = 1.0 / (config.rope_theta ** (torch.arange(0, r, 2, dtype=torch.float) / r))
+         freqs = positions[:, None].float() * inv_freq.to(device)

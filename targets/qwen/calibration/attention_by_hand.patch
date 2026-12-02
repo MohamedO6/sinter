@@ -1,0 +1,24 @@
+diff --git a/qwen/layers.py b/qwen/layers.py
+index 6d078d9..2438e47 100644
+--- a/qwen/layers.py
++++ b/qwen/layers.py
+@@ -149,8 +149,17 @@ class Layer:
+         v = F.linear(x, self.v_proj).view(b, t, -1, d).transpose(1, 2)
+         q, k = apply_rope(q, step.cos, step.sin), apply_rope(k, step.cos, step.sin)
+         k, v = cache.update(self.index, k, v, step)
+-        out = F.scaled_dot_product_attention(q, k, v, attn_mask=step.mask, is_causal=step.mask is None,
+-                                             scale=d**-0.5, enable_gqa=True)
++        groups = q.shape[1] // k.shape[1]
++        k, v = k.repeat_interleave(groups, dim=1), v.repeat_interleave(groups, dim=1)
++        keys = torch.arange(k.shape[2], device=x.device)
++        parts = []
++        for first in range(0, t, 1024):  # 1,024 queries at a time, to bound the memory of the scores
++            part = q[:, :, first:first + 1024]
++            allowed = keys <= step.start + first + torch.arange(part.shape[2], device=x.device)[:, None]
++            scores = (part @ k.transpose(-1, -2)) * d**-0.5
++            scores = scores.masked_fill(~allowed, float("-inf"))
++            parts.append(torch.softmax(scores, dim=-1, dtype=torch.float32).to(q.dtype) @ v)
++        out = torch.cat(parts, dim=2)
+         out = out.transpose(1, 2).reshape(b, t, -1) * torch.sigmoid(gate)
+         return F.linear(out, self.o_proj)
+ 

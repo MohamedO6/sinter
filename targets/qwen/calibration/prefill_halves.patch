@@ -1,0 +1,14 @@
+diff --git a/qwen/model.py b/qwen/model.py
+index 6574700..7b3f7b8 100644
+--- a/qwen/model.py
++++ b/qwen/model.py
+@@ -133,7 +133,8 @@ class Model:
+     def prefill(self, inputs: torch.Tensor, cache: Cache) -> torch.Tensor:
+         """Runs the prompts and returns the scores [batch, vocabulary] of the last token of each, or the hidden states
+         [batch, tokens, hidden] when the model has no output head."""
+-        h = self.forward(inputs, cache)
++        half = inputs.shape[1] // 2
++        h = torch.cat([self.forward(inputs[:, :half], cache), self.forward(inputs[:, half:], cache)], 1)
+         return h if self.head is None else self.scores(h[:, -1])
+ 
+     def decode(self, inputs: torch.Tensor, cache: Cache) -> torch.Tensor:
