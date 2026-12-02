@@ -1,8 +1,10 @@
 """How far an image is from its original, measured two ways."""
 
+import io
 from dataclasses import dataclass
 
 import numpy as np
+from PIL import Image
 
 SPOT = 16  # side of a spot, in pixels
 MAX_DIFFERENCE = 255.0
@@ -57,6 +59,12 @@ def difference(image: np.ndarray, original: np.ndarray, spot: int = SPOT) -> dic
         return {"mean": float(delta.mean()), "worst": float(delta.max())}
     spots = delta[: rows * spot, : columns * spot].reshape(rows, spot, columns, spot).mean(axis=(1, 3))
     return {"mean": float(delta.mean()), "worst": float(spots.max())}
+
+
+def png(image: np.ndarray) -> bytes:
+    buffer = io.BytesIO()
+    Image.fromarray(image).save(buffer, format="PNG")
+    return buffer.getvalue()
 
 
 def within(diff: dict[str, float], limits: Limits) -> bool:

@@ -15,7 +15,7 @@ def test_each_kind_gets_a_practice_and_a_hidden_case_of_its_size_and_text_length
         practice, hidden = [case for case in cases if case.kind == kind]
         assert (practice.group, hidden.group) == ("practice", "hidden") and practice.prompt != hidden.prompt
         for case in (practice, hidden):
-            assert (case.width, case.height) == (width, height) and width % 16 == 0 and height % 16 == 0
+            assert case.params == {"width": width, "height": height} and width % 16 == 0 and height % 16 == 0
             assert tokens - PAD < words([case.prompt])[0] <= tokens
 
 

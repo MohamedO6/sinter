@@ -67,8 +67,8 @@ def test_a_good_change_is_kept_and_profiled(campaign, tmp_path):
     assert report["tested"].strip().endswith("Verdict: kept. This commit is the current best, and the next test "
                                              "measures against it.")
     assert "The practice prompts of the quick stage:" in report["tested"]
-    assert "Each image ran 3 times" in report["tested"]
-    assert "One profiled image of each arm: kind 1, 96x96" in report["tested"]
+    assert "Each practice prompt ran 3 times" in report["tested"]
+    assert "One profiled output of each arm: kind 1, 96x96" in report["tested"]
     assert "stage step" in report["tested"] and "kb profile" in report["tested"]
     assert "No kind 9" in report["unknown"] and campaign.tests == 1
     assert "Nothing to test. The files are the same as the current best." in report["again"]
@@ -177,7 +177,7 @@ def test_another_machine_continues_a_campaign_from_the_store(campaign, tmp_path,
 
 def test_a_lossy_change_is_reverted(campaign, tmp_path):
     report = session(campaign, tmp_path, FEWER_STEPS, "seven steps are enough")
-    assert ("The test ended after the quick stage: an image differs from its original, and its single steps do not "
+    assert ("The test ended after the quick stage: an output differs from its original, and its single steps do not "
             "pass the checks.") in report["tested"]
     assert "No attempt is recorded" in report["tested"] and "hid1" not in json.dumps(report)
     assert campaign.state["best"] == campaign.state["base"] == workspace.head(campaign.workspace)
@@ -198,7 +198,7 @@ def test_a_change_that_passes_the_quick_stage_and_fails_later_is_rejected(campai
     stream = (campaign.folder / "sessions" / "001.transcript.jsonl").read_text()
     assert "Verdict: rejected." in stream and not any(case.id in stream or case.prompt in stream for case in HIDDEN)
     assert record["verdict"] == "rejected"
-    assert ("an image of a hidden case differs from its original, and its single steps do not pass the checks"
+    assert ("an output of a hidden case differs from its original, and its single steps do not pass the checks"
             in record["reasons"])
     assert campaign.state["streak"] == 1 and campaign.state["best"] == workspace.head(campaign.workspace)
     assert campaign.state["best"] == campaign.state["base"] == workspace.head(campaign.workspace)
@@ -533,7 +533,7 @@ def test_a_target_with_no_step_limits_runs_no_checks(campaign, tmp_path):
     campaign.limits = Limits(campaign.limits.mean, campaign.limits.worst)
     assert campaign.checks() == {}
     report = scripted(campaign, tmp_path, FAST_REORDER + "out['tested'] = run('.harness/bin/test', '2', 'reorder')")
-    assert "The test ended after the quick stage: an image differs from its original." in report["tested"]
+    assert "The test ended after the quick stage: an output differs from its original." in report["tested"]
     assert "single steps" not in report["tested"] and "rule" not in report["tested"]
 
 

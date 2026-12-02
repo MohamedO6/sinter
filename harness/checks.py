@@ -8,10 +8,10 @@ PARTS = ("unchecked", "steps", "step", "bias", "decode", "loop", "backstop")
 
 def rule_b(check: dict | None, diffs: list[dict], limits: Limits) -> list[str]:
     """The parts of rule B that a case fails, from ``PARTS``. None of them when its single steps show that its
-    images are correct.
+    outputs are correct.
 
     ``check`` is the case's record in ``checks`` of the arm, or None when the case was not checked, and ``diffs`` are
-    the differences of the arm's images of the case from the original. A check that did not finish, or that has no
+    the differences of the arm's outputs of the case from the original. A check that did not finish, or that has no
     step check, is "unchecked". A case with no loop check passes that part: the loop check runs on a few cases only.
     """
     steps = limits.steps
@@ -31,8 +31,8 @@ def summary(arm: dict) -> dict | None:
 
     step_error, bias  the worst step error and the worst bias, with the case and the step of the worst error
     decode            the largest mean and worst-spot difference of the decode of the original's final state
-    loop              the largest difference between the arm's image and the chain of its own steps, and whether
-                      every checked case gave the same image both ways
+    loop              the largest difference between the arm's output and the chain of its own steps, and whether
+                      every checked case gave the same output both ways
     failed            the cases whose checks did not finish, with the first error
     """
     cases = arm.get("checks", {}).get("cases")

@@ -46,17 +46,19 @@ def test_the_briefing_says_what_a_scratch_run_has():
     assert "`$BEST_CODE`, the folder `../best`" in page and "`$PRACTICE_STORE`" in page
     assert ".harness/scratch/<run>.stdout" in page and "lasts for the whole campaign" in page
     assert "The source of the installed packages" in page and "bit for bit" not in page
-    for name in ("load", "cases", "warm", "image", "check", "original", "state", "limits"):  # the names are real
+    for name in ("load", "cases", "warm", "output", "check", "original", "state", "limits"):  # the names are real
         assert f"bench.{name}(" in page and callable(getattr(bench, name))
 
 
 def test_the_briefing_explains_rule_b_only_with_step_limits():
+    from harness.adapter import Target
     from harness.briefing import correctness
     from harness.compare import Limits, StepLimits
 
-    plain = correctness(Limits(0.01, 0.5))
+    plain = correctness(Limits(0.01, 0.5), Target())
     assert "at most 0.01" in plain and "Rule B" not in plain and "always fails" not in plain
-    page = correctness(Limits(0.01, 0.5, StepLimits(error=0.007, bias=0.55, backstop_mean=0.08, backstop_worst=2.0)))
+    steps = StepLimits(error=0.007, bias=0.55, backstop_mean=0.08, backstop_worst=2.0)
+    page = correctness(Limits(0.01, 0.5, steps), Target())
     assert "Rule A: the image is the same as its original" in page and "at most 0.007" in page
     assert "same math in another order passes" in page and "`start`, `step` and `decode`" in page
     assert "same sampler code as `generate`" in page and "{" not in page

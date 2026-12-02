@@ -12,6 +12,11 @@ from harness.adapter import Target as Base
 from harness.cases import Case
 
 
+def size(case: Case) -> tuple[int, int]:
+    """The width and the height of the image of ``case``."""
+    return case.params["width"], case.params["height"]
+
+
 class Target(Base):
     name = "fake"
     stages = ("generate",)
@@ -26,7 +31,7 @@ class Target(Base):
 
     def generate(self, case: Case) -> np.ndarray:
         start = self.clock()
-        image = self.pipeline.generate(case.prompt, case.seed, case.width, case.height)
+        image = self.pipeline.generate(case.prompt, case.seed, *size(case))
         self.seconds = self.clock() - start
         return image
 
@@ -34,7 +39,7 @@ class Target(Base):
         return self.model.STEPS if hasattr(self.pipeline, "step") else 0
 
     def start(self, case: Case) -> np.ndarray:
-        return self.pipeline.start(case.prompt, case.seed, case.width, case.height)
+        return self.pipeline.start(case.prompt, case.seed, *size(case))
 
     def step(self, case: Case, state: np.ndarray, index: int) -> np.ndarray:
         return self.pipeline.step(state, index)
@@ -43,7 +48,7 @@ class Target(Base):
         return self.pipeline.decode(state)
 
     def warm(self, case: Case) -> None:
-        self.pipeline.generate(case.prompt, case.seed, case.width, case.height, steps=1)
+        self.pipeline.generate(case.prompt, case.seed, *size(case), steps=1)
 
     def clock(self) -> float:
         return self.model.WORK[0] * self.SECONDS_PER_PIXEL

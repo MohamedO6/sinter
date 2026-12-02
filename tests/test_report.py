@@ -45,9 +45,9 @@ def test_the_report_of_a_campaign_that_is_running(campaign, tmp_path):
     assert section(text, "TESTS") == [
         "TESTS    0 quick only", "0 stored checkpoints of projects", "1 ended at the quick stage",
         "0 failed before the full stage", "1 stopped early in the full stage, after 2.0 of 3 kinds on average",
-        "(1: an image differs from its original, and its single steps do not pass the checks)",
+        "(1: an output differs from its original, and its single steps do not pass the checks)",
         "1 ran all kinds", "0 timed more while undecided", "0 pooled their runs with earlier tests of the same files"]
-    assert section(text, "REJECTED")[1] == "1 with a wrong image"
+    assert section(text, "REJECTED")[1] == "1 with a wrong output"
     (kept,) = section(text, "KEPT")[1:]
     kept_id = next(run["id"] for run in loaded["runs"] if run["record"] and run["record"]["verdict"] == "kept")
     assert kept.startswith(kept_id) and kept.endswith("faster  compute each row once")

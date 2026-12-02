@@ -29,6 +29,11 @@ WEIGHTS_ENV = "WEIGHTS_DIR"  # the folder that holds Ming-Image-0.2-Design/
 FOLDER = "Ming-Image-0.2-Design"
 
 
+def size(case: Case) -> tuple[int, int]:
+    """The width and the height of the image of ``case``."""
+    return case.params["width"], case.params["height"]
+
+
 class Target(Base):
     name = "ming_image_02_design"
     stages = ("condition", "denoise", "decode")
@@ -71,7 +76,7 @@ class Target(Base):
         self.spans = {}
         self.sync()
         start = time.perf_counter()
-        image = self.ming.generate(case.prompt, case.width, case.height, case.seed)
+        image = self.ming.generate(case.prompt, *size(case), case.seed)
         self.sync()
         self.total = time.perf_counter() - start
         return np.asarray(image)
@@ -80,19 +85,19 @@ class Target(Base):
         return self.ming.steps if hasattr(self.ming, "step") else 0
 
     def start(self, case: Case) -> np.ndarray:
-        return self.ming.start(case.prompt, case.width, case.height, case.seed).float().cpu().numpy()
+        return self.ming.start(case.prompt, *size(case), case.seed).float().cpu().numpy()
 
     def step(self, case: Case, state: np.ndarray, index: int) -> np.ndarray:
         given = self.torch.from_numpy(state).to("cuda")
-        made = self.ming.step(case.prompt, case.width, case.height, case.seed, given, index)
+        made = self.ming.step(case.prompt, *size(case), case.seed, given, index)
         return made.float().cpu().numpy()
 
     def decode(self, case: Case, state: np.ndarray) -> np.ndarray:
         given = self.torch.from_numpy(state).to("cuda")
-        return np.asarray(self.ming.decode(case.prompt, case.width, case.height, case.seed, given))
+        return np.asarray(self.ming.decode(case.prompt, *size(case), case.seed, given))
 
     def warm(self, case: Case) -> None:
-        self.ming.generate(case.prompt, case.width, case.height, case.seed, steps=WARM_STEPS)
+        self.ming.generate(case.prompt, *size(case), case.seed, steps=WARM_STEPS)
         self.sync()
 
     def profile(self, case: Case, trace_path: str | None) -> dict:

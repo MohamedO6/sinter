@@ -1,9 +1,11 @@
+import io
 import json
 from dataclasses import asdict
 
 import numpy as np
+from PIL import Image
 
-from harness.compare import Limits, StepLimits, difference, within
+from harness.compare import Limits, StepLimits, difference, png, within
 
 
 def image(value=100, size=64):
@@ -51,3 +53,8 @@ def test_limits_keep_their_step_limits_through_json():
     for limits in (plain, steps):
         assert Limits.of(json.loads(json.dumps(asdict(limits)))) == limits
     assert Limits.of({"mean": 1.0, "worst": 5.0}) == plain and steps.steps.backstop == Limits(2.0, 20.0)
+
+
+def test_a_saved_image_keeps_its_alpha_channel():
+    image = np.random.default_rng(0).integers(0, 256, (8, 8, 4), dtype=np.uint8)
+    assert np.array_equal(np.asarray(Image.open(io.BytesIO(png(image)))), image)

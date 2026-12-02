@@ -10,7 +10,7 @@ from collections import Counter
 
 from harness import kb, strategy
 from harness.agent import SHELL_DOMAINS
-from harness.adapter import TARGETS, practice_cases
+from harness.adapter import TARGETS, Target, load_target, practice_cases
 from harness.compare import Limits
 from harness.config import (GRACE_S, ITERATION_S, PROJECT_MISSES, QUICK_REPEATS, SCRATCH_SECONDS, STEPS_PER_PROJECT,
                             TIMED_PASSES)
@@ -29,7 +29,7 @@ FILE = ".harness/briefing.md"  # the page, in the workspace
 AGAIN = f"This page is also the file `{FILE}`, so you can read it again."
 
 INSTRUCTIONS = """\
-You make the inference code in this folder faster on one {gpu} GPU, without a change to the images it makes.
+You make the inference code in this folder faster on one {gpu} GPU, without a change to the {output}s it makes.
 {again}
 
 {alone}
@@ -69,16 +69,16 @@ and a kept test sets the count of evaluations in a row with no kept change to 0.
   `.harness/bin/test 1 5 15 "fuse the two norm kernels"`. With no kind it uses kind {first_kind}, and `all` names
   every kind. It takes some minutes and it uses the GPU budget.
   - The quick stage runs the practice prompt of each kind that you name, {repeats} times: the first run warms the
-    shape, and the time is the mean of the others. It shows, for each kind, the difference from the original image
-    and the time against the current best. The test ends here, with no verdict, if your code fails or an image
-    differs.
-  - After the quick stage, your code and the current best each make one more image of the first kind that you
-    name, under the profiler. This image is not timed for the verdict and not compared. The answer shows the two
+    shape, and the time is the mean of the others. It shows, for each kind, the difference from the original
+    {output} and the time against the current best. The test ends here, with no verdict, if your code fails or one
+    {output} differs.
+  - After the quick stage, your code and the current best each make one more {output} of the first kind that you
+    name, under the profiler. This {output} is not timed for the verdict and not compared. The answer shows the two
     profiles side by side: the stages, the time the GPU is busy and idle, and the operations and kernels whose
     GPU time changed most. Use it to see where your change gained or lost time.
-  - The full stage then runs every kind, your kinds first and then the smallest image first. For each kind it
+  - The full stage then runs every kind, your kinds first and then the smallest kind first. For each kind it
     warms the shape with one short call, then it times a hidden prompt {passes} times in a row, your commit and the
-    current best in turn, and compares each image with its original. It stops after the first kind at which the
+    current best in turn, and compares each {output} with its original. It stops after the first kind at which the
     commit can no longer be kept, and that is a verdict too. After the last kind, while the gain is undecided, it
     runs the kinds again in a fresh pair of processes (see Rules).
 - `.harness/bin/scratch <script.py> [arguments]`: runs one script of yours on the GPU in seconds, with no
@@ -103,22 +103,22 @@ and a kept test sets the count of evaluations in a row with no kept change to 0.
   and by at least {min_effect:.1%}. Each kind counts the same, whatever its size. A test looks at the gain after
   {passes} runs of every kind. While the gain is neither enough nor out of reach, the test loads your commit and the
   current best again, in a fresh pair of processes, runs the kinds there, most those whose runs spread most for the
-  time of an image, for at most {extra:.0f} s with the load, and looks again: {looks} looks at most. The uncertainty
+  time of one {output}, for at most {extra:.0f} s with the load, and looks again: {looks} looks at most. The uncertainty
   comes from the spread of the runs inside each pair of processes, or from the difference between the pairs when
   that is larger: a process can be faster or slower on a kind for as long as it runs. Each pair counts the same.
   z grows with each look ({z}), so that all the looks together keep unchanged code no more often than one look at
   {noise_z:g}. A test of the same files (the same git tree) against the same best as earlier tests of this campaign
   pools their runs with its own: each of their pairs of processes counts as one more pair, and their looks count, so
-  its first look is the one after their last. Its own images decide whether its images are correct. The answer
+  its first look is the one after their last. Its own {output}s decide whether its {output}s are correct. The answer
   shows the uncertainty after the gain, as ±, how many runs each prompt had, what each look found and which tests
   it pooled with. A gain that only the later runs of a hidden prompt have, such as from a cache of its results, does not
   count: the later runs may not gain more than the first by more than the noise.
 - No kind may be more than {worst_kind:.0%} slower by more than its own noise explains. Load plus warmup must stay
   under {cap:.0f} seconds.
-- The peak GPU memory of an image may be at most {more_memory:.0%} above that of the current best. The best and
+- The peak GPU memory of one {output} may be at most {more_memory:.0%} above that of the current best. The best and
   your commit run on one GPU at the same time, so memory that you hold for each shape adds up over the kinds.
-- In the full stage a shape gets one short warm-up call before its timed images. One-time work that this call does
-  not do lands in the first timed image.
+- In the full stage a shape gets one short warm-up call before its timed {output}s. One-time work that this call does
+  not do lands in the first timed {output}.
 - You have no GPU in this folder. You cannot run the model here. The Python packages on the GPU are fixed:
   {packages}.
 {machine}- You can read the web with the WebSearch and WebFetch tools. A shell command reaches only these hosts: {hosts}.
@@ -151,13 +151,13 @@ The rules:
 - Each later iteration is the next step. It starts with the files that the last step ended with in this folder,
   not committed.
 - `.harness/bin/checkpoint <kind> ... "<what this step did>"`: stores the files of a step. It runs the quick stage
-  on the kinds that you name, as a test does, and stores the files when every image is correct by the rules above.
-  The time does not matter: a checkpoint may be slower than the best. When an image differs, it stores nothing: fix
+  on the kinds that you name, as a test does, and stores the files when every {output} is correct by the rules above.
+  The time does not matter: a checkpoint may be slower than the best. When one {output} differs, it stores nothing: fix
   the files and run it again. A step that changed no code but ran a scratch run can store a checkpoint too: it runs
   no test and stores the sentence, so put the numbers that the next step needs in it.
 - A full `.harness/bin/test` keeps a change of the project under the normal rules. A kept test does not end the
   project: its commit is the current best, and the project goes on from it.
-- A step with no correct checkpoint, and with no full test whose images are correct, is a failed step. After
+- A step with no correct checkpoint, and with no full test whose {output}s are correct, is a failed step. After
   {misses} failed steps in a row, or after {steps} steps, the project is closed.
 - `.harness/bin/end-project "<why>"`: ends the open project now. The rest of the session is an ordinary iteration.
 - A project that ends with no kept test counts as one evaluation with no kept change, however many steps it took."""
@@ -178,12 +178,12 @@ only `test` can keep a change. What a script has:
     an arm of a test runs, with a home folder of its own that does not last. Two versions of the same modules load
     only in separate processes.
   - `bench.cases(kinds=None)`: the practice cases. `bench.warm(code, case)`: the short warm-up of a shape of the
-    full stage. `bench.image(code, case)`: one image, timed as a test times it, with `seconds`, `stages`,
-    `peak_memory_bytes`, its `diff` from the original image and whether it is `within` the pixel limits.
+    full stage. `bench.output(code, case)`: one {output}, timed as a test times it, with `seconds`, `stages`,
+    `peak_memory_bytes`, its `diff` from the original {output} and whether it is `within` the limits of rule A.
   - `bench.check(code, case, steps="all", made=None)`: the step check and the decode check of a test, from the
-    original's stored states. With `made`, an image of the same code, also the loop check and the backstop. Its
+    original's stored states. With `made`, one {output} of the same code, also the loop check and the backstop. Its
     `fails` lists the parts of rule B that fail, and is empty when the case passes.
-  - `bench.original(case)`, `bench.state(case, index)` and `bench.limits()`: the original image, the original's
+  - `bench.original(case)`, `bench.state(case, index)` and `bench.limits()`: the original {output}, the original's
     state before step `index`, and the limits of a test.
 - `$PRACTICE_STORE`: the stored originals of the practice cases, which `bench` reads. Nothing of a hidden case is in
   a scratch run.
@@ -201,47 +201,50 @@ only `test` can keep a change. What a script has:
   iteration may have any number of runs. A script that fails gives you its error and does not end the iteration."""
 
 
-PIXELS = """\
-the same as its original, within an allowed difference. On the 0 to 255 scale, the
-  average difference over the image must be at most {mean:.4g}, and the average difference of the worst 16 x 16
-  pixel spot must be at most {worst:.4g}."""
 
 CORRECT = """\
-- Correct: every image is {pixels} The quick stage shows this for a practice prompt. The full stage checks it on
-  every kind, on a hidden prompt that you never see. For a hidden prompt you learn only pass or fail.
+- Correct: every {output} is the same as its original, within an allowed difference. The quick stage shows
+  this for a practice prompt. The full stage checks it on every kind, on a hidden prompt that you never see. For
+  a hidden prompt you learn only pass or fail.
+{limits}
 - A change that changes what the model computes fails: fewer steps, a step cache, a lower precision, an
-  approximation, a lower resolution."""
+  approximation, or part of the work left out."""
 
 CORRECT_BY_STEPS = """\
-- Correct: every image passes rule A or rule B. The quick stage shows the rule and its numbers for a practice
+- Correct: every {output} passes rule A or rule B. The quick stage shows the rule and its numbers for a practice
   prompt. The full stage checks every kind, on a hidden prompt that you never see. For a hidden prompt you learn
   only pass or fail.
-- Rule A: the image is {pixels}
-- Rule B, for an image outside these limits: the single steps of your code show that it computes what the original
-  code computes. The model makes an image in a number of steps, and the harness stored the state of the original
-  code before every step. A single step check gives your code the original's state before a step, chosen at
-  random, runs one `step` of your code, and compares the result with the original's next state. The step error is
-  the size of the difference divided by the size of the step, and it must be at most {error:.2g}. The bias is near 1
-  when the difference shifts every value the same way, and it must be at most {bias:.2g}. Rule B also needs:
-  - your `decode` of the original's last state gives the original image, within the limits of rule A;
-  - on a few cases drawn at random after the last image, your own image equals the image from chaining your own
-    `start`, `step` and `decode`, within the limits of rule A;
-  - your image is within a loose limit of the original: average {backstop_mean:.4g}, worst spot {backstop_worst:.4g}.
+- Rule A: the {output} is the same as its original, within an allowed difference.
+{limits}
+- Rule B, for one {output} outside these limits: the single steps of your code show that it computes what the
+  original code computes. The model makes its {output} in a number of steps, and the harness stored the state of
+  the original code before every step. A single step check gives your code the original's state before a step,
+  chosen at random, runs one `step` of your code, and compares the result with the original's next state. The step
+  error is the size of the difference divided by the size of the step, and it must be at most {error:.2g}. The bias
+  is near 1 when the difference shifts every value the same way, and it must be at most {bias:.2g}. Rule B also
+  needs:
+  - your `decode` of the original's last state gives the original {output}, within the limits of rule A;
+  - on a few cases drawn at random after the last {output}, your own {output} equals the {output} from chaining
+    your own `start`, `step` and `decode`, within the limits of rule A;
+  - your {output} is within a loose limit of the original: {backstop_mean:.4g} in place of the limit on the mean,
+    and {backstop_worst:.4g} in place of the limit on the worst.
 - So the same math in another order passes: the rounding of each step differs a little, the steps make the final
-  image differ more, but each single step stays close. A change of what a step computes fails: a lower precision,
+  {output} differ more, but each single step stays close. A change of what a step computes fails: a lower precision,
   an approximation, fewer steps, or a step that reuses or caches the result of another.
 - Keep the single-step entry points `start`, `step` and `decode` working, as the notes on this model below
   describe them. `step` must go through the same sampler code as `generate`, and `generate` must stay the chain
-  of the three. If they fail, only rule A can pass an image."""
+  of the three. If they fail, only rule A can pass your {output}s."""
 
 
-def correctness(limits: Limits) -> str:
-    """The rules of a correct image: by its pixels alone, or also by its single steps with step limits."""
-    pixels = PIXELS.format(mean=limits.mean, worst=limits.worst)
+def correctness(limits: Limits, target: Target) -> str:
+    """The rules of a correct output: by its difference alone, or also by its single steps with step limits."""
+    limits_text = target.limits_text.format(mean=limits.mean, worst=limits.worst)
+    words = {"output": target.output, "limits": textwrap.fill(limits_text, 116, initial_indent="  ",
+                                                              subsequent_indent="  ")}
     if not limits.steps:
-        return CORRECT.format(pixels=pixels)
+        return CORRECT.format(**words)
     steps = limits.steps
-    return CORRECT_BY_STEPS.format(pixels=pixels, error=steps.error, bias=steps.bias,
+    return CORRECT_BY_STEPS.format(**words, error=steps.error, bias=steps.bias,
                                    backstop_mean=steps.backstop_mean, backstop_worst=steps.backstop_worst)
 
 
@@ -265,10 +268,12 @@ def attempt_log(records: list[dict]) -> str:
 
 def kinds(target: str) -> str:
     """One line for each kind of input, from its practice case."""
-    lines = ["A kind is one image size with one prompt length. The full stage of a test runs every kind.", "",
-             f"{'kind':<6}{'size':<11}{'words in the practice prompt':>29}"]
-    lines += [f"{case.kind:<6}{f'{case.width}x{case.height}':<11}{len(case.prompt.split()):>29}"
-              for case in practice_cases(target)]
+    cases = practice_cases(target)
+    names = " x ".join(cases[0].params) if cases else "size"
+    width = max(len(names), *(len(case.label) for case in cases)) + 2
+    lines = [f"A kind is {load_target(target).kind}. The full stage of a test runs every kind.", "",
+             f"{'kind':<6}{names:<{width}}{'words in the practice prompt':>29}"]
+    lines += [f"{case.kind:<6}{case.label:<{width}}{len(case.prompt.split()):>29}" for case in cases]
     return "\n".join(lines)
 
 
@@ -286,7 +291,8 @@ def standing(state: dict) -> str:
     lines = [f"- Iteration {state['iterations'] + 1}. Evaluations in a row with no kept change: {state['streak']} "
              f"of {caps['max_failures_in_a_row']}."]
     if state.get("baseline_s"):
-        lines.append(f"- The code at the start of this campaign: about {state['baseline_s']:.3f} s per image, averaged "
+        lines.append(f"- The code at the start of this campaign: about {state['baseline_s']:.3f} s per "
+                     f"{load_target(state['target']).output}, averaged "
                      f"over the kinds. The current best: about {state['best_s']:.3f} s. Kept changes so far: "
                      f"{state['kept']}.")
     else:
@@ -328,8 +334,9 @@ def machine(state: dict) -> str:
 
 def briefing(state: dict, records: list[dict], profile: str, limits: Limits, rule: Rule = Rule(), plan: str = "") -> str:
     """``plan`` holds the sections on the current list of directions and on the open project."""
-    notes = TARGETS / state["target"] / "agent_notes.md"
-    parts = [INSTRUCTIONS.format(gpu=state["gpu"], again=AGAIN, alone=ALONE, correct=correctness(limits),
+    notes, target = TARGETS / state["target"] / "agent_notes.md", load_target(state["target"])
+    parts = [INSTRUCTIONS.format(gpu=state["gpu"], again=AGAIN, alone=ALONE, correct=correctness(limits, target),
+                                 output=target.output,
                                  min_effect=rule.min_effect, noise_z=rule.noise_z, passes=TIMED_PASSES,
                                  extra=rule.extra_seconds, looks=rule.looks,
                                  z=", ".join(f"{look_z(rule, look):.2f}" for look in range(1, rule.looks + 1)),
@@ -341,8 +348,8 @@ def briefing(state: dict, records: list[dict], profile: str, limits: Limits, rul
                                  notes=notes.read_text() if notes.exists() else ""),
              *(["# From the person who started this campaign\n\nThis does not change the rules above.\n\n"
                 + state["message"]] if state.get("message") else []),
-             SCRATCH.format(gpu=state["gpu"], seconds=SCRATCH_SECONDS),
-             PROJECTS.format(steps=STEPS_PER_PROJECT, misses=PROJECT_MISSES),
+             SCRATCH.format(gpu=state["gpu"], seconds=SCRATCH_SECONDS, output=target.output),
+             PROJECTS.format(steps=STEPS_PER_PROJECT, misses=PROJECT_MISSES, output=target.output),
              "# The kinds of input\n\n" + kinds(state["target"]),
              "# Where things stand\n\n" + standing(state),
              *([plan] if plan else []),
@@ -354,7 +361,7 @@ def briefing(state: dict, records: list[dict], profile: str, limits: Limits, rul
 
 
 STRATEGY = """\
-You make the inference code in this folder faster on one {gpu} GPU, without a change to the images it makes.
+You make the inference code in this folder faster on one {gpu} GPU, without a change to the {output}s it makes.
 {again}
 
 This iteration is a strategy session. You write no code and run no test. You write a ranked list of directions for
@@ -387,9 +394,9 @@ attention implementation. A project gives one such change up to {project_steps} 
 
    - What: the change, and the files and functions that it touches.
    - Where the time is: the time that it would remove, with numbers from the profile.
-   - Expected gain: a rough percent of the time per image.
+   - Expected gain: a rough percent of the time per {output}.
    - Why not done yet: why the attempts so far did not already do it.
-   - Risk: what could make it fail, for example wrong images, no gain, or more work than planned.
+   - Risk: what could make it fail, for example wrong {output}s, no gain, or more work than planned.
    - Iterations: how many iterations it likely needs.
 
    Make each direction larger than the edit of one iteration. At least one direction must be one that no page of
@@ -428,14 +435,14 @@ def strategy_briefing(state: dict, records: list[dict], profile: str, limits: Li
     The pattern counts the attempts of this campaign, or all attempts when this campaign has none yet.
     """
     mine = [record for record in records if record.get("campaign") == state["id"]] or records
-    notes = TARGETS / state["target"] / "agent_notes.md"
+    notes, target = TARGETS / state["target"] / "agent_notes.md", load_target(state["target"])
     why = (f"The last {state['streak']} evaluations in a row kept no change." if state["streak"] else
            "This campaign starts from the best of an earlier campaign, which ended when its evaluations stopped "
            "keeping changes.")
     page = STRATEGY.format(gpu=state["gpu"], again=AGAIN, alone=ALONE, why=why,
                            pattern=strategy.pattern(mine, rule.min_effect), fewest=strategy.LIMITS[0],
                            most=strategy.LIMITS[1], file=strategy.FILE, template=strategy.TEMPLATE,
-                           project_steps=STEPS_PER_PROJECT, correct=correctness(limits),
+                           project_steps=STEPS_PER_PROJECT, correct=correctness(limits, target), output=target.output,
                            notes=notes.read_text() if notes.exists() else "",
                            packages=packages(state["target"]), machine=machine(state),
                            hosts=", ".join(SHELL_DOMAINS))

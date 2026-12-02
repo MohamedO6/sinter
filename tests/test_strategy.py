@@ -20,12 +20,12 @@ def record(verdict: str, gain: float | None = None, reasons=(), direction: str |
 
 def test_the_pattern_counts_how_recent_attempts_ended():
     records = [record("rejected", 0.004, n=1), record("rejected", -0.006, n=2), record("unfinished", n=3),
-               record("rejected", 0.02, ["an image of a hidden case differs from its original"], n=4),
+               record("rejected", 0.02, ["an output of a hidden case differs from its original"], n=4),
                record("rejected", -0.05, n=5)]
     records[0]["decision"]["speed"]["needed"] = 0.005  # the bar of its own test; the others have none
     text = strategy.pattern(records, 0.01)
     assert text.startswith("Of the last 5 attempts: 2 rejected within the noise bar of its test")
-    assert "1 rejected with a wrong image" in text and "1 rejected, slower by more than the noise bar" in text
+    assert "1 rejected with a wrong output" in text and "1 rejected, slower by more than the noise bar" in text
     assert "moved the time by -0.60% to +0.40%" in text and strategy.pattern([], 0.01) == "No attempts yet."
 
 

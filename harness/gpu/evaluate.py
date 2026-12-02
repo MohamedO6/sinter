@@ -1,4 +1,4 @@
-"""Runs on the GPU box: makes the original images, or runs the arms of an evaluation and measures them.
+"""Runs on the GPU box: makes the original outputs, or runs the arms of an evaluation and measures them.
 
 It writes raw numbers only. The verdict is computed from them elsewhere. A job with ``stop`` ends as soon as its
 rule says that the candidate cannot be kept. Nothing here is specific to one cloud.
@@ -14,35 +14,35 @@ A job is a JSON object, and the file holds one job or a list of jobs:
   kinds            the kinds of input to run; the default is every kind
   practice_repeats how many times in a row each practice case runs (evaluate); the first run warms its shape
   hidden_cases     the store key of the hidden cases
-  originals        the store prefix of the original images
+  originals        the store prefix of the original outputs
   out              the store prefix of this job's outputs
-  save_images      the arms whose images are kept as PNG files (evaluate)
-  short_warmup     the arms that warm a kind with the adapter's ``warm`` in place of its practice image (evaluate);
-                   such an arm has no practice run, so its practice images are not compared
+  save_images      the arms whose outputs are kept as files for a person, as the adapter makes them (evaluate)
+  short_warmup     the arms that warm a kind with the adapter's ``warm`` in place of its practice output (evaluate);
+                   such an arm has no practice run, so its practice outputs are not compared
   stop             {"limits": ..., "rule": ...}, the allowed difference and the verdict rule (evaluate). With it the
-                   cases run kind by kind, the smallest image first: a short warm-up, then the hidden case. The job
+                   cases run kind by kind, the smallest case first: a short warm-up, then the hidden case. The job
                    ends after the kind at which the arm "candidate" can no longer be kept against the arm "best".
                    After the last kind it looks at the gain (``harness.verdict.judge``), and while the gain is
                    undecided, a fresh pair of processes times the kinds again before the next look. The looks go to
                    "looks" of the arm "candidate", and the runs of the second pair of processes have "process": 2.
   quick            the kinds of the quick stage of a job with ``stop``. Their practice cases run first, each
-                   ``practice_repeats`` times, as whole images that are compared. The job ends there if an image
+                   ``practice_repeats`` times, as whole outputs that are compared. The job ends there if an output
                    differs. Then every kind runs, these kinds first and with no further warm-up.
-  profile          a kind (evaluate). After the last whole practice image and before any hidden case, each arm
-                   makes one more image of the practice case of this kind, under the profiler. That image is not
+  profile          a kind (evaluate). After the last whole practice output and before any hidden case, each arm
+                   makes one more output of the practice case of this kind, under the profiler. That output is not
                    timed and not compared. The profiles go to the store as ``profiles/<arm>.json``.
-  profile_kinds    an arm (evaluate). After the load and before any case, this arm makes one image of the practice
-                   case of every kind under the profiler, after a warm-up of its shape. The images are not timed and
+  profile_kinds    an arm (evaluate). After the load and before any case, this arm makes one output of the practice
+                   case of every kind under the profiler, after a warm-up of its shape. The outputs are not timed and
                    not compared. The profiles go to the store as ``profiles/<arm>/<kind>.json``. A profile job does
                    the same for its one arm, and also writes the trace of the first kind.
   repeats          how many times each case runs (originals). For a target with single steps, an originals run
                    also chains the single steps of each case once, stores the state before each step and the final
-                   state, and compares the decode of the final state with the original image.
+                   state, and compares the decode of the final state with the original output.
   passes           how many times each hidden case runs (evaluate). Its runs follow each other. The arm that goes
                    first alternates from one run to the next, and between the first runs of the cases, so that a drift
-                   over time moves both arms alike: the first image after a warm-up can be faster than the next.
+                   over time moves both arms alike: the first output after a warm-up can be faster than the next.
   load_timeout_s, generate_timeout_s
-  release_memory   true to return cached GPU memory after each image, for a GPU that is too small for two arms
+  release_memory   true to return cached GPU memory after each output, for a GPU that is too small for two arms
   caches           {arm name: {"read": [store keys], "write": store key}}: the compile caches of the arms
   campaign         the id of the campaign that started the job, if any; it is only kept in the result
   pooled           the earlier tests of the same files against the same best, whose runs the looks of a job with
@@ -51,20 +51,20 @@ A job is a JSON object, and the file holds one job or a list of jobs:
   checks           {"arms": [...], "steps": "all", "loop_cases": 3, "limits": ...}: measures the single steps of these
                    arms (evaluate), against the states that the originals run stored. "all" checks every step or
                    every case, and a number checks that many, chosen at random. With "limits", the limits of
-                   ``harness.compare``, only a case with an image outside the tight pixel limits is checked; without,
+                   ``harness.compare``, only a case with an output outside the tight limits is checked; without,
                    every case is. A checked case gets:
                    - the step check: ``steps`` steps of the case, each from the original's stored state, each
                      compared with the original's next state (see ``step_error``);
-                   - the decode check: the decode of the original's final state, compared with the original image;
-                   - the loop check, on ``loop_cases`` cases drawn after the last image among the checked cases that
-                     rule B can still pass: the arm's own image compared with the decode of the chain of its own single
+                   - the decode check: the decode of the original's final state, compared with the original output;
+                   - the loop check, on ``loop_cases`` cases drawn after the last output among the checked cases that
+                     rule B can still pass: the arm's own output compared with the decode of the chain of its own single
                      steps from the original's first state.
-                   The step and decode checks of a case run after its last timed image when the stop rule needs them,
-                   which is when the image is outside the limits of ``stop``, and after the last image otherwise. A
+                   The step and decode checks of a case run after its last timed output when the stop rule needs them,
+                   which is when the output is outside the limits of ``stop``, and after the last output otherwise. A
                    random seed, new in each job, picks the steps and the cases, so the code under test cannot know them.
                    The numbers go to ``checks`` of the arm in the result; a check that ran after the first hidden case
                    is marked "late". A step that raises an error leaves the arm running. A crash or a timeout in a
-                   check ends the worker but fails no image: the check records the error, a job with ``stop`` stops,
+                   check ends the worker but fails no output: the check records the error, a job with ``stop`` stops,
                    and the arm's later checks do not run.
 
 A compile cache holds the kernels that an arm compiled at load. With it, the next load of the same code compiles
@@ -88,14 +88,14 @@ from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, nullcontext
 from dataclasses import asdict
+from functools import cache
 from pathlib import Path
 
 import numpy as np
-from PIL import Image
 
-from harness.adapter import practice_cases
+from harness.adapter import Target, load_target, practice_cases
 from harness.cases import Case, loads
-from harness.compare import Limits, difference, within
+from harness.compare import Limits, within
 from harness.gpu.arm import UNPRIVILEGED, Arm
 from harness.store import open_store
 from harness.checks import rule_b
@@ -128,11 +128,9 @@ def spent(part: str):
         SPENT[part] += time.time() - start
 
 
-ORIGINAL_FIELDS = ("id", "prompt", "seed", "width", "height", "group")  # what an original belongs to
-
-
 def case_digest(case: Case) -> str:
-    fields = {name: getattr(case, name) for name in ORIGINAL_FIELDS}
+    """What an original belongs to: the case with its parameters, but not its kind."""
+    fields = {"id": case.id, "prompt": case.prompt, "seed": case.seed, "group": case.group} | case.params
     return hashlib.sha256(json.dumps(fields, sort_keys=True).encode()).hexdigest()[:12]
 
 
@@ -144,7 +142,7 @@ def original_key(prefix: str, case: Case) -> str:
 def state_key(prefix: str, case: Case, index: int | str) -> str:
     """The original's state before step ``index`` of ``case``. The index that equals the number of steps is the
     final state, and the index "chain" holds the number of steps; it is written after the states. Like the original
-    image, the key changes when the case changes."""
+    output, the key changes when the case changes."""
     return f"{prefix}/states/{case.id}-{case_digest(case)}/{index}." + ("json" if index == "chain" else "npy")
 
 
@@ -154,10 +152,20 @@ def to_npy(array: np.ndarray) -> bytes:
     return buffer.getvalue()
 
 
-def to_png(array: np.ndarray) -> bytes:
-    buffer = io.BytesIO()
-    Image.fromarray(array).save(buffer, format="PNG")
-    return buffer.getvalue()
+@cache
+def adapter(name: str) -> Target:
+    """The adapter of a target, not loaded: it compares the outputs and makes their files."""
+    return load_target(name)
+
+
+def difference(job: dict, made: np.ndarray, original: np.ndarray) -> dict[str, float]:
+    return adapter(job["target"]).difference(made, original)
+
+
+def output_key(job: dict, arm: str, case: Case, output: np.ndarray) -> tuple[str, bytes]:
+    """The store key and the bytes of the file of an output that a person can look at."""
+    suffix, data = adapter(job["target"]).output_file(output)
+    return f"{job['out']}/images/{arm}/{case.id}.{suffix}", data
 
 
 def load_cases(job: dict, store) -> list[Case]:
@@ -223,7 +231,7 @@ def run_case(arm: Arm, case: Case, job: dict) -> dict | None:
         answer = arm.request(request, job["generate_timeout_s"])
         if answer is None:
             return None
-        answer["image"] = np.load(path)
+        answer["output"] = np.load(path)
         path.unlink()
     return answer
 
@@ -250,9 +258,9 @@ def step_count(arm: Arm, case: Case, job: dict) -> int:
     return answer.get("steps", 0) if answer else 0
 
 
-def store_states(arm: Arm, case: Case, steps: int, image: np.ndarray, job: dict, store) -> dict:
+def store_states(arm: Arm, case: Case, steps: int, output: np.ndarray, job: dict, store) -> dict:
     """Chains the single steps of ``case``, stores the state before each step and the final state, and compares
-    the decode of the final state with ``image``, the original image."""
+    the decode of the final state with ``output``, the original output."""
     state, error = ask(arm, {"op": "start", "case": asdict(case)}, job)
     states = [state]
     for index in range(steps):
@@ -267,8 +275,8 @@ def store_states(arm: Arm, case: Case, steps: int, image: np.ndarray, job: dict,
     with spent("save_states"), ThreadPoolExecutor(THREADS) as pool:
         list(pool.map(lambda item: store.put(state_key(job["originals"], case, item[0]), to_npy(item[1])),
                       enumerate(states)))
-    chain = {"case": case.id, "steps": steps, "diff": difference(decoded, image),
-             "same": bool(np.array_equal(decoded, image))}
+    chain = {"case": case.id, "steps": steps, "diff": difference(job, decoded, output),
+             "same": bool(np.array_equal(decoded, output))}
     store.put(state_key(job["originals"], case, "chain"), json.dumps(chain).encode())
     return chain
 
@@ -290,7 +298,7 @@ def step_error(given: np.ndarray, original: np.ndarray, made: np.ndarray) -> dic
 
 def step_checks(arm: Arm, case: Case, original: np.ndarray, wanted: int | str, seed: int, job: dict, store) -> dict:
     """The step check of ``wanted`` steps and the decode check of one case in one arm. ``original`` is the original
-    image. The fields are described in the docstring of the module, under ``checks``."""
+    output. The fields are described in the docstring of the module, under ``checks``."""
     stored = lambda index: np.load(io.BytesIO(store.get(state_key(job["originals"], case, index))))
     made = {"case": case.id}
     if not store.exists(state_key(job["originals"], case, "chain")):
@@ -315,11 +323,11 @@ def step_checks(arm: Arm, case: Case, original: np.ndarray, wanted: int | str, s
     decoded, error = ask(arm, {"op": "decode", "case": asdict(case)}, job, stored(steps))
     if error:
         return made | {"error": error}
-    return made | {"decode": difference(decoded, original)}
+    return made | {"decode": difference(job, decoded, original)}
 
 
-def loop_check(arm: Arm, case: Case, image: np.ndarray, steps: int, job: dict, store) -> dict:
-    """The loop check of one case in one arm: ``image``, the arm's own image, against the decode of the chain of its
+def loop_check(arm: Arm, case: Case, output: np.ndarray, steps: int, job: dict, store) -> dict:
+    """The loop check of one case in one arm: ``output``, the arm's own output, against the decode of the chain of its
     own single steps from the original's first state."""
     state, error = np.load(io.BytesIO(store.get(state_key(job["originals"], case, 0)))), None
     for index in range(steps):
@@ -329,11 +337,11 @@ def loop_check(arm: Arm, case: Case, image: np.ndarray, steps: int, job: dict, s
     chained, error = ask(arm, {"op": "decode", "case": asdict(case)}, job, state)
     if error:
         return {"error": error}
-    return {"loop": difference(image, chained) | {"same": bool(np.array_equal(image, chained))}}
+    return {"loop": difference(job, output, chained) | {"same": bool(np.array_equal(output, chained))}}
 
 
 def survived(arm: Arm, record: dict) -> bool:
-    """A crash or a timeout during a check ends the worker, but it is no failure of an image: the record keeps the
+    """A crash or a timeout during a check ends the worker, but it is no failure of an output: the record keeps the
     error, and the arm keeps its status. False when the worker has ended."""
     if arm.status == "ok":
         return True
@@ -344,7 +352,7 @@ def survived(arm: Arm, record: dict) -> bool:
 
 def summary(arm: Arm, load: dict | None, runs: list[dict], failed_in: str | None, public_log_bytes: int,
             warmup_seconds: float = 0.0) -> dict:
-    """``warmup_seconds`` is the time of the short warm-ups. A practice image that warms a kind is in ``runs``."""
+    """``warmup_seconds`` is the time of the short warm-ups. A practice output that warms a kind is in ``runs``."""
     return {"status": arm.status, "error": arm.error, "failed_in": failed_in, "load_seconds": load and load["seconds"],
             "device": load and load.get("device"), "public_log_bytes": public_log_bytes, "runs": runs,
             "warmup_seconds": warmup_seconds}
@@ -360,20 +368,20 @@ def make_originals(job: dict, store, workdir: Path) -> dict:
         steps = step_count(arm, case, job)
         if store.exists(key):  # an original is made once and never replaced
             if steps and not store.exists(state_key(job["originals"], case, "chain")):  # nor are its states
-                image = np.load(io.BytesIO(store.get(key)))
-                chains.append(store_states(arm, case, steps, image, job, store))
+                output = np.load(io.BytesIO(store.get(key)))
+                chains.append(store_states(arm, case, steps, output, job, store))
             continue
         for repeat in range(job["repeats"]):
             run = run_case(arm, case, job)
             if run is None:
                 failed_in = case.group
                 break
-            image = run.pop("image")
+            output = run.pop("output")
             if first is None:
-                first = image
-                store.put(key, to_npy(image))
-                store.put(f"{job['out']}/images/{name}/{case.id}.png", to_png(image))
-            runs.append(run | {"case": case.id, "repeat": repeat, "diff": difference(image, first)})
+                first = output
+                store.put(key, to_npy(output))
+                store.put(*output_key(job, name, case, output))
+            runs.append(run | {"case": case.id, "repeat": repeat, "diff": difference(job, output, first)})
         if failed_in:
             break
         if steps:
@@ -384,9 +392,9 @@ def make_originals(job: dict, store, workdir: Path) -> dict:
 
 
 def profile_arms(arms: list[Arm], case: Case, job: dict) -> tuple[dict, dict]:
-    """One profiled image of ``case`` in each arm: the profiles and the errors, by the name of the arm.
+    """One profiled output of ``case`` in each arm: the profiles and the errors, by the name of the arm.
 
-    A profile that fails inside the worker leaves the arm running, so the images that follow still count.
+    A profile that fails inside the worker leaves the arm running, so the outputs that follow still count.
     No trace is written: on the B200 that costs about 2 s more per arm, and the profile itself about 1.6 s.
     """
     profiles, errors = {}, {}
@@ -396,13 +404,12 @@ def profile_arms(arms: list[Arm], case: Case, job: dict) -> tuple[dict, dict]:
         if made is None or "failed" in made:
             errors[arm.name] = arm.error if made is None else made["failed"]
         else:
-            profiles[arm.name] = made | {"case": case.id, "kind": case.kind, "width": case.width,
-                                         "height": case.height}
+            profiles[arm.name] = made | {"case": case.id, "kind": case.kind, "size": case.label}
     return profiles, errors
 
 
 def profile_kinds(arm: Arm, load: dict, job: dict, store, trace: Path | None = None) -> dict[str, str]:
-    """One profiled image of the practice case of every kind, each after a warm-up of its shape. The profiles go to
+    """One profiled output of the practice case of every kind, each after a warm-up of its shape. The profiles go to
     the store as ``profiles/<arm>/<kind>.json``, and ``trace`` gets the trace of the first kind. Returns the errors by
     kind."""
     errors = {}
@@ -418,17 +425,16 @@ def profile_kinds(arm: Arm, load: dict, job: dict, store, trace: Path | None = N
         if "failed" in made:
             errors[case.kind] = made["failed"]
             continue
-        made |= {"case": case.id, "kind": case.kind, "width": case.width, "height": case.height,
-                 "device": load["device"]}
+        made |= {"case": case.id, "kind": case.kind, "size": case.label, "device": load["device"]}
         store.put(f"{job['out']}/profiles/{arm.name}/{case.kind}.json", json.dumps(made, indent=1).encode())
     return errors
 
 
-DIFFERS = "an image differs from its original"
+DIFFERS = "an output differs from its original"
 
 
 def differs(job: dict, runs: list[dict], checked: list[dict]) -> str | None:
-    """Why the images of the candidate in ``runs`` are not correct by the verdict's rules, as far as the checks that
+    """Why the outputs of the candidate in ``runs`` are not correct by the verdict's rules, as far as the checks that
     have run show. None when they are. A loop check that has not run yet passes."""
     limits = Limits.of(job["stop"]["limits"])
     if all(outcome["rule"] for outcome in outcomes(runs, checked, limits).values()):
@@ -467,21 +473,21 @@ def warm_shape(arm: Arm, case: Case, job: dict, warmups: dict[str, float]) -> bo
     return warmed is not None
 
 
-def time_image(arm: Arm, case: Case, job: dict, runs: dict[str, list[dict]], originals: dict, kept: dict,
+def time_output(arm: Arm, case: Case, job: dict, runs: dict[str, list[dict]], originals: dict, kept: dict,
                process: int | None = None) -> np.ndarray | None:
-    """One timed image of ``case`` in ``arm``, compared with its original and added to ``runs``, with the pair of
-    processes that made it when that is not the first. None when the worker failed. An image to save goes to
+    """One timed output of ``case`` in ``arm``, compared with its original and added to ``runs``, with the pair of
+    processes that made it when that is not the first. None when the worker failed. An output to save goes to
     ``kept``."""
     run = run_case(arm, case, job)
     if run is None:
         return None
-    image = run.pop("image")
+    output = run.pop("output")
     with spent("compare"):
-        runs[arm.name].append(run | {"case": case.id, "diff": difference(image, originals[case.id])}
+        runs[arm.name].append(run | {"case": case.id, "diff": difference(job, output, originals[case.id])}
                               | ({"process": process} if process else {}))
     if arm.name in job["save_images"]:
-        kept[f"{job['out']}/images/{arm.name}/{case.id}.png"] = image
-    return image
+        kept[arm.name, case] = output
+    return output
 
 
 def timed_kinds(cases: list[Case], runs: dict[str, list[dict]], costs: dict, pooled: list[dict]) -> list[dict]:
@@ -539,7 +545,7 @@ def time_again(arms: list[Arm], job: dict, cases: list[Case], runs: dict[str, li
                 break
             with cost(costs, case.kind, "time_s"):
                 for arm in reversed(fresh) if (begun[case.id] + 1 + index) % 2 else fresh:
-                    if time_image(arm, case, job, runs, originals, kept, process=2) is None:
+                    if time_output(arm, case, job, runs, originals, kept, process=2) is None:
                         failed_in[arm.name] = "hidden"
                         break
         if why := differs(job, [run for run in runs["candidate"] if run["case"] == case.id], checked):
@@ -562,11 +568,11 @@ def cost(costs: dict, kind: str, part: str):
 
 def late_checks(arms: list[Arm], checked: dict, pending: list, held: dict, limits: Limits | None, runs: dict,
                 cases: dict[str, Case], originals: dict, seed: int, job: dict, store, late: bool) -> None:
-    """The checks that run after the last image: the step and decode checks that the stop rule did not need, then
-    the loop checks. They are untimed, and a crash in them fails no image.
+    """The checks that run after the last output: the step and decode checks that the stop rule did not need, then
+    the loop checks. They are untimed, and a crash in them fails no output.
 
     The loop check runs on ``loop_cases`` of the checked cases, drawn now at random, so that the code under test cannot
-    know them while it makes its images. With step limits in ``limits``, only a case that rule B can still pass is
+    know them while it makes its outputs. With step limits in ``limits``, only a case that rule B can still pass is
     drawn.
     """
     checks = CHECKS | job["checks"]
@@ -604,7 +610,7 @@ def evaluate(job: dict, store, workdir: Path) -> dict:
         loaded = [future.result() for future in loading]
     runs = {arm.name: [] for arm in arms}
     warmups = {arm.name: 0.0 for arm in arms}
-    kept = {}  # the images to save. They are saved after the last run, so that the saving disturbs no timing.
+    kept = {}  # the outputs to save. They are saved after the last run, so that the saving disturbs no timing.
     failed_in = {arm.name: None if load else "load" for arm, load in zip(arms, loaded)}
     kind_errors = {}
     for arm, load in zip(arms, loaded):
@@ -612,24 +618,24 @@ def evaluate(job: dict, store, workdir: Path) -> dict:
             kind_errors = profile_kinds(arm, load, job, store)
             failed_in[arm.name] = None if arm.status == "ok" else "practice"
     public_log_bytes, stopped, packed, turns, begun = {}, None, None, {"practice": 0, "hidden": 0}, {}
-    costs = defaultdict(float)  # the wall time of the warm-ups and of the timed images of each kind, in both arms
+    costs = defaultdict(float)  # the wall time of the warm-ups and of the timed outputs of each kind, in both arms
     rule = Rule(**job["stop"]["rule"]) if job["stop"] else None
     reload = max((load["seconds"] for load in loaded if load), default=0.0)  # what loading the arms again costs
     profiles, profile_errors = {}, {}
     practice = [case for case in cases if case.group == "practice" and (not job["stop"] or case.kind in job["quick"])
-                for _ in range(job["practice_repeats"])]  # the cases that run as whole images, before any hidden case
-    if job["stop"]:  # then kind by kind, the smallest image first; load_cases has put each practice case first
+                for _ in range(job["practice_repeats"])]  # the cases that run as whole outputs, before any hidden case
+    if job["stop"]:  # then kind by kind, the smallest case first; load_cases has put each practice case first
         rest = [case for case in cases if case not in practice]
-        rest = sorted(rest, key=lambda case: (case.kind not in job["quick"], case.width * case.height, case.kind))
+        rest = sorted(rest, key=lambda case: (case.kind not in job["quick"], case.size, case.kind))
     else:
         rest = [case for case in cases if case.group == "hidden"]
     order = practice + [case for case in rest for _ in range(job["passes"] if case.group == "hidden" else 1)]
     checks = None if job["checks"] is None else CHECKS | job["checks"]
     checked = {arm.name: {} for arm in arms if checks and arm.name in checks["arms"]}
-    held, pending, ended = {}, [], False  # images for the loop check; checks that run after the last image
+    held, pending, ended = {}, [], False  # outputs for the loop check; checks that run after the last output
     seed = secrets.randbits(63)
     timed_at = {case.id: position for position, case in enumerate(order)
-                if case.group == "hidden" or position < len(practice)}  # the last timed image of each case
+                if case.group == "hidden" or position < len(practice)}  # the last timed output of each case
     outside = lambda arm, case, limits: limits and not all(within(run["diff"], limits) for run in runs[arm.name]
                                                            if run["case"] == case.id)
     wanted = Limits.of(checks["limits"]) if checks and checks.get("limits") else None
@@ -658,12 +664,12 @@ def evaluate(job: dict, store, workdir: Path) -> dict:
                     failed_in[arm.name] = where
                 continue
             with cost(costs, case.kind, "time_s") if case.group == "hidden" else nullcontext():
-                image = time_image(arm, case, job, runs, originals, kept)
-            if image is None:
+                output = time_output(arm, case, job, runs, originals, kept)
+            if output is None:
                 failed_in[arm.name] = where
                 continue
             if arm.name in checked and timed_at[case.id] == position and (not wanted or outside(arm, case, wanted)):
-                held[arm.name, case.id] = image
+                held[arm.name, case.id] = output
                 if outside(arm, case, stop_limits):  # the stop rule needs the checks of this case now
                     with spent("checks"):
                         record = step_checks(arm, case, originals[case.id], checks["steps"], seed, job, store)
@@ -733,12 +739,12 @@ def evaluate(job: dict, store, workdir: Path) -> dict:
     if packed is not None or "hidden" not in job["groups"]:
         save_caches(arms, job, store, packed)
     with spent("save_images"), ThreadPoolExecutor(THREADS) as pool:
-        list(pool.map(lambda item: store.put(item[0], to_png(item[1])), kept.items()))
+        list(pool.map(lambda item: store.put(*output_key(job, *item[0], item[1])), kept.items()))
     return result
 
 
 def make_profile(job: dict, store, workdir: Path) -> dict:
-    """Profiles one image of the practice case of every kind, each after a warm-up of its shape."""
+    """Profiles one output of the practice case of every kind, each after a warm-up of its shape."""
     (name, code), = job["arms"].items()
     arm = Arm(name, job["target"], Path(code), workdir)
     restore_caches([arm], job, store)
@@ -760,7 +766,7 @@ def cache_files(arm: Arm) -> int:
 
 
 def profile_load(job: dict, store, workdir: Path) -> dict:
-    """Loads the code three times and makes no image: alone with a profiler, alone again, then two copies at once.
+    """Loads the code three times and makes no output: alone with a profiler, alone again, then two copies at once.
 
     The first load reads the weights for the first time on this machine. The last one shows how much two loads
     slow each other. A compile cache that gets files during a load did not hold every kernel that the load needs.
@@ -801,8 +807,7 @@ def run_job(job: dict, workdir: Path) -> None:
     try:
         result["arms"] = MODES[job["mode"]](job, store, workdir)
         cases = load_cases(job, store)
-        result["cases"] = [{"id": c.id, "group": c.group, "kind": c.kind, "width": c.width, "height": c.height}
-                           for c in cases]
+        result["cases"] = [{"id": c.id, "group": c.group, "kind": c.kind} | c.params for c in cases]
     except BaseException:  # a harness failure is recorded too, so that the caller never waits for a missing file
         result["harness_error"] = traceback.format_exc()
     result["seconds"] = time.time() - started
