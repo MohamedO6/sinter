@@ -21,18 +21,18 @@ REVISION = "5700ec7df58ec686f71aff5705e640c03aa530f9"
 KINDS = {"uint8": {"U8"}, "float": {"F32", "BF16"}}
 
 
-def fetch(file: str, start: int | None = None, end: int | None = None) -> bytes:
-    request = urllib.request.Request(f"https://huggingface.co/{REPO}/resolve/{REVISION}/{file}")
+def fetch(file: str, start: int | None = None, end: int | None = None, repo=REPO, revision=REVISION) -> bytes:
+    request = urllib.request.Request(f"https://huggingface.co/{repo}/resolve/{revision}/{file}")
     if start is not None:
         request.add_header("Range", f"bytes={start}-{end}")
     with urllib.request.urlopen(request) as response:
         return response.read()
 
 
-def header(file: str) -> dict:
-    """The safetensors header: its length is the first 8 bytes, then the JSON."""
-    length = struct.unpack("<Q", fetch(file, 0, 7))[0]
-    return json.loads(fetch(file, 8, 7 + length))
+def header(file: str, repo=REPO, revision=REVISION) -> dict:
+    """The safetensors header: its length is the first 8 bytes, then the JSON. The length is kept as "__length__"."""
+    length = struct.unpack("<Q", fetch(file, 0, 7, repo, revision))[0]
+    return json.loads(fetch(file, 8, 7 + length, repo, revision)) | {"__length__": length}
 
 
 def check(layers: list[int | None]) -> list[str]:
@@ -48,7 +48,7 @@ def check(layers: list[int | None]) -> list[str]:
         problems += [f"{name}: in the files but not read" for name in ours if name not in names]
         held = {}
         for file in {files[n] for n in names if n in files}:
-            held |= {k: v for k, v in header(file).items() if k != "__metadata__"}
+            held |= {k: v for k, v in header(file).items() if not k.startswith("__")}
         for name, (shape, kind) in names.items():
             found = held.get(name)
             if found is None:
