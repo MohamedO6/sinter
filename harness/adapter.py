@@ -70,8 +70,8 @@ class Target:
         raise NotImplementedError
 
     def warm(self, case: Case) -> None:
-        """Does the one-time work for the size and the text length of ``case``, so that the next output of that
-        shape is not slower than a later one. The default makes the whole output."""
+        """Does the one-time work for the shape of ``case``, such as its size and its text length, so that the next
+        output of that shape is not slower than a later one. The default makes the whole output."""
         self.generate(case)
 
     def clock(self) -> float:
