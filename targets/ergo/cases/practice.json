@@ -2,7 +2,7 @@
   {
     "id": "p01",
     "prompt": "",
-    "seed": 769078886,
+    "seed": 756368585,
     "batch": 1,
     "prompt_tokens": 256,
     "new_tokens": 48,
@@ -12,7 +12,7 @@
   {
     "id": "p02",
     "prompt": "",
-    "seed": 2529544751,
+    "seed": 3234648160,
     "batch": 1,
     "prompt_tokens": 2048,
     "new_tokens": 32,
@@ -22,7 +22,7 @@
   {
     "id": "p03",
     "prompt": "",
-    "seed": 4217939452,
+    "seed": 2391322716,
     "batch": 1,
     "prompt_tokens": 8192,
     "new_tokens": 16,
@@ -32,7 +32,7 @@
   {
     "id": "p04",
     "prompt": "",
-    "seed": 4234465373,
+    "seed": 1757225540,
     "batch": 8,
     "prompt_tokens": 512,
     "new_tokens": 24,
@@ -42,7 +42,7 @@
   {
     "id": "p05",
     "prompt": "",
-    "seed": 3156696413,
+    "seed": 545212921,
     "batch": 8,
     "prompt_tokens": 2048,
     "new_tokens": 16,
@@ -52,7 +52,7 @@
   {
     "id": "p06",
     "prompt": "",
-    "seed": 2970642847,
+    "seed": 2015438298,
     "batch": 8,
     "prompt_tokens": 4096,
     "new_tokens": 16,
@@ -62,7 +62,7 @@
   {
     "id": "p07",
     "prompt": "",
-    "seed": 2998945902,
+    "seed": 63037032,
     "batch": 32,
     "prompt_tokens": 512,
     "new_tokens": 16,
