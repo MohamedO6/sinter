@@ -79,3 +79,32 @@ The decode peaks were about 25 GiB. Through the adapter, kind 1 (one request of 
 On two L40S on 2026-12-02 (`--gpu L40S:2`, torch 2.11.0, kind 1), with layer 2 on the first GPU and layer 3 on the second, the output is equal to the bit to the output of one L40S.
 
 `torch.ldexp` stops with a CUDA illegal memory access when its tensors are on a GPU after the first; `torch.mul(x, torch.pow(2.0, exponents))` gives the same bits on every GPU.
+
+### The whole model on 8 B200
+
+`targets/ergo/full_check.py` on 2026-12-02 (`--gpu B200:8`, all 64 layers, 8 layers on each GPU), with the final code of campaign `ergo-20261202-075808-65d1` (17 kept changes, made on layers 2 and 3) as the candidate. The run took 1,113 s.
+
+The starting code loads in 545 s and the candidate in 108 s. The candidate against the starting code, at the positions that a test compares:
+
+| Case | Kind | Mean error | Median | Worst | Same top token | Prefill | Decode | Case |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| p01 | 1 | 0.0566 | 0.0420 | 0.778 | 97.37% | 101× | 127× | 121× |
+| p04 | 4 | 0.0883 | 0.0581 | 0.744 | 98.46% | 32× | 335× | 130× |
+
+The starting code takes 15.73 s for the prefill and 1,391 ms for a decode step of kind 1, and 22.30 s and 4,685 ms of kind 4.
+
+The same candidate on 4 layers on 2 B200 (`--layers 0-3`): mean error 0.0022, worst 0.013, same top token 99.67% (kind 1) and 99.56% (kind 4). The first 6 kept changes on 4 layers on 2 L40S: mean error 0.0001, same top token 100%. The candidate's routed experts run on the tensor cores with each input rounded to a sum of three E4M3 terms, which does not keep the bits, and the difference grows through the layers. No limits exist for the whole model, so this run has no verdict.
+
+The candidate's timing:
+
+| Kind | Batch | Prompt | New | Prefill s | ms per step | Tokens per s | Peak GiB per GPU |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 1 | 1 | 256 | 48 | 0.16 | 10.9 | 91.6 | 81.5 to 85.8 |
+| 2 | 1 | 2048 | 32 | 0.43 | 11.5 | 87.2 | 81.9 to 86.3 |
+| 3 | 1 | 8192 | 16 | 1.27 | 11.7 | 85.7 | 83.6 to 87.9 |
+| 4 | 8 | 512 | 24 | 0.70 | 14.0 | 572.8 | 82.4 to 86.8 |
+| 5 | 8 | 2048 | 16 | 2.13 | 14.3 | 559.0 | 85.5 to 89.8 |
+| 6 | 8 | 4096 | 16 | 3.69 | 14.5 | 552.3 | 90.6 to 94.8 |
+| 7 | 32 | 512 | 16 | 2.07 | 16.8 | 1,901.9 | 85.5 to 89.8 |
+
+The candidate needs a B200: its expert product is CUTLASS's kernel for Blackwell tensor cores.
