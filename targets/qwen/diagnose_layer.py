@@ -1,0 +1,293 @@
+"""Finds the first tensor of one linear-attention layer where the start code of Qwen 3.8 and transformers 5.25.0 differ,
+on the real weights. A paid GPU run of a few minutes: start it from this machine with
+
+    .venv/bin/python targets/qwen/diagnose_layer.py --modal [--gpu B200]
+
+after `harness weights --target qwen`. It prints what it found. Nothing is saved.
+
+transformers' Qwen3_5ForCausalLM runs a prefill of 2 random prompts of 2,048 tokens with `use_cache=True`, as
+gpu_check.py does, with hooks that keep every intermediate of the layer (layer 0 by default). Our code then computes the
+same intermediates in the order of `Layer.linear_attention` and `Layer.__call__`, from the same token ids: "chained"
+from our own previous step, and "fed" with transformers' own input of that step, so that each step is judged alone.
+A line "our layer, whole" checks that these steps give what our `Layer` gives.
+
+Also printed: the settings that change float results, when each side runs; whether the `fla` and `causal_conv1d`
+packages are installed; the dtype of every tensor; whether each weight of the layer is bit-equal on both sides; and two
+runs of each side's layer on the same input, to see whether each is deterministic.
+
+`--small` runs it on a tiny checkpoint on a CPU, as a test of the script.
+"""
+
+import argparse
+import importlib.util
+import json
+import sys
+import traceback
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+
+
+def launch(gpu: str | None, layer: int) -> None:
+    sys.path.insert(0, str(HERE.parents[1]))
+    from harness.config import load_env
+    from harness.runners import ModalRunner, runtime
+
+    load_env()
+    files = {f"qwen/{path.name}": path.read_text() for path in (HERE / "code" / "qwen").glob("*.py")}
+    folder = f"/weights/{runtime('qwen')['weights']['folder']}"
+    runner = ModalRunner("qwen", "", gpu=gpu)
+    print(f"running on {runner.gpu}; the output comes when the script ends")
+    print(runner.python(Path(__file__).read_text(), files, folder, "--layer", str(layer), timeout_s=1800, gpu=True))
+
+
+def settings() -> str:
+    import torch
+
+    found = {
+        "matmul.allow_tf32": torch.backends.cuda.matmul.allow_tf32,
+        "matmul.bf16_reduced": torch.backends.cuda.matmul.allow_bf16_reduced_precision_reduction,
+        "cudnn.allow_tf32": torch.backends.cudnn.allow_tf32,
+        "float32_matmul_precision": torch.get_float32_matmul_precision(),
+        "cudnn.benchmark": torch.backends.cudnn.benchmark,
+        "cudnn.deterministic": torch.backends.cudnn.deterministic,
+        "deterministic_algorithms": torch.are_deterministic_algorithms_enabled(),
+        "autocast cuda": torch.is_autocast_enabled("cuda"),
+        "autocast cpu": torch.is_autocast_enabled("cpu"),
+        "default dtype": str(torch.get_default_dtype()),
+        "grad": torch.is_grad_enabled(),
+    }
+    return json.dumps(found)
+
+
+def compare(name: str, ours, theirs, kind: str) -> None:
+    import torch
+
+    if theirs is None:
+        print(f"{name:<34} {kind:<8} reference has no such tensor")
+        return
+    theirs = theirs.reshape(ours.shape) if theirs.numel() == ours.numel() else theirs
+    if theirs.shape != ours.shape:
+        print(f"{name:<34} {kind:<8} shapes differ: ours {tuple(ours.shape)}, theirs {tuple(theirs.shape)}")
+        return
+    a, b = ours.float(), theirs.float().to(ours.device)
+    error = ((a - b).norm() / b.norm().clamp_min(1e-30)).item()
+    equal = torch.equal(ours, theirs.to(ours.device)) and ours.dtype == theirs.dtype
+    print(f"{name:<34} {kind:<8} {str(ours.dtype)[6:]:>9} {str(theirs.dtype)[6:]:>9} {error:>11.3e} "
+          f"{(a - b).abs().max().item():>11.3e}  {'EQUAL' if equal else 'differs'}")
+
+
+def main(folder: Path, device: str, small: bool, index: int) -> None:
+    import torch
+    import torch.nn.functional as F
+
+    sys.path.insert(0, str(Path(__file__).parent))  # /job in the sandbox, which holds qwen/
+    sys.path.insert(0, str(HERE / "code"))
+    from qwen import Config, Model
+    from qwen.layers import chunk_gated_delta_rule, gated_rms_norm, rms_norm
+    from qwen.model import Step
+    from transformers import DynamicCache, Qwen3_5ForCausalLM
+    from transformers.models.qwen3_5 import modeling_qwen3_5 as reference_code
+
+    print(f"settings at the start: {settings()}")
+    print(f"packages: fla {importlib.util.find_spec('fla') is not None}, causal_conv1d "
+          f"{importlib.util.find_spec('causal_conv1d') is not None}, torch {torch.__version__}")
+    config = Config.load(folder)
+    if config.layer_type(index) != "linear_attention":
+        raise SystemExit(f"layer {index} is not a linear-attention layer")
+    prompt = 40 if small else 2048
+    tokens = torch.randint(0, config.vocab_size, (2, prompt), generator=torch.Generator().manual_seed(0)).to(device)
+
+    # transformers, with every intermediate of the layer kept
+    ref = Qwen3_5ForCausalLM.from_pretrained(folder, dtype=torch.bfloat16, device_map=device,
+                                             attn_implementation="sdpa").eval()
+    print(f"settings after transformers' load: {settings()}")
+    layer_ref = ref.model.layers[index]
+    attn = layer_ref.linear_attn
+    kept, calls = {}, {}
+
+    def keep(name):
+        def hook(module, args, kwargs, output):
+            if name not in kept:
+                kept[name] = ([a for a in args if torch.is_tensor(a)], dict(kwargs), output)
+        return hook
+
+    modules = {"embed": ref.model.embed_tokens, "layer": layer_ref, "input_norm": layer_ref.input_layernorm,
+               "in_proj_qkv": attn.in_proj_qkv, "in_proj_z": attn.in_proj_z, "in_proj_b": attn.in_proj_b,
+               "in_proj_a": attn.in_proj_a, "gated_norm": attn.norm, "out_proj": attn.out_proj,
+               "post_norm": layer_ref.post_attention_layernorm, "gate_proj": layer_ref.mlp.gate_proj,
+               "up_proj": layer_ref.mlp.up_proj, "down_proj": layer_ref.mlp.down_proj}
+    hooks = [m.register_forward_hook(keep(name), with_kwargs=True) for name, m in modules.items()]
+    originals = {}
+    for name in ("causal_conv1d_forward", "torch_chunk_gated_delta_rule"):
+        function = getattr(reference_code, name)
+        originals[name] = function
+
+        def wrapped(*args, _name=name, _function=function, **kwargs):
+            out = _function(*args, **kwargs)
+            layer_idx = args[3] if _name == "causal_conv1d_forward" else None
+            first = _name not in calls
+            if first and (layer_idx is None or layer_idx == index):
+                calls[_name] = (args, kwargs, out, settings())
+            return out
+        setattr(reference_code, name, wrapped)
+    with torch.no_grad():
+        ref(tokens, use_cache=True)
+    for hook in hooks:
+        hook.remove()
+    for name, function in originals.items():
+        setattr(reference_code, name, function)
+    print(f"settings while transformers ran its delta rule: {calls['torch_chunk_gated_delta_rule'][3]}")
+    layer_kwargs = kept["layer"][1]
+    mask = layer_kwargs.get("attention_mask")
+    print(f"transformers' layer {index} got attention_mask "
+          f"{None if mask is None else (tuple(mask.shape), mask.dtype, bool(mask.all()))}, kwargs "
+          f"{sorted(k for k in layer_kwargs)}")
+    if index > 0:
+        print("layers before this one ran in transformers only; ours gets transformers' input of the layer")
+
+    # our side: the layer and the embeddings
+    model = Model.load(folder, layers=[index], devices=[device], embeddings=True, head=False)
+    print(f"settings after our load: {settings()}")
+    ours_layer = model.layers[index]
+    params = dict(layer_ref.named_parameters())
+    names = {"input_layernorm.weight": ours_layer.input_norm, "post_attention_layernorm.weight": ours_layer.post_norm,
+             "mlp.gate_proj.weight": ours_layer.gate, "mlp.up_proj.weight": ours_layer.up,
+             "mlp.down_proj.weight": ours_layer.down, "linear_attn.in_proj_qkv.weight": ours_layer.in_proj_qkv,
+             "linear_attn.in_proj_z.weight": ours_layer.in_proj_z, "linear_attn.in_proj_a.weight": ours_layer.in_proj_a,
+             "linear_attn.in_proj_b.weight": ours_layer.in_proj_b, "linear_attn.conv1d.weight": ours_layer.conv,
+             "linear_attn.A_log": ours_layer.A_log, "linear_attn.dt_bias": ours_layer.dt_bias,
+             "linear_attn.norm.weight": ours_layer.norm, "linear_attn.out_proj.weight": ours_layer.out_proj}
+    print(f"\n{'step':<34} {'input':<8} {'ours':>9} {'theirs':>9} {'rel error':>11} {'max diff':>11}")
+    for name, tensor in names.items():
+        compare("weight " + name, tensor, params[name].data, "-")
+
+    r = {name: value for name, value in kept.items()}
+    out = lambda name: r[name][2]  # noqa: E731
+    inp = lambda name: r[name][0][0] if r[name][0] else next(iter(r[name][1].values()))  # noqa: E731
+    c, eps, L = config, config.rms_norm_eps, ours_layer
+    b, t = tokens.shape
+    heads, dk, dv = c.linear_num_value_heads, c.linear_key_head_dim, c.linear_value_head_dim
+    with torch.no_grad():
+        x0 = model.embeddings[tokens] if index == 0 else inp("layer")
+        if index == 0:
+            compare("embeddings (layer input)", x0, out("embed"), "chained")
+        compare("layer input", x0, inp("layer"), "chained")
+        n1 = rms_norm(x0, L.input_norm, eps)
+        compare("input norm", n1, out("input_norm"), "chained")
+        compare("input norm", rms_norm(inp("input_norm"), L.input_norm, eps), out("input_norm"), "fed")
+        steps = {}
+        for name in ("in_proj_qkv", "in_proj_z", "in_proj_b", "in_proj_a"):
+            steps[name] = F.linear(n1, getattr(L, name))
+            compare(name, steps[name], out(name), "chained")
+            compare(name, F.linear(inp(name), getattr(L, name)), out(name), "fed")
+
+        def conv(mixed):  # [batch, channels, tokens], as Layer.linear_attention runs it in a prefill from token 0
+            kernel = L.conv.shape[-1]
+            y = F.conv1d(mixed, L.conv, padding=kernel - 1, groups=mixed.shape[1])[..., :mixed.shape[-1]][..., -t:]
+            return F.silu(y)
+
+        conv_args, conv_kwargs, conv_out, _ = calls["causal_conv1d_forward"]
+        mixed = conv(steps["in_proj_qkv"].transpose(1, 2))
+        compare("convolution and silu", mixed, conv_out, "chained")
+        compare("convolution and silu", conv(conv_args[1]), conv_out, "fed")
+        print(f"  transformers' convolution: activation {conv_kwargs.get('activation')}, input "
+              f"{tuple(conv_args[1].shape)} {conv_args[1].dtype}, stride {conv_args[1].stride()}")
+
+        def rule_inputs(mixed_btc, a, bb):
+            key_dim = c.linear_num_key_heads * dk
+            q, k, v = mixed_btc.split([key_dim, key_dim, c.value_dim], dim=-1)
+            q, k, v = q.reshape(b, t, -1, dk), k.reshape(b, t, -1, dk), v.reshape(b, t, heads, dv)
+            g = -L.A_log.float().exp() * F.softplus(a.float() + L.dt_bias)
+            return q, k, v, g, bb.sigmoid()
+
+        rule_args, rule_kwargs, rule_out, _ = calls["torch_chunk_gated_delta_rule"]
+        theirs_in = dict(zip(("query", "key", "value"), rule_args[:3])) | rule_kwargs
+        print(f"  transformers' delta rule: initial_state "
+              f"{None if theirs_in.get('initial_state') is None else theirs_in['initial_state'].dtype}, "
+              f"use_qk_l2norm {theirs_in.get('use_qk_l2norm_in_kernel')}, chunk_size {theirs_in.get('chunk_size', 64)}")
+        ours_in = rule_inputs(mixed.transpose(1, 2), steps["in_proj_a"], steps["in_proj_b"])
+        fed_in = rule_inputs(conv_out.transpose(1, 2), out("in_proj_a"), out("in_proj_b"))
+        for name, ours_t, fed_t in zip(("query", "key", "value", "g", "beta"), ours_in, fed_in):
+            compare(f"delta rule input {name}", ours_t, theirs_in[name], "chained")
+            compare(f"delta rule input {name}", fed_t, theirs_in[name], "fed")
+
+        def rule(q, k, v, g, beta):
+            repeat = heads // q.shape[2]
+            state = torch.zeros(b, heads, dk, dv, dtype=torch.float32, device=q.device)
+            core, state = chunk_gated_delta_rule(q.repeat_interleave(repeat, dim=2), k.repeat_interleave(repeat, dim=2),
+                                                 v, g, beta, state)
+            return core.to(x0.dtype), state
+
+        core, state = rule(*ours_in)
+        fed_core, fed_state = rule(*(theirs_in[n] for n in ("query", "key", "value", "g", "beta")))
+        compare("delta rule output", core, rule_out[0], "chained")
+        compare("delta rule output", fed_core, rule_out[0], "fed")
+        if rule_out[1] is not None:
+            compare("delta rule final state", state, rule_out[1], "chained")
+            compare("delta rule final state", fed_state, rule_out[1], "fed")
+
+        z = steps["in_proj_z"].view(b, t, heads, dv)
+        normed = gated_rms_norm(core, z, L.norm, eps)
+        norm_args = r["gated_norm"][0] + list(r["gated_norm"][1].values())
+        compare("gated norm", normed, out("gated_norm"), "chained")
+        compare("gated norm", gated_rms_norm(norm_args[0], norm_args[1], L.norm, eps), out("gated_norm"), "fed")
+        attended = F.linear(normed.reshape(b, t, -1), L.out_proj)
+        compare("out_proj", attended, out("out_proj"), "chained")
+        compare("out_proj", F.linear(inp("out_proj"), L.out_proj), out("out_proj"), "fed")
+        h1 = x0 + attended
+        compare("residual sum", h1, inp("post_norm"), "chained")
+        compare("residual sum", inp("layer") + out("out_proj"), inp("post_norm"), "fed")
+        n2 = rms_norm(h1, L.post_norm, eps)
+        compare("post-attention norm", n2, out("post_norm"), "chained")
+        compare("post-attention norm", rms_norm(inp("post_norm"), L.post_norm, eps), out("post_norm"), "fed")
+        gate, up = F.linear(n2, L.gate), F.linear(n2, L.up)
+        compare("gate_proj", gate, out("gate_proj"), "chained")
+        compare("gate_proj", F.linear(inp("gate_proj"), L.gate), out("gate_proj"), "fed")
+        compare("up_proj", up, out("up_proj"), "chained")
+        compare("up_proj", F.linear(inp("up_proj"), L.up), out("up_proj"), "fed")
+        act = F.silu(gate) * up
+        compare("silu(gate) * up", act, inp("down_proj"), "chained")
+        compare("silu(gate) * up", F.silu(out("gate_proj")) * out("up_proj"), inp("down_proj"), "fed")
+        down = F.linear(act, L.down)
+        compare("down_proj", down, out("down_proj"), "chained")
+        compare("down_proj", F.linear(inp("down_proj"), L.down), out("down_proj"), "fed")
+        h2 = h1 + down
+        compare("layer output", h2, out("layer"), "chained")
+        compare("layer output", inp("post_norm") + out("down_proj"), out("layer"), "fed")
+        print(f"settings while ours ran: {settings()}")
+
+        # our Layer itself, and two runs of each side on the same input
+        def ours_run():
+            return L(x0, Step(c, 0, t, x0.device, x0.dtype), model.new_cache(b, t))
+
+        first = ours_run()
+        compare("our layer, whole, against steps", first, h2, "-")
+        compare("our layer, run twice", ours_run(), first, "-")
+        args, kwargs = list(r["layer"][0]), dict(r["layer"][1])
+
+        def ref_run():
+            return layer_ref(*args, **(kwargs | {"cache": DynamicCache(config=ref.config)}))
+
+        again = ref_run()
+        compare("transformers' layer, run twice", ref_run(), again, "-")
+        compare("transformers' layer, rerun vs first", again, out("layer"), "-")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("folder", nargs="?", type=Path, help="the checkpoint folder, where the script runs")
+    parser.add_argument("--modal", action="store_true", help="run on a Modal GPU with the weights volume")
+    parser.add_argument("--gpu", help="the Modal GPU type; the default is the runtime's")
+    parser.add_argument("--device", default="cuda")
+    parser.add_argument("--layer", type=int, default=0, help="a linear-attention layer")
+    parser.add_argument("--small", action="store_true", help="tiny sizes, for a CPU trial on a tiny checkpoint")
+    parsed = parser.parse_args()
+    if parsed.modal:
+        launch(parsed.gpu, parsed.layer)
+    else:
+        try:
+            main(parsed.folder, parsed.device, parsed.small, parsed.layer)
+        except Exception:  # printed to stdout, so that the lines before it come back from the sandbox too
+            traceback.print_exc(file=sys.stdout)
+            print("the check failed")
