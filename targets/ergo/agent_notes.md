@@ -21,6 +21,8 @@
   layer), as each layer of the full model may hold on 8 GPUs with its share of the cache. The peak of one output,
   with the frozen layers and the input, may be at most 80 GiB, so that two arms fit on one B200. A breach stops the
   output with an error.
+- The final check runs all 64 layers and compares the scores of the next token with those of the starting code, so a
+  loss of precision that is small in two layers and builds up over depth fails there.
 - The short warm-up of a kind is its prefill and 2 decode steps.
 - The SGLang cookbook gives 292 tokens per second for one stream on 8 B200s, the full model in MXFP4. The starting
   code decodes 8.6 tokens per second through layers 2 and 3 alone at batch 1 on one B200.

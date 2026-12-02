@@ -41,6 +41,22 @@ Sources read 2026-11-28 to 2026-12-02. Code facts are from the starting code in 
 - Both rows in one padded prefill: 0 to 1.3e-4 per layer. The decode steps: 1.6e-3 to 4.2e-3 per layer. Matrix products of other shapes round differently in bfloat16.
 - Each side's own chain from the embeddings through the 4 layers: 5.9e-3 after layer 3, with the same top token at 99.23 % of positions.
 
+### Calibration on the B200
+
+Run `20261202-070000-first`, against the originals `originals/ergo/B200/584f901772dd` (14 cases, 1.03 to 8.21 s per output, median 3.03 s; two runs of a case were identical). The difference is the mean and the worst over the output's positions of |output − original| / |original| (see `targets/ergo/README.md`).
+
+| Change | Mean | Worst |
+| --- | --- | --- |
+| The starting code again; `inference_mode`; experts in another order; the window mask written another way; stored outputs of seen inputs | 0 | 0 |
+| The RMS norm written out in float32 operations (a reordering) | 0.0019 | 0.0283 |
+| Router scores in bfloat16 | 0.0026 | 0.0365 |
+| The residual stream rounded to bfloat16 as it enters each layer | 0.0033 | 0.0564 |
+| 7 routed experts per token instead of 8 | 0.0157 | 0.3582 |
+| A window of 256 tokens instead of 512 | 0.0351 | 0.3570 |
+| No shared expert | 0.4823 | 2.6920 |
+
+In the GPU check, the reference's own paths differ by as much as the two changes of precision: decode against a full pass by 1.6e-3 to 4.2e-3 per layer, and transformers' default grouped experts against its eager experts by 3.5e-3 at layer 3 (an error over all tokens, not per position).
+
 ### Timings of the starting code, on the B200
 
 Layers 2 and 3 alone, fed the hidden states that layers 0 and 1 make from random tokens.

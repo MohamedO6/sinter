@@ -30,6 +30,10 @@ The full model puts 8 layers on each of 8 B200s. At 21 GB a layer, weights (abou
 
 In the GPU check, layers 2 and 3 alone peaked at 55.8 GiB in a prefill of 8 × 4,096 tokens (kind 6) and at about 25 GiB in decode. The frozen layers add about 11 GB, and the kept input of kind 6 about 1.1 GB. The peak of a case through the adapter is not measured.
 
+## Calibration
+
+The candidates are in `calibration/candidates.json`. Two changes of precision were measured and are not candidates: router scores in bfloat16 (mean 0.0026, worst 0.0365) and the residual stream rounded to bfloat16 as it enters each layer (0.0033, 0.0564), in run `20261202-070000-first` on the B200, indexes 9 and 7. A change that only reorders the RMS norm gave 0.0019 and 0.0283 in the same run, and the reference's own code paths differ by as much (see `knowledge/models/ergo.md`). Over two layers a loss of precision of this size cannot be told from a reordering. The final run of all 64 layers checks it, where such a loss builds up over depth.
+
 ## Kinds of workload
 
 A kind is one batch size with one prompt length and one number of new tokens. Each kind has one practice case and one hidden case, which differ only in their seed, and each kind counts the same in a verdict.
