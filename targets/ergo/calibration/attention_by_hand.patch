@@ -1,0 +1,33 @@
+diff --git a/ergo/layers.py b/ergo/layers.py
+index 59a0c34..0ba5456 100644
+--- a/ergo/layers.py
++++ b/ergo/layers.py
+@@ -49,6 +49,19 @@ def apply_rope(x: torch.Tensor, cos: torch.Tensor, sin: torch.Tensor) -> torch.T
+     return (xf * cos[:, None] + rotate_half(xf) * sin[:, None]).to(x.dtype)
+ 
+ 
++def attend(q, k, v, mask, scale: float, queries: int = 512) -> torch.Tensor:
++    """Attention written out, a block of queries at a time: the scores in float32, the softmax, and the weighted sum
++    of the values in the dtype of v."""
++    groups = q.shape[1] // k.shape[1]
++    k, v = k.repeat_interleave(groups, 1), v.repeat_interleave(groups, 1)
++    out = []
++    for s in range(0, q.shape[2], queries):
++        scores = torch.matmul(q[:, :, s:s + queries].float(), k.float().transpose(-1, -2)) * scale
++        scores = scores.masked_fill(~mask[:, :, s:s + queries], float("-inf"))
++        out.append(torch.matmul(scores.softmax(-1).to(v.dtype), v))
++    return torch.cat(out, 2)
++
++
+ class Layer:
+     """Layer `index` of the checkpoint, from its tensors by their checkpoint names (see weights.expected)."""
+ 
+@@ -104,7 +117,7 @@ class Layer:
+             q, k = q * self.qk_scale, k * self.qk_scale
+         k, v = cache.update(self.index, k, v, step)
+         mask = step.global_mask if self.is_global else step.local_mask
+-        out = F.scaled_dot_product_attention(q, k, v, attn_mask=mask, scale=c.head_dim**-0.5, enable_gqa=True)
++        out = attend(q, k, v, mask, c.head_dim**-0.5)
+         return F.linear(out.transpose(1, 2).reshape(b, t, -1), self.wo)
+ 
+     def dense(self, x: torch.Tensor) -> torch.Tensor:

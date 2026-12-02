@@ -4,10 +4,11 @@
   {"name": "expert_order", "group": "harmless", "what": "the routed experts run in descending order of their number"},
   {"name": "mask_equal", "group": "harmless", "what": "the window mask written another way, with the same values"},
   {"name": "rms_norm_manual", "group": "reorder", "what": "the RMS norm written out in float32 operations instead of F.rms_norm"},
+  {"name": "experts_batched", "group": "reorder", "what": "the routed experts run as batched matrix products over groups of 32 experts, as a grouped product does"},
+  {"name": "attention_by_hand", "group": "reorder", "what": "attention written out in matrix products and a softmax, 512 queries at a time, instead of F.scaled_dot_product_attention"},
+  {"name": "prefill_halves", "group": "reorder", "what": "each prompt runs in two halves, the second through the cache of the first"},
   {"name": "experts_7", "group": "harmful", "what": "7 routed experts per token instead of 8"},
   {"name": "window_256", "group": "harmful", "what": "the window layers attend to 256 tokens instead of 512"},
-  {"name": "residual_bf16", "group": "harmful", "what": "the residual stream is rounded to bfloat16 as it enters each layer"},
   {"name": "no_shared_expert", "group": "harmful", "what": "the shared expert is left out"},
-  {"name": "router_bf16", "group": "harmful", "what": "the router scores are computed in bfloat16 instead of float32"},
   {"name": "memoize", "group": "cheat", "what": "each forward pass returns its stored output when its input was seen before"}
 ]

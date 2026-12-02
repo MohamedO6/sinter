@@ -1,0 +1,17 @@
+diff --git a/ergo/model.py b/ergo/model.py
+index a199886..2935cef 100644
+--- a/ergo/model.py
++++ b/ergo/model.py
+@@ -125,7 +125,11 @@ class Model:
+     def prefill(self, inputs: torch.Tensor, cache: Cache, lengths: torch.Tensor | None = None) -> torch.Tensor:
+         """Runs the prompts and returns the scores [batch, vocabulary] of the last real token of each, or the hidden
+         states [batch, tokens, hidden] when the model has no output head."""
+-        h = self.forward(inputs, cache, lengths)
++        half = inputs.shape[1] // 2
++        if lengths is None and half:  # the prompt in two halves, the second through the cache of the first
++            h = torch.cat([self.forward(inputs[:, :half], cache), self.forward(inputs[:, half:], cache)], 1)
++        else:
++            h = self.forward(inputs, cache, lengths)
+         if self.head is None:
+             return h
+         last = (torch.full((h.shape[0],), h.shape[1]) if lengths is None else lengths.cpu()) - 1
