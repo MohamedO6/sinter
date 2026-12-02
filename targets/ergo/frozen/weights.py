@@ -33,7 +33,7 @@ def unpack_mxfp4(blocks: torch.Tensor, scales: torch.Tensor, dtype=torch.bfloat1
     out = torch.empty(blocks.shape[0], 32, dtype=dtype, device=blocks.device)
     out[:, 0::2] = lut[(blocks & 0x0F).to(torch.int)]
     out[:, 1::2] = lut[(blocks >> 4).to(torch.int)]
-    torch.ldexp(out, exponents, out=out)
+    torch.mul(out, torch.pow(2.0, exponents), out=out)  # torch.ldexp, which fails on a GPU after the first in torch 2.11
     return out.view(*prefix, rows, packed * 2)
 
 

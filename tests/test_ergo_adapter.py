@@ -19,7 +19,7 @@ from targets.shared import llm  # noqa: E402
 
 FROZEN = Path(adapter.__file__).parent / "frozen"
 # The digest of frozen/*.py. It makes the input of every case: a change to it needs new originals.
-FROZEN_SHA256 = "34e4a34d44db9e395805d20efb5dca6791108145d3b69325e1a2cba757ea9f57"
+FROZEN_SHA256 = "d61fa998f95d2697d2a3d54039a9c8b5ff4b3175f3ddb8802eca8351a263e1e6"
 CASE = Case("t", "", 5, "practice", "1", {"batch": 2, "prompt_tokens": 6, "new_tokens": 3})
 
 

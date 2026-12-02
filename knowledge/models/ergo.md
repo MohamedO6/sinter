@@ -73,3 +73,9 @@ Layers 2 and 3 alone, fed the hidden states that layers 0 and 1 make from random
 | Decode after a 1,024-token prompt | 8.6 tokens/s | 37.1 tokens/s | 83.6 tokens/s |
 
 The decode peaks were about 25 GiB. Through the adapter, kind 1 (one request of 256 tokens, then 48 decode steps) took 1.49 s per output, the median of the originals run on the B200 on 2026-12-02. The peak of a case through the adapter, with the frozen layers 0 and 1, is not measured.
+
+### Two GPUs
+
+On two L40S on 2026-12-02 (`--gpu L40S:2`, torch 2.11.0, kind 1), with layer 2 on the first GPU and layer 3 on the second, the output is equal to the bit to the output of one L40S.
+
+`torch.ldexp` stops with a CUDA illegal memory access when its tensors are on a GPU after the first; `torch.mul(x, torch.pow(2.0, exponents))` gives the same bits on every GPU.
