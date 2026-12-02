@@ -143,9 +143,12 @@ def test_a_subset_of_layers_fed_the_recorded_hidden_states_matches_the_full_mode
 
 
 def test_the_gpu_check_runs_on_a_tiny_checkpoint_and_finds_our_layers_equal(checkpoint, capsys):
-    sys.path.insert(0, str(Path(__file__).parents[1] / "targets" / "qwen"))
-    import gpu_check
+    import importlib.util
 
+    path = Path(__file__).parents[1] / "targets" / "qwen" / "gpu_check.py"
+    spec = importlib.util.spec_from_file_location("qwen_gpu_check", path)  # Ergo has a gpu_check too
+    gpu_check = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(gpu_check)
     gpu_check.main(checkpoint[0], "cpu", small=True)
     out = capsys.readouterr().out
     rows = [line.split() for line in out.splitlines() if "_attention" in line]
