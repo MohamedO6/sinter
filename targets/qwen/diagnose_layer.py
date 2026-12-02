@@ -111,7 +111,7 @@ def main(folder: Path, device: str, small: bool, index: int, hub_kernels: bool =
     layer_ref = ref.model.layers[index]
     attn = layer_ref.linear_attn
     print(f"kernelized: {getattr(ref, '_use_kernels', None)}; gated norm forward from "
-          f"{type(attn.norm).forward.__module__}")
+          f"{getattr(attn.norm.forward, '__func__', attn.norm.forward).__module__}")  # kernelize sets it on the instance
     kept, calls = {}, {}
 
     def detached(value):
