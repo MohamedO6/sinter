@@ -208,7 +208,7 @@ def main(folder: Path, device: str, layers: list[int] | None, kinds: list[str], 
         work.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps(settings))
         say(f"\n=== {name}: {codes[name]} ===")
-        done = subprocess.run([sys.executable, str(Path(__file__).resolve()), "--child", str(path)])
+        done = subprocess.run([sys.executable, str(Path(__file__).resolve()), "--child", str(path)], check=False)
         if done.returncode:
             say(f"[{name}] the process ended with code {done.returncode}")
 
