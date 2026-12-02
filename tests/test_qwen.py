@@ -157,7 +157,7 @@ def test_the_gpu_check_runs_on_a_tiny_checkpoint_and_finds_our_layers_equal(chec
     assert "kind 2: batch 2, 70 + 3 tokens" in out
 
 
-def test_the_layer_diagnosis_runs_on_a_tiny_checkpoint_and_finds_every_step_equal(checkpoint, capsys):
+def test_the_layer_diagnosis_runs_on_a_tiny_checkpoint_and_finds_every_step_of_a_prefill_and_a_decode_equal(checkpoint, capsys):
     import importlib.util
 
     path = Path(__file__).parents[1] / "targets" / "qwen" / "diagnose_layer.py"
@@ -167,4 +167,4 @@ def test_the_layer_diagnosis_runs_on_a_tiny_checkpoint_and_finds_every_step_equa
     diagnose.main(checkpoint[0], "cpu", small=True, index=0)
     out = capsys.readouterr().out
     rows = [line for line in out.splitlines() if line.endswith(("EQUAL", "differs"))]
-    assert len(rows) == 64 and all(row.endswith("EQUAL") for row in rows), out
+    assert len(rows) == 78 and all(row.endswith("EQUAL") for row in rows), out

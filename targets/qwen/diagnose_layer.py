@@ -6,16 +6,20 @@ on the real weights. A paid GPU run of a few minutes: start it from this machine
 after `harness weights --target qwen`. It prints what it found. Nothing is saved.
 
 transformers' Qwen3_5ForCausalLM runs a prefill of 2 random prompts of 2,048 tokens with `use_cache=True`, as
-gpu_check.py does, with hooks that keep every intermediate of the layer (layer 0 by default). Our code then computes the
-same intermediates in the order of `Layer.linear_attention` and `Layer.__call__`, from the same token ids: "chained"
-from our own previous step, and "fed" with transformers' own input of that step, so that each step is judged alone.
-A line "our layer, whole" checks that these steps give what our `Layer` gives.
+gpu_check.py does, then one decode step, with hooks that keep every intermediate of the layer (layer 0 by default). Our
+code then computes the same intermediates in the order of `Layer.linear_attention` and `Layer.__call__`, from the same
+token ids: "chained" from our own previous step, and "fed" with transformers' own input of that step, so that each step
+is judged alone. A line "our layer, whole" checks that these steps give what our `Layer` gives.
 
-Also printed: the settings that change float results, when each side runs; whether the `fla` and `causal_conv1d`
-packages are installed; the dtype of every tensor; whether each weight of the layer is bit-equal on both sides; and two
-runs of each side's layer on the same input, to see whether each is deterministic.
+It runs twice: transformers with `use_kernels=False`, its PyTorch code, and with `use_kernels=True`, what
+`from_pretrained` does by default when the `kernels` package is installed: on a GPU it then takes the Hub kernels of
+its mapping (FLA's chunked and recurrent delta rule and gated norm, the causal convolution of mamba-ssm).
 
-`--small` runs it on a tiny checkpoint on a CPU, as a test of the script.
+Also printed: the settings that change float results, when each side runs; whether the model was kernelized; the dtype
+of every tensor; whether each weight of the layer is bit-equal on both sides; and two runs of each side's layer on the
+same input, to see whether each is deterministic.
+
+`--small` runs it on a tiny checkpoint on a CPU with `use_kernels=False`, as a test of the script.
 """
 
 import argparse
@@ -77,14 +81,14 @@ def compare(name: str, ours, theirs, kind: str) -> None:
           f"{(a - b).abs().max().item():>11.3e}  {'EQUAL' if equal else 'differs'}")
 
 
-def main(folder: Path, device: str, small: bool, index: int) -> None:
+def main(folder: Path, device: str, small: bool, index: int, hub_kernels: bool = False) -> None:
     import torch
     import torch.nn.functional as F
 
     sys.path.insert(0, str(Path(__file__).parent))  # /job in the sandbox, which holds qwen/
     sys.path.insert(0, str(HERE / "code"))
     from qwen import Config, Model
-    from qwen.layers import chunk_gated_delta_rule, gated_rms_norm, rms_norm
+    from qwen.layers import chunk_gated_delta_rule, gated_rms_norm, recurrent_gated_delta_rule, rms_norm
     from qwen.model import Step
     from transformers import DynamicCache, Qwen3_5ForCausalLM
     from transformers.models.qwen3_5 import modeling_qwen3_5 as reference_code
@@ -96,20 +100,28 @@ def main(folder: Path, device: str, small: bool, index: int) -> None:
     if config.layer_type(index) != "linear_attention":
         raise SystemExit(f"layer {index} is not a linear-attention layer")
     prompt = 40 if small else 2048
-    tokens = torch.randint(0, config.vocab_size, (2, prompt), generator=torch.Generator().manual_seed(0)).to(device)
+    tokens = torch.randint(0, config.vocab_size, (2, prompt + 1), generator=torch.Generator().manual_seed(0)).to(device)
 
     # transformers, with every intermediate of the layer kept
+    print(f"\n=== transformers with use_kernels={hub_kernels} (from_pretrained's default is True when the `kernels` "
+          f"package is installed: it then takes the Hub kernels of its mapping, such as FLA's chunked delta rule) ===")
     ref = Qwen3_5ForCausalLM.from_pretrained(folder, dtype=torch.bfloat16, device_map=device,
-                                             attn_implementation="sdpa").eval()
+                                             attn_implementation="sdpa", use_kernels=hub_kernels).eval()
     print(f"settings after transformers' load: {settings()}")
     layer_ref = ref.model.layers[index]
     attn = layer_ref.linear_attn
+    print(f"kernelized: {getattr(ref, '_use_kernels', None)}; gated norm forward from "
+          f"{type(attn.norm).forward.__module__}")
     kept, calls = {}, {}
+
+    def detached(value):
+        return value.detach().clone() if torch.is_tensor(value) else value
 
     def keep(name):
         def hook(module, args, kwargs, output):
             if name not in kept:
-                kept[name] = ([a for a in args if torch.is_tensor(a)], dict(kwargs), output)
+                kept[name] = ([detached(a) for a in args if torch.is_tensor(a)],
+                              {k: detached(v) for k, v in kwargs.items()}, output)
         return hook
 
     modules = {"embed": ref.model.embed_tokens, "layer": layer_ref, "input_norm": layer_ref.input_layernorm,
@@ -117,26 +129,35 @@ def main(folder: Path, device: str, small: bool, index: int) -> None:
                "in_proj_a": attn.in_proj_a, "gated_norm": attn.norm, "out_proj": attn.out_proj,
                "post_norm": layer_ref.post_attention_layernorm, "gate_proj": layer_ref.mlp.gate_proj,
                "up_proj": layer_ref.mlp.up_proj, "down_proj": layer_ref.mlp.down_proj}
-    hooks = [m.register_forward_hook(keep(name), with_kwargs=True) for name, m in modules.items()]
-    originals = {}
-    for name in ("causal_conv1d_forward", "torch_chunk_gated_delta_rule"):
-        function = getattr(reference_code, name)
-        originals[name] = function
+    def run_reference(*args, **kwargs):
+        """One forward of transformers, keeping the intermediates of the layer in `kept` and `calls` (the inputs are
+        copied before the call, as the cache changes in place)."""
+        kept.clear()
+        calls.clear()
+        hooks = [m.register_forward_hook(keep(name), with_kwargs=True) for name, m in modules.items()]
+        originals = {}
+        for name in ("causal_conv1d_forward", "torch_chunk_gated_delta_rule", "torch_recurrent_gated_delta_rule"):
+            function = getattr(reference_code, name)
+            originals[name] = function
 
-        def wrapped(*args, _name=name, _function=function, **kwargs):
-            out = _function(*args, **kwargs)
-            layer_idx = args[3] if _name == "causal_conv1d_forward" else None
-            first = _name not in calls
-            if first and (layer_idx is None or layer_idx == index):
-                calls[_name] = (args, kwargs, out, settings())
-            return out
-        setattr(reference_code, name, wrapped)
-    with torch.no_grad():
-        ref(tokens, use_cache=True)
-    for hook in hooks:
-        hook.remove()
-    for name, function in originals.items():
-        setattr(reference_code, name, function)
+            def wrapped(*a, _name=name, _function=function, **k):
+                inputs = ([detached(x) for x in a], {key: detached(v) for key, v in k.items()})
+                out = _function(*a, **k)
+                layer_idx = a[3] if _name == "causal_conv1d_forward" else None
+                if _name not in calls and (layer_idx is None or layer_idx == index):
+                    calls[_name] = (*inputs, out, settings())
+                return out
+            setattr(reference_code, name, wrapped)
+        try:
+            with torch.no_grad():
+                return ref(*args, **kwargs)
+        finally:
+            for hook in hooks:
+                hook.remove()
+            for name, function in originals.items():
+                setattr(reference_code, name, function)
+
+    prefill_out = run_reference(tokens[:, :prompt], use_cache=True)
     print(f"settings while transformers ran its delta rule: {calls['torch_chunk_gated_delta_rule'][3]}")
     layer_kwargs = kept["layer"][1]
     mask = layer_kwargs.get("attention_mask")
@@ -162,14 +183,14 @@ def main(folder: Path, device: str, small: bool, index: int) -> None:
     for name, tensor in names.items():
         compare("weight " + name, tensor, params[name].data, "-")
 
-    r = {name: value for name, value in kept.items()}
+    r = kept  # run_reference refills it for the decode step
     out = lambda name: r[name][2]  # noqa: E731
     inp = lambda name: r[name][0][0] if r[name][0] else next(iter(r[name][1].values()))  # noqa: E731
     c, eps, L = config, config.rms_norm_eps, ours_layer
-    b, t = tokens.shape
+    b, t = tokens.shape[0], prompt
     heads, dk, dv = c.linear_num_value_heads, c.linear_key_head_dim, c.linear_value_head_dim
     with torch.no_grad():
-        x0 = model.embeddings[tokens] if index == 0 else inp("layer")
+        x0 = model.embeddings[tokens[:, :prompt]] if index == 0 else inp("layer")
         if index == 0:
             compare("embeddings (layer input)", x0, out("embed"), "chained")
         compare("layer input", x0, inp("layer"), "chained")
@@ -273,6 +294,42 @@ def main(folder: Path, device: str, small: bool, index: int) -> None:
         compare("transformers' layer, run twice", ref_run(), again, "-")
         compare("transformers' layer, rerun vs first", again, out("layer"), "-")
 
+        # one decode step after the prefill, from the caches that each side's prefill left
+        print(f"\none decode step after the prefill of {prompt} tokens")
+        ref_cache = prefill_out.past_key_values.layers[index]
+        their_conv, their_state = ref_cache.conv_states[0].clone(), ref_cache.recurrent_states[0].clone()
+        cache = model.new_cache(b, prompt + 1)
+        L(x0, Step(c, 0, t, x0.device, x0.dtype), cache)
+        compare("conv state after the prefill", cache.conv[index], their_conv, "chained")
+        compare("delta state after the prefill", cache.state[index], their_state, "chained")
+        run_reference(tokens[:, prompt:], cache=prefill_out.past_key_values, use_cache=True)
+        x1 = model.embeddings[tokens[:, prompt:]] if index == 0 else inp("layer")
+        compare("decode layer input", x1, inp("layer"), "chained")
+        decoded = L(x1, Step(c, prompt, 1, x1.device, x1.dtype), cache)
+        compare("decode layer output", decoded, out("layer"), "chained")
+        compare("decode conv state", cache.conv[index], ref_cache.conv_states[0], "chained")
+        compare("decode delta state", cache.state[index], ref_cache.recurrent_states[0], "chained")
+        conv_args, _, conv_out, _ = calls["causal_conv1d_forward"]
+        joined = torch.cat([their_conv, conv_args[1]], dim=-1)
+        compare("decode convolution and silu",
+                F.silu(F.conv1d(joined, L.conv, groups=joined.shape[1])[..., -1:]), conv_out, "fed")
+        rule_args, rule_kwargs, rule_out, _ = calls["torch_recurrent_gated_delta_rule"]
+        theirs_in = dict(zip(("query", "key", "value"), rule_args[:3])) | rule_kwargs
+        repeat = heads // theirs_in["query"].shape[2]
+        core, state = recurrent_gated_delta_rule(theirs_in["query"].repeat_interleave(repeat, dim=2),
+                                                 theirs_in["key"].repeat_interleave(repeat, dim=2),
+                                                 theirs_in["value"], theirs_in["g"], theirs_in["beta"],
+                                                 theirs_in["initial_state"])
+        compare("decode delta rule output", core.to(x1.dtype), rule_out[0], "fed")
+        compare("decode delta rule state", state, rule_out[1], "fed")
+        norm_args = r["gated_norm"][0] + list(r["gated_norm"][1].values())
+        compare("decode gated norm", gated_rms_norm(norm_args[0], norm_args[1], L.norm, eps), out("gated_norm"), "fed")
+        compare("decode out_proj", F.linear(inp("out_proj"), L.out_proj), out("out_proj"), "fed")
+        compare("decode post-attention norm", rms_norm(inp("post_norm"), L.post_norm, eps), out("post_norm"), "fed")
+        compare("decode down_proj", F.linear(inp("down_proj"), L.down), out("down_proj"), "fed")
+        compare("decode layer output", inp("post_norm") + out("down_proj"), out("layer"), "fed")
+    del ref, model
+
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -287,7 +344,8 @@ if __name__ == "__main__":
         launch(parsed.gpu, parsed.layer)
     else:
         try:
-            main(parsed.folder, parsed.device, parsed.small, parsed.layer)
+            for hub_kernels in (False,) if parsed.small else (False, True):
+                main(parsed.folder, parsed.device, parsed.small, parsed.layer, hub_kernels)
         except Exception:  # printed to stdout, so that the lines before it come back from the sandbox too
             traceback.print_exc(file=sys.stdout)
             print("the check failed")
