@@ -9,6 +9,7 @@ A job is a JSON object, and the file holds one job or a list of jobs:
 
   mode             "originals", "evaluate", "profile" or "load"
   target           the name of the adapter
+  option           the options of the target (``harness.adapter.option_text``); none for the default run
   arms             {name: folder of that arm's inference code}; "originals", "profile" and "load" use one arm
   groups           the case groups to run: "practice", "hidden" or both
   kinds            the kinds of input to run; the default is every kind
@@ -360,7 +361,7 @@ def summary(arm: Arm, load: dict | None, runs: list[dict], failed_in: str | None
 
 def make_originals(job: dict, store, workdir: Path) -> dict:
     (name, code), = job["arms"].items()
-    arm = Arm(name, job["target"], Path(code), workdir)
+    arm = Arm(name, job["target"], Path(code), workdir, job.get("option", ""))
     load = arm.request({"op": "load"}, job["load_timeout_s"])
     runs, chains, failed_in = [], [], None if load else "load"
     for case in load_cases(job, store) if load else []:
@@ -523,7 +524,8 @@ def time_again(arms: list[Arm], job: dict, cases: list[Case], runs: dict[str, li
     folder = workdir / "again"
     folder.mkdir()
     folder.chmod(0o755)
-    fresh = [Arm(arm.name, job["target"], Path(job["arms"][arm.name]), folder) for arm in arms]
+    fresh = [Arm(arm.name, job["target"], Path(job["arms"][arm.name]), folder, job.get("option", ""))
+             for arm in arms]
     restore_caches(fresh, job, store, packed)
     with spent("load"), ThreadPoolExecutor(len(fresh)) as pool:
         loaded = list(pool.map(lambda arm: arm.request({"op": "load"}, job["load_timeout_s"]), fresh))
@@ -600,7 +602,8 @@ def late_checks(arms: list[Arm], checked: dict, pending: list, held: dict, limit
 
 def evaluate(job: dict, store, workdir: Path) -> dict:
     cases = load_cases(job, store)
-    arms = [Arm(name, job["target"], Path(code), workdir) for name, code in job["arms"].items()]
+    arms = [Arm(name, job["target"], Path(code), workdir, job.get("option", ""))
+            for name, code in job["arms"].items()]
     restore_caches(arms, job, store)
     original = lambda case: np.load(io.BytesIO(store.get(original_key(job["originals"], case))))
     with spent("load"), ThreadPoolExecutor(len(arms) + THREADS) as pool:
@@ -746,7 +749,7 @@ def evaluate(job: dict, store, workdir: Path) -> dict:
 def make_profile(job: dict, store, workdir: Path) -> dict:
     """Profiles one output of the practice case of every kind, each after a warm-up of its shape."""
     (name, code), = job["arms"].items()
-    arm = Arm(name, job["target"], Path(code), workdir)
+    arm = Arm(name, job["target"], Path(code), workdir, job.get("option", ""))
     restore_caches([arm], job, store)
     load = arm.request({"op": "load"}, job["load_timeout_s"])
     trace = arm.out / "trace.json"
@@ -775,7 +778,8 @@ def profile_load(job: dict, store, workdir: Path) -> dict:
     (name, code), = job["arms"].items()
     rounds, first = [], None
     for index, (copies, profiled) in enumerate(((1, True), (1, False), (2, False))):
-        arms = [Arm(name, job["target"], Path(code), workdir / f"{index}-{copy}") for copy in range(copies)]
+        arms = [Arm(name, job["target"], Path(code), workdir / f"{index}-{copy}", job.get("option", ""))
+                for copy in range(copies)]
         restore_caches(arms, job, store)
         before = [cache_files(arm) for arm in arms]
         request = {"op": "load", "profile": str(arms[0].out / "home" / "load_stacks.txt") if profiled else None}

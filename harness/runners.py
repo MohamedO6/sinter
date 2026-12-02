@@ -25,7 +25,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from harness import practice
-from harness.adapter import TARGETS
+from harness.adapter import TARGETS, load_target
 from harness.config import AWS_KEYS, MODAL_APP, ROOT, WEIGHTS_VOLUME, dollars_per_second
 from harness.gpu.scratch import run as run_script
 from harness.records import record_spend
@@ -176,15 +176,15 @@ class ModalRunner:
     def image(self):
         return gpu_image(self.target)
 
-    def download_weights(self) -> None:
+    def download_weights(self, option: str = "") -> None:
         """Puts the weight files of the target on the weights volume. It runs on a CPU.
 
         The ``weights`` of the runtime name the repository, the file patterns, the folder on the volume and,
         optionally, the ``revision``: a commit, so that the originals belong to fixed weights. ``HF_TOKEN`` is passed
-        when it is set, for a gated repository."""
+        when it is set, for a gated repository. The target's options can ask for other files (``Target.weights``)."""
         import modal
 
-        weights = runtime(self.target)["weights"]
+        weights = load_target(self.target, option).weights(runtime(self.target)["weights"])
         token = {"HF_TOKEN": os.environ["HF_TOKEN"]} if os.environ.get("HF_TOKEN") else {}
         sandbox = modal.Sandbox.create(
             app=modal.App.lookup(MODAL_APP, create_if_missing=True), image=self.image(), timeout=3600,

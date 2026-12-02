@@ -118,3 +118,17 @@ def test_the_ids_and_the_output_positions_of_the_practice_cases_never_change():
         made.update(workload.case_ids(case).astype("<i8").tobytes())
         made.update(np.stack(workload.positions(case)).astype("<i8").tobytes())
     assert made.hexdigest() == "043860150cee795d7e3381ddd76e4e75fb14e45082ca4061f43657cbb92a9f56"
+
+
+def test_a_selection_from_layer_0_or_1_gives_the_output_of_layers_2_and_3_fed_by_the_frozen_layers(target, tmp_path):
+    from harness.adapter import load_target
+    from targets.shared.top_token import same_top_token
+
+    default = target.generate(CASE)
+    for option in ("layers=0-3", "layers=1-3"):
+        chosen = load_target("ergo", option)
+        chosen.load(starting_code("ergo"))
+        assert chosen.layers == tuple(range(int(option[7]), 4))
+        np.testing.assert_allclose(chosen.generate(CASE), default, rtol=1e-4, atol=1e-4)
+    assert same_top_token("ergo", default, default) == 1.0
+    assert same_top_token("ergo", default, -default) < 1.0

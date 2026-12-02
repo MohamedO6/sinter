@@ -20,6 +20,8 @@ The full model is 64 layers on 8 GPUs. A test runs layers 2 and 3 on one GPU: la
 
 The input of layer 2 comes from `frozen/`, made once per case and kept on the GPU. The adapter's `clock` leaves its time out, so the timed call holds layers 2 and 3 only. The output is the hidden states that leave layer 3, in float32, at some positions of the case (`positions` in `targets/shared/llm.py`): every decoded position, the last prompt position of each request, and 256 other prompt positions over the requests, which a hash of the seed picks (all of them when the case has fewer). That is 273 to 800 positions, 9 to 26 MB per case. The positions are chosen with the input, outside the timed call.
 
+`--option layers=<first>-<last>` (or `all`) runs other layers, in order across the GPUs of the run (`--gpu B200:8`), with the layers before them in `frozen/`. From layer 0 the embeddings run too. Every weight file is then downloaded (`harness weights --target ergo --option layers=all`, 626 GB). The output is the hidden states that leave the last selected layer, before the final norm. For two outputs of layer 63, `python -m targets.shared.top_token --target ergo made.npy original.npy` gives the share of positions with the same top token. The memory rule counts 21 GB per selected layer at rest over all GPUs, and 80 GiB of peak on each GPU.
+
 The target has no single steps: with two layers, the check of the output covers what they would.
 
 `difference` is, for each position, |output − original| / |original| over the 8,192 values of the hidden state; `mean` is its average over the positions and `worst` its largest. An output of another shape, or with a value that is not finite, gets 1e9.

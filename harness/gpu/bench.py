@@ -14,8 +14,8 @@ test, with the limits of a test, against the stored originals of the practice ca
 a function of the code before or after the load, or with ``worker=True`` in a worker process of its own, as an arm of
 a test runs, so that two versions run side by side. Two versions of the same modules cannot load in one process.
 
-It reads ``$SCRATCH_TARGET``, ``$SCRATCH_GPU``, ``$PRACTICE_STORE`` and ``$PRACTICE_ORIGINALS``, which a scratch run
-sets.
+It reads ``$SCRATCH_TARGET``, ``$SCRATCH_OPTION``, ``$SCRATCH_GPU``, ``$PRACTICE_STORE`` and
+``$PRACTICE_ORIGINALS``, which a scratch run sets.
 """
 
 import atexit
@@ -46,9 +46,15 @@ def target() -> str:
     return os.environ["SCRATCH_TARGET"]
 
 
+def option() -> str:
+    """The options of the target in this campaign (``harness.adapter.option_text``)."""
+    return os.environ.get("SCRATCH_OPTION", "")
+
+
 def job() -> dict:
     """The fields of an evaluation job that the functions of ``harness.gpu.evaluate`` read."""
-    return DEFAULTS | {"target": target(), "originals": os.environ["PRACTICE_ORIGINALS"]}
+    return DEFAULTS | {"target": target(), "originals": os.environ["PRACTICE_ORIGINALS"]} | \
+        ({"option": option()} if option() else {})
 
 
 def store() -> LocalStore:
@@ -62,7 +68,7 @@ class InProcess:
 
     def __init__(self, name: str, code: Path):
         self.name, self.code, self.status, self.error, self.ended = name, code, "ok", None, False
-        self.target, self.out = load_target(target()), WORK / name
+        self.target, self.out = load_target(target(), option()), WORK / name
         self.out.mkdir(parents=True)
 
     def request(self, message: dict, timeout: float | None = None) -> dict:
@@ -73,7 +79,7 @@ def load(folder: str | Path = ".", worker: bool = False, name: str | None = None
     """The code in ``folder``, loaded. ``.target`` of a version in this process is its adapter."""
     code = Path(folder).resolve()
     name = name or f"{code.name}-{secrets.token_hex(2)}"
-    arm = Arm(name, target(), code, WORK) if worker else InProcess(name, code)
+    arm = Arm(name, target(), code, WORK, option()) if worker else InProcess(name, code)
     if arm.request({"op": "load"}, DEFAULTS["load_timeout_s"]) is None:
         raise RuntimeError(f"{code} did not load: {arm.error}\n{arm.log_tail()}")
     return arm
@@ -87,7 +93,7 @@ def cases(kinds: list[str | int] | None = None) -> list[Case]:
 
 def limits() -> Limits:
     """The allowed difference and the step limits that a test of this campaign uses."""
-    return evaluation.limits(target(), os.environ["SCRATCH_GPU"])
+    return evaluation.limits(target(), os.environ["SCRATCH_GPU"], option())
 
 
 def original(case: Case) -> np.ndarray:

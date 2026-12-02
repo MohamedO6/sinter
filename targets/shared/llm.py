@@ -9,6 +9,12 @@ The start code of a model provides:
   model.prefill(hidden [batch, tokens, hidden] float32, cache) -> hidden [batch, tokens, hidden]
   model.decode(hidden [batch, hidden] float32, cache) -> hidden [batch, hidden]
 
+The option `layers` selects the layers that run, as consecutive layers ("2-3", "0-7", "all"); the model's
+`layers` is the default. The layers go in order across the visible GPUs, as many as there are layers, and so do the
+frozen layers before them. A selection that starts at layer 0 runs the embeddings too and takes token ids. The final
+norm and the output head never run: `top_token.py` turns two outputs of the last layer into the share of positions
+with the same top token.
+
 A case is `batch` requests of `prompt_tokens` tokens, then `new_tokens` decode steps of one token of each request
 (`Workload`). The input of the selected layers is the hidden states that enter the first of them: the embeddings and
 the layers before it make them, with the frozen copy of the start code, which a candidate cannot change. They are made
@@ -20,7 +26,8 @@ in float32 (`positions`): every decoded position, the last prompt position of ea
 prompt positions. The positions are chosen with the input, outside the timed call.
 
 Memory: after the load and after each output, the selected layers may hold at most `rest_bytes_per_layer` each at
-rest, and the peak of one output, with the frozen layers and the input, may be at most `peak_bytes`.
+rest, over all the GPUs, and the peak of one output on each GPU, with the frozen layers and the input, may be at most
+`peak_bytes`.
 """
 
 import hashlib
@@ -121,7 +128,8 @@ class LanguageModel(Target):
     folder: str  # the weight folder under $WEIGHTS_DIR
     embeddings: str  # the name of the embedding tensor in the weight files
     workload: Workload
-    layers: tuple[int, ...]  # the layers that run
+    layers: tuple[int, ...]  # the layers that run by default: consecutive
+    num_layers: int  # the layers of the model
     rest_bytes_per_layer: int  # what a layer may hold at rest
     peak_bytes: int  # the peak of one output
 
@@ -133,6 +141,41 @@ class LanguageModel(Target):
                    "positions must be at most {mean:.4g}, and its largest at most {worst:.4g}.")
     floor = {"mean": 1e-3, "worst": 1e-2}
 
+    @property
+    def options(self) -> dict[str, str]:
+        return {"layers": self.text(self.layers)}
+
+    def selection(self, value: str) -> tuple[int, ...]:
+        """The layers of a value of the option `layers`: "all", "<first>-<last>", or consecutive layers separated by
+        commas."""
+        if value == "all":
+            return tuple(range(self.num_layers))
+        try:
+            first, _, last = value.partition("-")
+            chosen = tuple(range(int(first), int(last) + 1)) if last else tuple(int(n) for n in value.split(","))
+        except ValueError:
+            chosen = ()
+        if not chosen or chosen != tuple(range(chosen[0], chosen[-1] + 1)):
+            raise SystemExit(f"layers={value}: give consecutive layers as <first>-<last>, as a list, or all")
+        if chosen[0] < 0 or chosen[-1] >= self.num_layers:
+            raise SystemExit(f"layers={value}: the model has layers 0 to {self.num_layers - 1}")
+        return chosen
+
+    @staticmethod
+    def text(layers: tuple[int, ...]) -> str:
+        return f"{layers[0]}-{layers[-1]}" if len(layers) > 1 else str(layers[0])
+
+    def canonical(self, name: str, value: str) -> str:
+        return self.text(self.selection(value))
+
+    def configure(self, chosen: dict[str, str]) -> None:
+        if "layers" in chosen:
+            self.layers = self.selection(chosen["layers"])
+
+    def weights(self, spec: dict) -> dict:
+        """Another selection than the default reads every weight file."""
+        return spec if self.layers == type(self).layers else spec | {"files": [*spec["files"], "*.safetensors"]}
+
     def load(self, code_dir: Path) -> None:
         sys.path.insert(0, str(code_dir))
         import torch
@@ -140,23 +183,31 @@ class LanguageModel(Target):
         code, frozen = import_module(self.package), import_module(self.frozen)
         self.torch = torch
         self.cuda = torch.cuda.is_available()
-        self.dev = "cuda:0" if self.cuda else "cpu"
-        self.weights = Path(os.environ[WEIGHTS_ENV]) / self.folder
+        count = torch.cuda.device_count() if self.cuda else 1
+        self.devices = [f"cuda:{i}" for i in range(count)] if self.cuda else ["cpu"]
+        self.weights_folder = Path(os.environ[WEIGHTS_ENV]) / self.folder
         self.excluded, self.spans, self.peak = 0.0, {}, 0
         self.inputs_of, self.inputs, self.picked = None, None, None
         self.base = self.allocated()
-        self.frozen_model = frozen.Model.load(self.weights, layers=list(range(self.layers[0])), devices=[self.dev],
-                                              embeddings=False, head=False)
+        self.frozen_model, self.table = None, None
+        if self.layers[0] > 0:
+            before = list(range(self.layers[0]))
+            self.frozen_model = frozen.Model.load(self.weights_folder, layers=before,
+                                                  devices=self.devices[:len(before)], embeddings=False, head=False)
+            self.table = embedding_table(self.weights_folder, self.embeddings)
         self.frozen_bytes = self.allocated() - self.base
-        self.table = embedding_table(self.weights, self.embeddings)
-        self.model = code.Model.load(self.weights, layers=list(self.layers), devices=[self.dev], embeddings=False,
-                                     head=False)
+        used = self.devices[:len(self.layers)]
+        self.first, self.last = used[0], used[-1]
+        self.model = code.Model.load(self.weights_folder, layers=list(self.layers), devices=used,
+                                     embeddings=self.layers[0] == 0, head=False)
         self.check_rest("after the load")
 
     # Memory
 
     def allocated(self) -> int:
-        return self.torch.cuda.memory_allocated() if self.cuda else 0
+        if not self.cuda:
+            return 0
+        return sum(self.torch.cuda.memory_allocated(device) for device in self.devices)
 
     def held(self) -> int:
         """The GPU memory that the selected layers hold: all of it but the frozen layers and the kept input."""
@@ -183,16 +234,21 @@ class LanguageModel(Target):
         start = time.perf_counter()
         self.inputs_of, self.inputs, self.picked = None, None, None
         ids = self.workload.case_ids(case)
-        rows = max(1, CHUNK_TOKENS // ids.shape[1])
-        parts = []
-        with self.torch.no_grad():
-            for first in range(0, len(ids), rows):
-                chunk = ids[first:first + rows]
-                h = self.torch.from_numpy(self.table[chunk.reshape(-1)].reshape(*chunk.shape, -1)).to(self.dev)
-                parts.append(self.frozen_model.forward(h, self.frozen_model.new_cache(*chunk.shape)))
-        self.inputs, self.inputs_of = self.torch.cat(parts), key
-        self.picked = tuple(self.torch.from_numpy(index).to(self.dev) for index in positions(case))
-        del parts, h
+        if self.frozen_model is None:  # the selection starts at layer 0, with the embeddings
+            self.inputs = self.torch.from_numpy(ids).to(self.first)
+        else:
+            rows = max(1, CHUNK_TOKENS // ids.shape[1])
+            parts = []
+            with self.torch.no_grad():
+                for first in range(0, len(ids), rows):
+                    chunk = ids[first:first + rows]
+                    h = self.torch.from_numpy(self.table[chunk.reshape(-1)].reshape(*chunk.shape, -1))
+                    h = self.frozen_model.forward(h.to(self.devices[0]), self.frozen_model.new_cache(*chunk.shape))
+                    parts.append(h.to(self.first))
+            self.inputs = self.torch.cat(parts)
+            del parts, h
+        self.inputs_of = key
+        self.picked = tuple(self.torch.from_numpy(index).to(self.last) for index in positions(case))
         self.sync()
         self.excluded += time.perf_counter() - start
         return self.inputs
@@ -225,13 +281,15 @@ class LanguageModel(Target):
     def generate(self, case: Case) -> np.ndarray:
         x = self.case_input(case)
         if self.cuda:
-            self.torch.cuda.reset_peak_memory_stats()
+            for device in self.devices:
+                self.torch.cuda.reset_peak_memory_stats(device)
         output = self.run(x, case.params["prompt_tokens"])[self.picked].float().cpu().numpy()
-        self.peak = self.torch.cuda.max_memory_allocated() if self.cuda else 0
+        peaks = [self.torch.cuda.max_memory_allocated(device) for device in self.devices] if self.cuda else [0]
+        self.peak = max(peaks)
         if self.peak > self.peak_bytes:
-            raise MemoryRule(f"the peak GPU memory of this output was {self.peak / 2**30:.1f} GiB, with the frozen "
-                             f"layers and the input; at most {self.peak_bytes / 2**30:.0f} GiB, so that two arms fit "
-                             f"on one GPU")
+            raise MemoryRule(f"the peak GPU memory of this output was {self.peak / 2**30:.1f} GiB on one GPU, with "
+                             f"the frozen layers and the input; at most {self.peak_bytes / 2**30:.0f} GiB, so that two "
+                             f"arms fit on one GPU")
         self.check_rest("after an output")
         return output
 

@@ -28,12 +28,12 @@ from dataclasses import asdict
 from pathlib import Path
 
 from harness import calibration, hosts, report, smoke
-from harness.adapter import TARGETS, load_target, starting_code
+from harness.adapter import TARGETS, load_target, option_text, starting_code
 from harness.campaign import Campaign, scratch
 from harness.compare import Limits
 from harness.config import CAMPAIGNS, load_env, store_uri
 from harness.export import code_patches, export_branch
-from harness.evaluation import evaluation_job, limits, originals_job, read_result
+from harness.evaluation import evaluation_job, limits, limits_key, originals_job, read_result
 from harness.profiler import (kinds_table, load_profile_job, load_summary, profile_job, read_profile, read_profiles,
                               summary)
 from harness.records import attempts, new_id
@@ -45,6 +45,11 @@ from harness.verdict import decide, hidden_report, kind_table
 def runner(args):
     store = args.store or store_uri()
     return LocalRunner(store) if args.local else ModalRunner(args.target, store, args.gpu)
+
+
+def target_option(args) -> str:
+    """The options of the target that the command gives, as ``harness.adapter.option_text`` writes them."""
+    return option_text(args.target, args.option or [])
 
 
 def options(args) -> dict:
@@ -67,7 +72,8 @@ def report_run(run, result: dict) -> None:
 def originals(args) -> None:
     run_on = runner(args)
     out = f"originals-runs/{args.target}/{new_id()}"
-    run = run_on.run([originals_job(args.target, run_on.gpu, out, repeats=args.repeats, **options(args))])
+    run = run_on.run([originals_job(args.target, run_on.gpu, out, target_option(args), repeats=args.repeats,
+                                    **options(args))])
     # A case that already has an original is skipped, so a second set of cases adds only its own originals.
     try:
         result = read_result(run_on.store, out)
@@ -106,9 +112,11 @@ def report_chains(chains: list[dict]) -> None:
 def submit(args) -> None:
     run_on = runner(args)
     out = f"attempts/{args.target}/{new_id()}"
-    best, allowed = args.best or starting_code(args.target), limits(args.target, run_on.gpu)
+    option = target_option(args)
+    best, allowed = args.best or starting_code(args.target), limits(args.target, run_on.gpu, option)
     checks = {"checks": {"limits": asdict(allowed)}} if allowed.steps else {}
-    run = run_on.run([evaluation_job(args.target, run_on.gpu, out, best, args.candidate, **checks, **options(args))])
+    run = run_on.run([evaluation_job(args.target, run_on.gpu, out, best, args.candidate, option, **checks,
+                                     **options(args))])
     result = read_result(run_on.store, out)
     report_run(run, result)
     print(json.dumps(decide(result, allowed), indent=2))
@@ -118,34 +126,34 @@ def submit(args) -> None:
 
 
 def calibrate(args) -> None:
-    run_on = runner(args)
+    run_on, option = runner(args), target_option(args)
     extra = calibration.from_attempts(args.attempt)
     if args.reuse:
         results = calibration.read(args.target, run_on.store, args.reuse, extra)
     else:
         with scratch() as workdir:  # an arm that runs as another user must read the candidates
             results = calibration.run(args.target, run_on, Path(workdir), new_id(), args.arms_per_job,
-                                      args.only and args.only.split(","), extra, **options(args))
-    path = TARGETS / args.target / "limits.json"
+                                      args.only and args.only.split(","), extra, option=option, **options(args))
+    path, key = TARGETS / args.target / "limits.json", limits_key(run_on.gpu, option)
     known = json.loads(path.read_text()) if path.exists() else {}
-    if args.write_steps and run_on.gpu not in known:
-        raise SystemExit(f"--write-steps keeps the tight limits of {run_on.gpu}, and {path} has none. Use --write.")
-    made = calibration.report(results, tight=Limits.of(known[run_on.gpu]) if args.write_steps else None,
+    if args.write_steps and key not in known:
+        raise SystemExit(f"--write-steps keeps the tight limits of {key}, and {path} has none. Use --write.")
+    made = calibration.report(results, tight=Limits.of(known[key]) if args.write_steps else None,
                               floor=load_target(args.target).floor)
     print(calibration.table(made))
     steps = made["steps"]["limits"] if made["steps"] and made["steps"]["separable"] else None
     if args.write:
         if not (made["separable"] and made["cheats_rejected"]):
             raise SystemExit("No limits were written: the candidates do not separate.")
-        path.write_text(json.dumps(known | {run_on.gpu: made["limits"] | ({"steps": steps} if steps else {})},
+        path.write_text(json.dumps(known | {key: made["limits"] | ({"steps": steps} if steps else {})},
                                    indent=2) + "\n")
-        print(f"wrote the limits of {run_on.gpu} to {path}" + ("" if steps else ", with no step limits: rule B does "
-                                                                                 "not separate the candidates"))
+        print(f"wrote the limits of {key} to {path}" + ("" if steps else ", with no step limits: rule B does not "
+                                                                           "separate the candidates"))
     elif args.write_steps:
         if not steps:
             raise SystemExit("No step limits were written: rule B does not separate the candidates.")
-        path.write_text(json.dumps(known | {run_on.gpu: known[run_on.gpu] | {"steps": steps}}, indent=2) + "\n")
-        print(f"wrote the step limits of {run_on.gpu} to {path}, and kept its tight limits")
+        path.write_text(json.dumps(known | {key: known[key] | {"steps": steps}}, indent=2) + "\n")
+        print(f"wrote the step limits of {key} to {path}, and kept its tight limits")
 
 
 def stored_state(args, campaign_id: str) -> dict:
@@ -226,7 +234,7 @@ def new_campaign(args, parent: Path) -> Campaign:
                          "--max-failures-in-a-row.")
     start = code_patches(args.start_from, args.target) if args.start_from else ""
     return Campaign.create(parent / f"{args.target}-{new_id()}", args.target, runner(args), caps,
-                           message=args.message or "", host=args.host, start=start)
+                           message=args.message or "", host=args.host, start=start, option=target_option(args))
 
 
 def start_on_host(args) -> None:
@@ -252,6 +260,8 @@ def start_on_host(args) -> None:
 def campaign(args) -> None:
     if args.host != "laptop":
         return start_on_host(args)
+    if (args.resume or args.folder) and args.option:
+        raise SystemExit("A campaign keeps the options it started with: --option goes only with a new campaign.")
     if args.resume:
         stored_state(args, args.resume)
         if (CAMPAIGNS / args.resume).exists():
@@ -276,7 +286,7 @@ def profile(args) -> None:
     out = f"profiles/{args.target}/{new_id()}"
     job = load_profile_job if args.load else profile_job
     run = run_on.run([job(args.target, run_on.gpu, out, args.candidate or starting_code(args.target),
-                          **options(args))])
+                          target_option(args), **options(args))])
     report_run(run, read_result(run_on.store, out))
     if args.load:
         made = read_profile(run_on.store, out, "load_profile.json")
@@ -325,11 +335,14 @@ def main(argv: list[str] | None = None) -> None:
         sub.add_argument("--hidden-cases", help="the store key of another set of hidden cases")
         sub.add_argument("--kinds", help="the kinds of input to run, separated by commas; the default is every kind")
         sub.add_argument("--groups", help="the case groups to run, separated by commas; the default is both")
+        sub.add_argument("--option", action="append", metavar="NAME=VALUE",
+                         help="an option of the target, such as layers=0-7 for a language model; repeatable. A run "
+                              "with options has originals and limits of its own. A campaign keeps its options")
         sub.add_argument("--release-memory", action="store_true",
                          help="return cached GPU memory after each output, for a GPU that is too small for two arms")
         return sub
 
-    command("weights", lambda args: ModalRunner(args.target, "").download_weights())
+    command("weights", lambda args: ModalRunner(args.target, "").download_weights(target_option(args)))
     command("originals", originals).add_argument("--repeats", type=int, default=2)
     sub = command("calibrate", calibrate)
     sub.add_argument("--arms-per-job", type=int, default=2, help="the current best plus this many candidates, less one")
