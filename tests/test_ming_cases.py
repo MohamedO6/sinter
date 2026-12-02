@@ -16,7 +16,7 @@ def test_each_kind_gets_a_practice_and_a_hidden_case_of_its_size_and_caption_len
         practice, hidden = [case for case in cases if case.kind == kind]
         assert (practice.group, hidden.group) == ("practice", "hidden") and practice.prompt != hidden.prompt
         for case in (practice, hidden):
-            assert (case.width, case.height) == (width, height)
+            assert case.params == {"width": width, "height": height}
             assert caption(words([case.prompt])[0]) == tokens
             if styles == ("layers",):
                 assert set(json.loads(case.prompt)) == {"canvas_settings", "layers"}

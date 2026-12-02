@@ -13,6 +13,7 @@ from statistics import NormalDist
 
 import numpy as np
 
+from harness.cases import label
 from harness.checks import rule_b
 from harness.compare import Limits, within
 
@@ -331,7 +332,8 @@ def kind_of(case: dict) -> str:
 
 
 def size_of(case: dict) -> str:
-    return f"{case['width']}x{case['height']}"
+    """The parameters of a case of ``result["cases"]``, in a few characters."""
+    return label({name: value for name, value in case.items() if name not in ("id", "group", "kind")})
 
 
 def practice_report(result: dict, limits: Limits, arm: str = "candidate") -> list[dict]:

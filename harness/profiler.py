@@ -51,14 +51,18 @@ def read_profiles(store, prefix: str, first_kind: str = "") -> dict[str, dict]:
                                                          if item[0].isdigit() else 0, item[0])))
 
 
+def size(profile: dict) -> str:
+    """The parameters of the profiled case. A profile without them has the width and the height of an image."""
+    return profile.get("size") or f"{profile.get('width')}x{profile.get('height')}"
+
+
 def kinds_table(profiles: dict[str, dict]) -> str:
-    """One line for each kind: the time of its profiled image, per megapixel too, and how busy the GPU is."""
-    lines = [f"{'kind':<6}{'size':<11}{'seconds':>9}{'s per MP':>10}{'GPU busy':>10}"]
+    """One line for each kind: the time of its profiled image, and how busy the GPU is."""
+    lines = [f"{'kind':<6}{'size':<15}{'seconds':>9}{'GPU busy':>10}"]
     for kind, profile in profiles.items():
-        total, pixels = profile["total_seconds"], profile["width"] * profile["height"] / 1e6
+        total = profile["total_seconds"]
         busy = f"{profile['gpu_busy_seconds'] / total:.0%}" if "gpu_busy_seconds" in profile and total else ""
-        size = f"{profile['width']}x{profile['height']}"
-        lines.append(f"{kind:<6}{size:<11}{total:>9.3f}{total / pixels:>10.3f}{busy:>10}")
+        lines.append(f"{kind:<6}{size(profile):<15}{total:>9.3f}{busy:>10}")
     return "\n".join(lines)
 
 
@@ -66,7 +70,7 @@ def summary(profile: dict, top: int | None = TOP) -> str:
     """The profile of one image. With ``top`` None: every row by its whole name, and the time of each occurrence of
     a stage."""
     total = profile["total_seconds"]
-    lines = [f"One image, {profile.get('width')}x{profile.get('height')}, on {profile.get('device')}: "
+    lines = [f"One image, {size(profile)}, on {profile.get('device')}: "
              f"{total:.3f} s, peak GPU memory {profile.get('peak_memory_bytes', 0) / 2**30:.1f} GiB"]
     if "gpu_busy_seconds" in profile:
         busy = profile["gpu_busy_seconds"]
@@ -122,7 +126,7 @@ def comparison(profiles: dict[str, dict]) -> str:
     if set(profiles) != {"best", "candidate"}:
         return ""
     best, candidate = profiles["best"], profiles["candidate"]
-    lines = [f"One profiled image of each arm: kind {candidate.get('kind')}, {candidate['width']}x{candidate['height']}, "
+    lines = [f"One profiled image of each arm: kind {candidate.get('kind')}, {size(candidate)}, "
              "practice prompt. The profiler slows an image, so compare the two columns, not the times of the test. "
              "With the same code in both arms, a row differs by up to about 5 ms.",
              f"{'best ms':>9}{'yours ms':>9}{'diff ms':>9}{'calls':>14}  what"]

@@ -84,7 +84,8 @@ def build(target: str, entry: dict, workdir: Path, store, originals: str) -> Pat
         stored.mkdir(parents=True)
         for case in practice_cases(target):
             image = np.load(io.BytesIO(store.get(original_key(originals, case))))
-            key = hashlib.sha256(f"{case.prompt}|{case.seed}|{case.width}|{case.height}".encode()).hexdigest()
+            given = "|".join(map(str, [case.prompt, case.seed, *case.params.values()]))
+            key = hashlib.sha256(given.encode()).hexdigest()
             Image.fromarray(image).save(stored / f"{key}.png")
     return folder
 

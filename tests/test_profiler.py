@@ -21,10 +21,10 @@ def test_the_fake_model_gives_a_profile_of_every_kind(tmp_path):
     runner = LocalRunner(str(tmp_path))
     runner.run([profile_job("fake", "cpu", "profiles/1", starting_code("fake"))])
     profiles = read_profiles(open_store(str(tmp_path)), "profiles/1/profiles/best")
-    assert list(profiles) == ["1", "2", "3"] and profiles["2"]["width"] == 128
+    assert list(profiles) == ["1", "2", "3"] and profiles["2"]["size"] == "128x64"
     assert "8 times" in summary(profiles["1"]) and "100%" in summary(profiles["1"])
     assert "8 times: " in summary(profiles["1"], top=None)
-    assert kinds_table(profiles).splitlines()[2].split() == ["2", "128x64", "0.026", "3.200"]
+    assert kinds_table(profiles).splitlines()[2].split() == ["2", "128x64", "0.026"]
 
 
 def test_a_profile_of_an_earlier_version_is_one_file(tmp_path):
@@ -114,5 +114,5 @@ def test_a_digest_puts_each_kernel_and_operation_in_its_stage():
     operations = {(row["name"], row["stage"]): round(row["gpu_seconds"] * 1e6) for row in made["operations"]}
     assert operations == {("aten::mm", "step"): 210, ("aten::conv", "decode"): 80}
     assert abs(made["gpu_busy_seconds"] - 300e-6) < 1e-12 and round(made["idle_gaps"][0]["seconds"] * 1e6) == 60
-    text = summary(made | {"width": 8, "height": 8, "device": "GPU"})
+    text = summary(made | {"size": "8x8", "device": "GPU"})
     assert "2 times, 0.0001 to 0.0001 s each" in text and "[step] gemm_kernel_with_a_long_name" in text

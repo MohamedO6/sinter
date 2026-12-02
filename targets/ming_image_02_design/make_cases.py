@@ -165,8 +165,8 @@ def draw(count_tokens) -> list[Case]:
         fits = [text for text in texts if caption(next(counts)) == tokens]
         if not fits:
             raise SystemExit(f"No prompt of kind {kind} has {tokens} caption tokens. Run it again.")
-        cases.append(Case(f"{group[0]}{int(kind):02d}", secrets.choice(fits), secrets.randbelow(2**32), width, height,
-                          group, kind))
+        cases.append(Case(f"{group[0]}{int(kind):02d}", secrets.choice(fits), secrets.randbelow(2**32), group, kind,
+                          {"width": width, "height": height}))
     return cases
 
 

@@ -265,10 +265,12 @@ def attempt_log(records: list[dict]) -> str:
 
 def kinds(target: str) -> str:
     """One line for each kind of input, from its practice case."""
+    cases = practice_cases(target)
+    names = " x ".join(cases[0].params) if cases else "size"
+    width = max(len(names), *(len(case.label) for case in cases)) + 2
     lines = ["A kind is one image size with one prompt length. The full stage of a test runs every kind.", "",
-             f"{'kind':<6}{'size':<11}{'words in the practice prompt':>29}"]
-    lines += [f"{case.kind:<6}{f'{case.width}x{case.height}':<11}{len(case.prompt.split()):>29}"
-              for case in practice_cases(target)]
+             f"{'kind':<6}{names:<{width}}{'words in the practice prompt':>29}"]
+    lines += [f"{case.kind:<6}{case.label:<{width}}{len(case.prompt.split()):>29}" for case in cases]
     return "\n".join(lines)
 
 

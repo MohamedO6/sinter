@@ -159,7 +159,7 @@ def test_each_arm_profiles_one_practice_image_before_any_hidden_case(store, tmp_
     assert "profile_error" not in candidate and made["harness_seconds"]["profile"] > 0
     for arm in ("best", "candidate"):
         profile = json.loads(store.get(f"attempt/profiles/{arm}.json"))
-        assert (profile["case"], profile["kind"], profile["width"]) == ("p2", "2", 128) and profile["total_seconds"] > 0
+        assert (profile["case"], profile["kind"], profile["size"]) == ("p2", "2", "128x64") and profile["total_seconds"] > 0
     prompts = {case.id: case.prompt for case in practice_cases("fake")}
     public = store.get("attempt/logs/candidate.log")[:candidate["public_log_bytes"]].decode().splitlines()
     assert public == [prompts["p1"]] * 3 + [prompts["p2"]] * 4  # the profiled image is the last

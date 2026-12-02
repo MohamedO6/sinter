@@ -55,7 +55,7 @@ def test_an_originals_run_stores_the_state_before_each_step_and_the_chain_gives_
     case = practice_cases("fake")[0]
     first = np.load(io.BytesIO(store.get(state_key("originals", case, 0))))
     pipeline = fakemodel().Pipeline()
-    assert np.array_equal(first, pipeline.start(case.prompt, case.seed, case.width, case.height))
+    assert np.array_equal(first, pipeline.start(case.prompt, case.seed, *case.params.values()))
     final = np.load(io.BytesIO(store.get(state_key("originals", case, 8))))
     assert np.array_equal(pipeline.decode(final), np.load(io.BytesIO(store.get(original_key("originals", case)))))
     assert len(store.keys(state_key("originals", case, 0).rsplit("/", 1)[0])) == 9 + 1  # 9 states and the chain

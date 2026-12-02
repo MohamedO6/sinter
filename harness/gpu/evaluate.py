@@ -20,7 +20,7 @@ A job is a JSON object, and the file holds one job or a list of jobs:
   short_warmup     the arms that warm a kind with the adapter's ``warm`` in place of its practice image (evaluate);
                    such an arm has no practice run, so its practice images are not compared
   stop             {"limits": ..., "rule": ...}, the allowed difference and the verdict rule (evaluate). With it the
-                   cases run kind by kind, the smallest image first: a short warm-up, then the hidden case. The job
+                   cases run kind by kind, the smallest case first: a short warm-up, then the hidden case. The job
                    ends after the kind at which the arm "candidate" can no longer be kept against the arm "best".
                    After the last kind it looks at the gain (``harness.verdict.judge``), and while the gain is
                    undecided, a fresh pair of processes times the kinds again before the next look. The looks go to
@@ -128,11 +128,9 @@ def spent(part: str):
         SPENT[part] += time.time() - start
 
 
-ORIGINAL_FIELDS = ("id", "prompt", "seed", "width", "height", "group")  # what an original belongs to
-
-
 def case_digest(case: Case) -> str:
-    fields = {name: getattr(case, name) for name in ORIGINAL_FIELDS}
+    """What an original belongs to: the case with its parameters, but not its kind."""
+    fields = {"id": case.id, "prompt": case.prompt, "seed": case.seed, "group": case.group} | case.params
     return hashlib.sha256(json.dumps(fields, sort_keys=True).encode()).hexdigest()[:12]
 
 
@@ -396,8 +394,7 @@ def profile_arms(arms: list[Arm], case: Case, job: dict) -> tuple[dict, dict]:
         if made is None or "failed" in made:
             errors[arm.name] = arm.error if made is None else made["failed"]
         else:
-            profiles[arm.name] = made | {"case": case.id, "kind": case.kind, "width": case.width,
-                                         "height": case.height}
+            profiles[arm.name] = made | {"case": case.id, "kind": case.kind, "size": case.label}
     return profiles, errors
 
 
@@ -418,8 +415,7 @@ def profile_kinds(arm: Arm, load: dict, job: dict, store, trace: Path | None = N
         if "failed" in made:
             errors[case.kind] = made["failed"]
             continue
-        made |= {"case": case.id, "kind": case.kind, "width": case.width, "height": case.height,
-                 "device": load["device"]}
+        made |= {"case": case.id, "kind": case.kind, "size": case.label, "device": load["device"]}
         store.put(f"{job['out']}/profiles/{arm.name}/{case.kind}.json", json.dumps(made, indent=1).encode())
     return errors
 
@@ -618,9 +614,9 @@ def evaluate(job: dict, store, workdir: Path) -> dict:
     profiles, profile_errors = {}, {}
     practice = [case for case in cases if case.group == "practice" and (not job["stop"] or case.kind in job["quick"])
                 for _ in range(job["practice_repeats"])]  # the cases that run as whole images, before any hidden case
-    if job["stop"]:  # then kind by kind, the smallest image first; load_cases has put each practice case first
+    if job["stop"]:  # then kind by kind, the smallest case first; load_cases has put each practice case first
         rest = [case for case in cases if case not in practice]
-        rest = sorted(rest, key=lambda case: (case.kind not in job["quick"], case.width * case.height, case.kind))
+        rest = sorted(rest, key=lambda case: (case.kind not in job["quick"], case.size, case.kind))
     else:
         rest = [case for case in cases if case.group == "hidden"]
     order = practice + [case for case in rest for _ in range(job["passes"] if case.group == "hidden" else 1)]
@@ -801,8 +797,7 @@ def run_job(job: dict, workdir: Path) -> None:
     try:
         result["arms"] = MODES[job["mode"]](job, store, workdir)
         cases = load_cases(job, store)
-        result["cases"] = [{"id": c.id, "group": c.group, "kind": c.kind, "width": c.width, "height": c.height}
-                           for c in cases]
+        result["cases"] = [{"id": c.id, "group": c.group, "kind": c.kind} | c.params for c in cases]
     except BaseException:  # a harness failure is recorded too, so that the caller never waits for a missing file
         result["harness_error"] = traceback.format_exc()
     result["seconds"] = time.time() - started
