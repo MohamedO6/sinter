@@ -1,0 +1,18 @@
+--- a/fakellm.py
++++ b/fakellm.py
+@@ -27,9 +27,13 @@
+ 
+     def generate(self, prompt: str, seed: int, batch: int, prompt_tokens: int, new_tokens: int,
+                  layers: int = LAYERS) -> np.ndarray:
+-        x = self.start(prompt, seed, batch, prompt_tokens, new_tokens, layers)
++        x, change = self.start(prompt, seed, batch, prompt_tokens, new_tokens, layers), None
+         for index in range(layers):
+-            x = self.layer(x, index)
++            if index == 3:  # reuses the change of the layer before
++                x = x + change
++                continue
++            new = self.layer(x, index)
++            x, change = new, new - x
+         return self.scores(x, prompt_tokens)
+ 
+     def start(self, prompt: str, seed: int, batch: int, prompt_tokens: int, new_tokens: int,

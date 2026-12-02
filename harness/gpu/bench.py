@@ -1,4 +1,4 @@
-"""What a scratch script can import: the loader, the timer, the image comparison and the single-step checks of a
+"""What a scratch script can import: the loader, the timer, the comparison with the original and the single-step checks of a
 test, with the limits of a test, against the stored originals of the practice cases.
 
   from harness.gpu import bench
@@ -7,7 +7,7 @@ test, with the limits of a test, against the stored originals of the practice ca
   best = bench.load(os.environ["BEST_CODE"], worker=True)     # the code of the current best
   case = bench.cases()[0]
   bench.warm(mine, case)
-  made = bench.image(mine, case)      # image, seconds, stages, peak_memory_bytes, diff from the original, within
+  made = bench.output(mine, case)     # output, seconds, stages, peak_memory_bytes, diff from the original, within
   found = bench.check(mine, case)     # the step and decode checks, with "fails": the parts of rule B that fail
 
 ``load`` loads one version of the code as the worker of a test does: in this process, so that a script can replace
@@ -32,9 +32,9 @@ from harness import evaluation
 from harness.adapter import load_target, practice_cases
 from harness.cases import Case
 from harness.checks import rule_b
-from harness.compare import Limits, difference, within
+from harness.compare import Limits, within
 from harness.gpu.arm import Arm
-from harness.gpu.evaluate import DEFAULTS, loop_check, original_key, run_case, state_key, step_checks
+from harness.gpu.evaluate import DEFAULTS, difference, loop_check, original_key, run_case, state_key, step_checks
 from harness.gpu.worker import handle
 from harness.store import LocalStore
 
@@ -91,7 +91,7 @@ def limits() -> Limits:
 
 
 def original(case: Case) -> np.ndarray:
-    """The original image of a practice case."""
+    """The original output of a practice case."""
     return np.load(store().root / original_key(job()["originals"], case))
 
 
@@ -102,26 +102,26 @@ def state(case: Case, index: int) -> np.ndarray:
 
 
 def warm(arm, case: Case) -> float:
-    """The short warm-up of a shape that the full stage of a test gives before its timed image. Its seconds."""
+    """The short warm-up of a shape that the full stage of a test gives before its timed output. Its seconds."""
     return arm.request({"op": "warm", "case": asdict(case)}, DEFAULTS["generate_timeout_s"])["seconds"]
 
 
-def image(arm, case: Case) -> dict:
-    """One image, timed as a test times it, and its difference from the original."""
+def output(arm, case: Case) -> dict:
+    """One output, timed as a test times it, and its difference from the original."""
     made = run_case(arm, case, job())
     if made is None:
         raise RuntimeError(f"{arm.name} failed: {arm.error}\n{arm.log_tail()}")
-    diff = difference(made["image"], original(case))
+    diff = difference(job(), made["output"], original(case))
     return made | {"diff": diff, "within": within(diff, limits())}
 
 
 def check(arm, case: Case, steps: int | str = "all", made: np.ndarray | None = None) -> dict:
     """The step check of ``steps`` steps ("all" or a number drawn at random) and the decode check of a case, as a
-    test runs them. With ``made``, an image of the arm, also the loop check and the backstop. ``fails`` lists the
+    test runs them. With ``made``, an output of the arm, also the loop check and the backstop. ``fails`` lists the
     parts of rule B that fail (``harness.checks.rule_b``)."""
     found = step_checks(arm, case, original(case), steps, secrets.randbits(63), job(), store())
     diffs = []
     if made is not None and "error" not in found:
         found |= loop_check(arm, case, made, found["steps"], job(), store())
-        diffs = [difference(made, original(case))]
+        diffs = [difference(job(), made, original(case))]
     return found | {"fails": rule_b(found, diffs, limits())}

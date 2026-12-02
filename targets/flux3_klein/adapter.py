@@ -28,6 +28,11 @@ WEIGHTS_ENV = "WEIGHTS_DIR"  # the folder that holds flux-3-image-klein/
 WATCHED = (("text_encode", "text_encoder", "encode"), ("decode", "autoencoder", "decode"))
 
 
+def size(case: Case) -> tuple[int, int]:
+    """The width and the height of the image of ``case``."""
+    return case.params["width"], case.params["height"]
+
+
 class Target(Base):
     name = "flux3_klein"
     stages = ("text_encode", "denoise", "decode")
@@ -70,7 +75,7 @@ class Target(Base):
         self.spans = {}
         self.sync()
         start = time.perf_counter()
-        image = self.pipeline.generate(MODEL, case.prompt, [], case.width, case.height, STEPS, None, case.seed)
+        image = self.pipeline.generate(MODEL, case.prompt, [], *size(case), STEPS, None, case.seed)
         self.sync()
         self.total = time.perf_counter() - start
         return np.asarray(image.convert("RGB"))
@@ -79,19 +84,19 @@ class Target(Base):
         return STEPS if hasattr(self.pipeline, "step") else 0
 
     def start(self, case: Case) -> np.ndarray:
-        return self.pipeline.start(case.width, case.height, case.seed).float().cpu().numpy()
+        return self.pipeline.start(*size(case), case.seed).float().cpu().numpy()
 
     def step(self, case: Case, state: np.ndarray, index: int) -> np.ndarray:
         tokens = self.torch.from_numpy(state).to("cuda")
-        made = self.pipeline.step(MODEL, case.prompt, case.width, case.height, STEPS, tokens, index)
+        made = self.pipeline.step(MODEL, case.prompt, *size(case), STEPS, tokens, index)
         return made.float().cpu().numpy()
 
     def decode(self, case: Case, state: np.ndarray) -> np.ndarray:
-        image = self.pipeline.decode(self.torch.from_numpy(state).to("cuda"), case.width, case.height)
+        image = self.pipeline.decode(self.torch.from_numpy(state).to("cuda"), *size(case))
         return np.asarray(image.convert("RGB"))
 
     def warm(self, case: Case) -> None:
-        self.pipeline.generate(MODEL, case.prompt, [], case.width, case.height, WARM_STEPS, None, case.seed)
+        self.pipeline.generate(MODEL, case.prompt, [], *size(case), WARM_STEPS, None, case.seed)
         self.sync()
 
     def profile(self, case: Case, trace_path: str | None) -> dict:

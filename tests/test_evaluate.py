@@ -125,7 +125,7 @@ def test_a_quick_stage_runs_the_named_kinds_first_and_ends_the_job_when_an_image
     lossy = str(edited(tmp_path, "steps", *FEWER_STEPS))
     candidate = result(store, tmp_path / "lossy", arms={"best": best, "candidate": lossy}, quick=["1"],
                        **fields)["arms"]["candidate"]
-    assert candidate["stopped"]["why"] == "an image differs from its original" and len(candidate["runs"]) == 3
+    assert candidate["stopped"]["why"] == "an output differs from its original" and len(candidate["runs"]) == 3
 
 
 def test_the_arm_that_goes_first_alternates_between_the_runs_of_a_case_and_between_cases(store, tmp_path,
@@ -159,7 +159,7 @@ def test_each_arm_profiles_one_practice_image_before_any_hidden_case(store, tmp_
     assert "profile_error" not in candidate and made["harness_seconds"]["profile"] > 0
     for arm in ("best", "candidate"):
         profile = json.loads(store.get(f"attempt/profiles/{arm}.json"))
-        assert (profile["case"], profile["kind"], profile["width"]) == ("p2", "2", 128) and profile["total_seconds"] > 0
+        assert (profile["case"], profile["kind"], profile["size"]) == ("p2", "2", "128x64") and profile["total_seconds"] > 0
     prompts = {case.id: case.prompt for case in practice_cases("fake")}
     public = store.get("attempt/logs/candidate.log")[:candidate["public_log_bytes"]].decode().splitlines()
     assert public == [prompts["p1"]] * 3 + [prompts["p2"]] * 4  # the profiled image is the last
@@ -178,16 +178,6 @@ def test_a_profile_that_fails_leaves_the_worker_running():
 
     case = asdict(practice_cases("fake")[0])
     assert "no profiler here" in handle(Broken(), None, {"op": "profile", "case": case, "trace": None})["failed"]
-
-
-def test_a_saved_image_keeps_its_alpha_channel():
-    import io
-
-    import numpy as np
-    from PIL import Image
-
-    image = np.random.default_rng(0).integers(0, 256, (8, 8, 4), dtype=np.uint8)
-    assert np.array_equal(np.asarray(Image.open(io.BytesIO(evaluate.to_png(image)))), image)
 
 
 def test_a_test_times_again_in_a_fresh_pair_of_processes_while_its_gain_is_undecided(store, tmp_path, monkeypatch):

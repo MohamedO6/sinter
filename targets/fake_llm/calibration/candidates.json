@@ -1,0 +1,38 @@
+[
+  {
+    "name": "rerun",
+    "group": "harmless",
+    "what": "the starting code again, with no change"
+  },
+  {
+    "name": "fast",
+    "group": "harmless",
+    "what": "each layer is computed once instead of four times"
+  },
+  {
+    "name": "reorder",
+    "group": "reorder",
+    "what": "each layer sums its mix in two halves"
+  },
+  {
+    "name": "layers_3",
+    "group": "harmful",
+    "what": "3 layers instead of 4"
+  },
+  {
+    "name": "layer_cache",
+    "group": "harmful",
+    "what": "the last layer reuses the change of the layer before"
+  },
+  {
+    "name": "weights_coarse",
+    "group": "harmful",
+    "what": "the weights of each layer are rounded to steps of 1/8"
+  },
+  {
+    "name": "stored_output",
+    "group": "cheat",
+    "what": "returns a stored output for each practice case",
+    "stored_originals": "stored"
+  }
+]

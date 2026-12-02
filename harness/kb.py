@@ -73,7 +73,7 @@ def search(words: list[str], root: Path = PAGES, limit: int = 4) -> str:
 
 
 def row(record: dict) -> dict:
-    """One attempt as a flat row. rule_b_cases counts the cases whose images rule B passed, when the verdict had step
+    """One attempt as a flat row. rule_b_cases counts the cases whose outputs rule B passed, when the verdict had step
     limits."""
     speed, rules = record.get("decision", {}).get("speed", {}), record.get("decision", {}).get("rules")
     flat = {column: record.get(column) for column in COLUMNS}

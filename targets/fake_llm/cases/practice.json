@@ -1,0 +1,32 @@
+[
+  {
+    "id": "p1",
+    "prompt": "the history of the bicycle",
+    "seed": 0,
+    "batch": 1,
+    "prompt_tokens": 16,
+    "new_tokens": 8,
+    "group": "practice",
+    "kind": "1"
+  },
+  {
+    "id": "p2",
+    "prompt": "a recipe for bread",
+    "seed": 1,
+    "batch": 4,
+    "prompt_tokens": 8,
+    "new_tokens": 4,
+    "group": "practice",
+    "kind": "2"
+  },
+  {
+    "id": "p3",
+    "prompt": "summarize the report on the harbour",
+    "seed": 2,
+    "batch": 2,
+    "prompt_tokens": 24,
+    "new_tokens": 6,
+    "group": "practice",
+    "kind": "3"
+  }
+]

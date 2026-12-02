@@ -1,19 +1,19 @@
 """The commands of a person who runs the harness by hand.
 
   harness weights   --target T                  put the weights on the Modal volume
-  harness originals --target T                  make the original images
+  harness originals --target T                  make the original outputs
   harness calibrate --target T                  run the calibration candidates and print the allowed difference and
                                                 the step limits
   harness submit    --target T --candidate DIR  evaluate one candidate and print the verdict
   harness profile   --target T                  profile the starting code, or the folder given with --candidate
-                    --load                      profile the load, and not an image
+                    --load                      profile the load, and not an output
   harness campaign  --target T --gpu-dollars G --agent-dollars A --hours H --max-failures-in-a-row N
                                                 start a campaign of the agent
   harness campaign  --resume ID                 continue a campaign from what the store holds
                     --host modal-cpu            run the campaign in a Modal sandbox, and not on this machine
   harness status    --campaign ID               the state, the attempts and the cost of a campaign
   harness report    --campaign ID               what happened in a campaign: outcomes, times, costs and tests
-                    --compare ID                and the time per image of its final best against another's
+                    --compare ID                and the time per output of its final best against another's
   harness stop      --campaign ID               end the sandbox of a campaign
   harness smoke     --host H                    one iteration on the fake target with the real agent: PASS or FAIL
   harness export    --campaign ID               put the kept commits of a campaign on a branch of this repository
@@ -28,7 +28,7 @@ from dataclasses import asdict
 from pathlib import Path
 
 from harness import calibration, hosts, report, smoke
-from harness.adapter import TARGETS, starting_code
+from harness.adapter import TARGETS, load_target, starting_code
 from harness.campaign import Campaign, scratch
 from harness.compare import Limits
 from harness.config import CAMPAIGNS, load_env, store_uri
@@ -78,11 +78,11 @@ def originals(args) -> None:
     print(f"{len(result['cases'])} originals in {result['job']['originals']} from {arm['device']}")
     report_chains(arm.get("chains", []))
     if not seconds:
-        return print("Every case had its original already. No image was made.")
-    print(f"median {statistics.median(seconds):.3f} s per image, from {min(seconds):.3f} to {max(seconds):.3f}")
+        return print("Every case had its original already. No output was made.")
+    print(f"median {statistics.median(seconds):.3f} s per output, from {min(seconds):.3f} to {max(seconds):.3f}")
     print(f"largest difference between two runs of one case: mean "
-          f"{max(item['diff']['mean'] for item in arm['runs']):.4f}, worst spot "
-          f"{max(item['diff']['worst'] for item in arm['runs']):.4f}")
+          f"{max(item['diff']['mean'] for item in arm['runs']):.4g}, worst "
+          f"{max(item['diff']['worst'] for item in arm['runs']):.4g}")
 
 
 def report_chains(chains: list[dict]) -> None:
@@ -96,8 +96,8 @@ def report_chains(chains: list[dict]) -> None:
         print(f"WARNING: the single steps failed on {', '.join(chain['case'] for chain in failed)}:\n"
               f"{failed[0]['error']}")
     for chain in differ:
-        print(f"WARNING: the chain of single steps of {chain['case']} does not give its original image: "
-              f"mean {chain['diff']['mean']:.4f}, worst spot {chain['diff']['worst']:.4f}")
+        print(f"WARNING: the chain of single steps of {chain['case']} does not give its original output: "
+              f"mean {chain['diff']['mean']:.4g}, worst {chain['diff']['worst']:.4g}")
 
 
 def submit(args) -> None:
@@ -126,8 +126,9 @@ def calibrate(args) -> None:
     path = TARGETS / args.target / "limits.json"
     known = json.loads(path.read_text()) if path.exists() else {}
     if args.write_steps and run_on.gpu not in known:
-        raise SystemExit(f"--write-steps keeps the pixel limits of {run_on.gpu}, and {path} has none. Use --write.")
-    made = calibration.report(results, tight=Limits.of(known[run_on.gpu]) if args.write_steps else None)
+        raise SystemExit(f"--write-steps keeps the tight limits of {run_on.gpu}, and {path} has none. Use --write.")
+    made = calibration.report(results, tight=Limits.of(known[run_on.gpu]) if args.write_steps else None,
+                              floor=load_target(args.target).floor)
     print(calibration.table(made))
     steps = made["steps"]["limits"] if made["steps"] and made["steps"]["separable"] else None
     if args.write:
@@ -141,7 +142,7 @@ def calibrate(args) -> None:
         if not steps:
             raise SystemExit("No step limits were written: rule B does not separate the candidates.")
         path.write_text(json.dumps(known | {run_on.gpu: known[run_on.gpu] | {"steps": steps}}, indent=2) + "\n")
-        print(f"wrote the step limits of {run_on.gpu} to {path}, and kept its pixel limits")
+        print(f"wrote the step limits of {run_on.gpu} to {path}, and kept its tight limits")
 
 
 def stored_state(args, campaign_id: str) -> dict:
@@ -321,7 +322,7 @@ def main(argv: list[str] | None = None) -> None:
         sub.add_argument("--kinds", help="the kinds of input to run, separated by commas; the default is every kind")
         sub.add_argument("--groups", help="the case groups to run, separated by commas; the default is both")
         sub.add_argument("--release-memory", action="store_true",
-                         help="return cached GPU memory after each image, for a GPU that is too small for two arms")
+                         help="return cached GPU memory after each output, for a GPU that is too small for two arms")
         return sub
 
     command("weights", lambda args: ModalRunner(args.target, "").download_weights())
@@ -335,7 +336,7 @@ def main(argv: list[str] | None = None) -> None:
     sub.add_argument("--write", action="store_true", help="write the limits to the target's limits.json, with the "
                                                           "step limits when rule B separates the candidates")
     sub.add_argument("--write-steps", action="store_true", help="write only the step limits, derived against the "
-                                                                "pixel limits that limits.json holds, and keep those")
+                                                                "tight limits that limits.json holds, and keep those")
     sub = command("campaign", campaign, target=False)
     sub.add_argument("--host", choices=list(hosts.HOSTS), default="laptop",
                      help="where the campaign loop and the agent run")
@@ -365,7 +366,7 @@ def main(argv: list[str] | None = None) -> None:
     sub.add_argument("--folder", type=Path, help="the folder of the campaign on this machine")
     sub = command("profile", profile)
     sub.add_argument("--candidate", type=Path, help="a folder of inference code")
-    sub.add_argument("--load", action="store_true", help="profile the load of the model, and not an image")
+    sub.add_argument("--load", action="store_true", help="profile the load of the model, and not an output")
     sub = command("submit", submit)
     sub.add_argument("--candidate", required=True, type=Path, help="a folder of inference code")
     sub.add_argument("--best", type=Path, help="the folder of the current best; the default is the starting code")

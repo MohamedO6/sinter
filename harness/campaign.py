@@ -20,7 +20,7 @@ from itertools import takewhile
 from pathlib import Path
 
 from harness import agent, kb, strategy, workspace
-from harness.adapter import practice_cases
+from harness.adapter import load_target, practice_cases
 from harness.briefing import FILE as BRIEFING, briefing, strategy_briefing
 from harness.config import (GRACE_S, ITERATION_S, PROJECT_MISSES, QUICK_REPEATS, SCRATCH_SECONDS, STEPS_PER_PROJECT,
                             STRATEGY_EVERY, TIMED_PASSES)
@@ -57,7 +57,7 @@ def single_steps(row: dict, limits) -> str:
     if "step_error" in found:
         parts += [f"step error {found['step_error']:.2e} at step {found['step']} ({steps.error:.2e})",
                   f"bias {found['bias']:.2f} ({steps.bias:.2f})"]
-    pair = lambda diff: f"{diff['mean']:.4f} / {diff['worst']:.3f}"
+    pair = lambda diff: f"{diff['mean']:.4g} / {diff['worst']:.4g}"
     if "decode" in found:
         parts.append(f"decode of the original's last state {pair(found['decode'])}")
     if "loop" in found:
@@ -84,7 +84,7 @@ def timings_text(speed: dict, looks: list[dict], rule: Rule) -> str:
             for look in looks) + "."
     return text + (f" A test looks at the gain after {TIMED_PASSES} timings of every kind. While the gain is neither "
                    "kept nor out of reach, it loads both arms again in a fresh pair of processes, times the kinds "
-                   "there, most those whose timings spread most for the time of an image, for at most "
+                   "there, most those whose timings spread most for the time of one run, for at most "
                    f"{rule.extra_seconds:.0f} s with the load, and looks again: {rule.looks} looks at most.")
 
 
@@ -100,6 +100,7 @@ class Campaign:
         self.state = json.loads((folder / "state.json").read_text())
         self.store = open_store(runner.store)
         self.limits = limits(self.state["target"], runner.gpu)
+        self.output = load_target(self.state["target"]).output  # the word for one output
         self.rule = Rule()
         self.records = []  # the attempts that this iteration stored, oldest first
         self.kept = False  # whether a test of this iteration was kept
@@ -247,20 +248,20 @@ class Campaign:
                  + f"{'best s':>8}{'yours s':>9}"]
         for row in practice_report(result, self.limits):
             rule = f"{row['rule'] or '-':<5}" if steps else ""
-            lines.append(f"{row['kind']:<6}{row['size']:<11}{row['mean']:>9.4f}{row['worst']:>9.4f}  "
+            lines.append(f"{row['kind']:<6}{row['size']:<11}{row['mean']:>9.4g}{row['worst']:>9.4g}  "
                          f"{str(row['pass']):<6}{rule}{row['best_seconds'] or 0:>8.3f}{row['candidate_seconds']:>9.3f}")
             if "checks" in row:
                 lines.append(single_steps(row, self.limits))
         lines.append(f"Allowed: mean {self.limits.mean:.4g}, worst {self.limits.worst:.4g}. {times}")
         if steps:
-            lines.append("Rule A passes an image within these limits. Rule B passes an image outside them when its "
-                         "single steps pass the checks, with the limits in brackets.")
+            lines.append(f"Rule A passes one {self.output} within these limits. Rule B passes one {self.output} "
+                         "outside them when its single steps pass the checks, with the limits in brackets.")
         group = {case["id"]: case["group"] for case in result["cases"]}
         practice = lambda arm: [run for run in result["arms"].get(arm, {}).get("runs", [])
                                 if group[run["case"]] == "practice"]
         used = memory(practice("best"), practice("candidate"), self.rule)
         if used["best_bytes"]:
-            lines.append(f"Peak GPU memory on these images: best {used['best_bytes'] / 2**30:.1f} GiB, yours "
+            lines.append(f"Peak GPU memory on these {self.output}s: best {used['best_bytes'] / 2**30:.1f} GiB, yours "
                          f"{used['candidate_bytes'] / 2**30:.1f} GiB. Allowed over all kinds: "
                          f"{1 + self.rule.more_memory:.2f} times the best.")
         return "\n".join(lines)
@@ -277,8 +278,8 @@ class Campaign:
         arm = result["arms"]["candidate"]
         if arm["status"] != "ok" and arm["failed_in"] != "hidden":
             return self.failure(out, arm), 1
-        table = self.practice_table(result, f"Each image ran {QUICK_REPEATS} times. The time is the mean of the runs "
-                                            "after the first.")
+        table = self.practice_table(result, f"Each practice prompt ran {QUICK_REPEATS} times. The time is the mean "
+                                            "of the runs after the first.")
         return "\n\n".join(part for part in (table, self.profile_answer(out)) if part), 0
 
     def record(self, attempt: str, commit: str, verdict: str, reasons: list[str], decision: dict, run: dict,
@@ -499,9 +500,9 @@ class Campaign:
         quick, code = self.quick_answer(out, result)
         rows = practice_report(result, self.limits) if not code else []
         if code or not all(row["pass"] for row in rows):
-            return (f"{quick}\nThe checkpoint failed: the images must all be correct. Nothing is stored. Fix the "
-                    "files and run checkpoint again."), 1
-        self.record(out.rsplit("/", 1)[1], commit, "checkpoint", ["the images of the quick stage are correct"],
+            return (f"{quick}\nThe checkpoint failed: the {self.output}s must all be correct. Nothing is stored. "
+                    "Fix the files and run checkpoint again."), 1
+        self.record(out.rsplit("/", 1)[1], commit, "checkpoint", [f"the {self.output}s of the quick stage are correct"],
                     {"practice": rows}, run, what)
         return (f"{quick}\nThe checkpoint is stored: step {self.chain['step']} of {STEPS_PER_PROJECT} of project "
                 f"{project['name']!r}. The files stay in this folder, committed. The next step starts from the files "
@@ -662,7 +663,8 @@ class Campaign:
                 self.state["baseline_s"] = speed["best_s"]
             hidden = decision.get("rules", {}).get("hidden")
             rules = f" ({hidden['A']} by rule A, {hidden['B']} by rule B)" if hidden else ""
-            text.append(f"Hidden prompts: images {'pass' if decision['correct']['hidden'] else 'fail'}{rules}. Faster by "
+            passed = "pass" if decision["correct"]["hidden"] else "fail"
+            text.append(f"Hidden prompts: {self.output}s {passed}{rules}. Faster by "
                         f"{measured(speed)} on average over the {len(speed['kinds'])} kinds. The slowest "
                         f"kind is {speed['slowest_kind']}: {speed['slowest_change']:+.1%}.")
             text.append(timings_text(speed, result["arms"]["candidate"].get("looks", []), self.rule))
@@ -823,7 +825,7 @@ class Campaign:
             whose = ((f"commit {commit[:12]}, a best before the current one" if commit else "an earlier best")
                      + ". The next test or checkpoint profiles the current best on every kind and replaces them")
         (first, profile), = list(profiles.items())[:1]
-        return (f"One image of the practice prompt of each kind, under the profiler, which slows an image. The "
+        return (f"One {self.output} of the practice prompt of each kind, under the profiler, which slows it. The "
                 f"profiles are of {whose}.\n\n{kinds_table(profiles)}\n\nKind {first}:\n{summary(profile)}\n\n"
                 "`.harness/profiles/<kind>.txt` holds the whole profile of each kind: every stage, with the time of "
                 "each occurrence, and every operation and kernel, with its stage and its whole name. "

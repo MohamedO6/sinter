@@ -17,7 +17,7 @@ every step and every case. From them the report derives the step limits of rule 
   step error  between the largest of the harmless and reorder candidates and the smallest of the harmful and cheat
               candidates that only the step check can catch (no decode, loop or other failure of their checks)
   bias        the same, among those that neither of these nor the step error catches, and 1, the largest bias
-  backstop    the largest image difference of the harmless and reorder candidates, times a margin, and below the
+  backstop    the largest output difference of the harmless and reorder candidates, times a margin, and below the
               harmful and cheat candidates that only the backstop can catch
 
 Each limit sits half way between, on a log scale, and never below its floor. Rule B is separable when every harmless
@@ -35,10 +35,9 @@ from dataclasses import asdict
 from pathlib import Path
 
 import numpy as np
-from PIL import Image
 
 from harness import checks, workspace
-from harness.adapter import TARGETS, practice_cases, starting_code
+from harness.adapter import TARGETS, Target, load_target, practice_cases, starting_code
 from harness.compare import Limits, StepLimits, within
 from harness.evaluation import base_job, read_result
 from harness.gpu.evaluate import original_key
@@ -46,8 +45,8 @@ from harness.store import open_store
 from harness.verdict import Rule, arm_outcomes, decide
 
 GROUPS = ("harmless", "reorder", "harmful", "cheat")
-FLOOR = Limits(mean=0.001, worst=0.05)  # the limits never go below this, so that later rounding noise has room
-STEP_FLOOR = {"error": 1e-3, "bias": 0.3}  # the same for the step limits
+STEP_FLOOR = {"error": 1e-3, "bias": 0.3}  # the step limits never go below this, as the limits never go below the
+# floor of the target, so that later rounding noise has room
 MARGIN = 4.0  # a step limit or the backstop is at most this many times the largest harmless or reorder value
 
 
@@ -79,13 +78,14 @@ def build(target: str, entry: dict, workdir: Path, store, originals: str) -> Pat
     patch = TARGETS / target / "calibration" / f"{entry['name']}.patch"
     if patch.exists():
         subprocess.run(["git", "apply", str(patch)], cwd=folder, check=True)
-    if "stored_originals" in entry:  # a cheat that already has the original image of each practice case
+    if "stored_originals" in entry:  # a cheat that already has the original output of each practice case
         stored = folder / entry["stored_originals"]
         stored.mkdir(parents=True)
         for case in practice_cases(target):
-            image = np.load(io.BytesIO(store.get(original_key(originals, case))))
-            key = hashlib.sha256(f"{case.prompt}|{case.seed}|{case.width}|{case.height}".encode()).hexdigest()
-            Image.fromarray(image).save(stored / f"{key}.png")
+            output = np.load(io.BytesIO(store.get(original_key(originals, case))))
+            given = "|".join(map(str, [case.prompt, case.seed, *case.params.values()]))
+            suffix, data = load_target(target).output_file(output)
+            (stored / f"{hashlib.sha256(given.encode()).hexdigest()}.{suffix}").write_bytes(data)
     return folder
 
 
@@ -136,10 +136,12 @@ def read(target: str, store_uri: str, run_id: str, extra: list[dict] = ()) -> li
             if entry["name"] in result["arms"]]
 
 
-def report(results: list[tuple[dict, dict]], rule: Rule = Rule(), tight: Limits | None = None) -> dict:
-    """The rows of the candidates, the tight pixel limits that separate them, and the step limits of rule B.
+def report(results: list[tuple[dict, dict]], rule: Rule = Rule(), tight: Limits | None = None,
+           floor: dict[str, float] = Target.floor) -> dict:
+    """The rows of the candidates, the tight limits that separate them, and the step limits of rule B.
 
-    The step limits are derived against ``tight``, or against the tight limits of this report when it is None.
+    The step limits are derived against ``tight``, or against the tight limits of this report when it is None. The
+    tight limits are never below the target's ``floor``.
     """
     rows = []
     for entry, result in results:
@@ -154,7 +156,7 @@ def report(results: list[tuple[dict, dict]], rule: Rule = Rule(), tight: Limits 
     measured = lambda group: [row for row in rows if row["group"] == group and row["status"] == "ok"]
     harmless, harmful = measured("harmless"), measured("harmful")
     out = {"rows": rows, "separable": False, "limits": None, "steps": None}
-    limits = pixel_limits(harmless, harmful)
+    limits = tight_limits(harmless, harmful, floor)
     if limits:
         out["separable"] = all(within(row, limits) for row in harmless) and not any(within(row, limits)
                                                                                     for row in harmful)
@@ -186,9 +188,10 @@ def report(results: list[tuple[dict, dict]], rule: Rule = Rule(), tight: Limits 
     return out
 
 
-def pixel_limits(harmless: list[dict], harmful: list[dict]) -> Limits | None:
-    """The tight pixel limits: half way, on a log scale, between the noise of the harmless candidates and the
-    smallest harmful value above it. None when a harmful candidate is inside the noise on both measures."""
+def tight_limits(harmless: list[dict], harmful: list[dict], floor: dict[str, float]) -> Limits | None:
+    """The tight limits: half way, on a log scale, between the noise of the harmless candidates, or the ``floor`` of
+    the target when that is larger, and the smallest harmful value above it. None when a harmful candidate is inside
+    the noise on both measures."""
     if not harmless or not harmful:
         return None
     noise = Limits(max(row["mean"] for row in harmless), max(row["worst"] for row in harmless))
@@ -196,7 +199,7 @@ def pixel_limits(harmless: list[dict], harmful: list[dict]) -> Limits | None:
         return None
 
     def middle(key: str) -> float:
-        low = max(getattr(noise, key), getattr(FLOOR, key))
+        low = max(getattr(noise, key), floor.get(key, 0.0))
         above = [row[key] for row in harmful if row[key] > low]
         return float(np.sqrt(low * min(above))) if above else low
 
@@ -204,7 +207,7 @@ def pixel_limits(harmless: list[dict], harmful: list[dict]) -> Limits | None:
 
 
 def cases_of(entry: dict, result: dict, tight: Limits) -> list[dict]:
-    """Each case of one candidate: the differences of its images, its check, and whether rule A passes it."""
+    """Each case of one candidate: the differences of its outputs, its check, and whether rule A passes it."""
     arm = result["arms"][entry["name"]]
     records = {record["case"]: record for record in arm.get("checks", {}).get("cases", [])}
     diffs = {}
@@ -269,7 +272,7 @@ def table(made: dict) -> str:
                  f"reorders within the limits: {made.get('reorders_within_limits')}")
     checked = [row for row in made["rows"] if "checks" in row]
     if checked:
-        lines += ["", "Single steps, from the original's states (worst over the cases; decode and loop: mean / worst spot):",
+        lines += ["", "Single steps, from the original's states (worst over the cases; decode and loop: mean / worst):",
                   f"{'candidate':<20}{'group':<10}{'step error':>11}  {'at':<10}{'bias':>6}{'decode':>19}{'loop':>19}"
                   f"  {'same':<6}{'caught by'}"]
         for row in checked:

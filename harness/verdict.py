@@ -1,11 +1,11 @@
 """The verdict on a candidate, computed from the raw result of an evaluation.
 
-The images of a case are correct by one of two rules:
+The outputs of a case are correct by one of two rules:
 
-  A  every image of the case is within the tight pixel limits of its original;
+  A  every output of the case is within the tight limits of its original;
   B  the single-step checks of the case pass (``harness.checks.rule_b``): only for a target with step limits.
 
-A decision holds nothing about a single hidden image, so the agent may see all of it.
+A decision holds nothing about a single hidden output, so the agent may see all of it.
 """
 
 from dataclasses import dataclass
@@ -13,13 +13,14 @@ from statistics import NormalDist
 
 import numpy as np
 
+from harness.cases import label
 from harness.checks import rule_b
 from harness.compare import Limits, within
 
 
 @dataclass(frozen=True)
 class Rule:
-    # The time per image, averaged over the kinds, must go down by more than noise_z times its uncertainty, measured
+    # The time per output, averaged over the kinds, must go down by more than noise_z times its uncertainty, measured
     # from the runs of the test, and by at least min_effect.
     noise_z: float = 2.5
     min_effect: float = 0.002
@@ -120,7 +121,7 @@ def needed(variances: list[float], kinds: int, rule: Rule, look: int = 1) -> tup
 
 def pair_seconds(row: dict) -> float:
     """What one more timing of a kind in both arms costs: measured by the test in "pair_s", or the times of its
-    images."""
+    outputs."""
     return row.get("pair_s") or float(np.mean(row["best_runs"]) + np.mean(row["candidate_runs"]))
 
 
@@ -216,11 +217,11 @@ def speed(kinds: list[dict], rule: Rule, look: int = 1) -> dict:
     runs of the two arms are in pairs, in the order in which they ran. Each kind counts the same. ``look`` is the
     look of the test at its gain that these runs make."""
     if not kinds:
-        return {"kinds": [], "faster": False, "reasons": ["no timed image"]}
+        return {"kinds": [], "faster": False, "reasons": ["no timed output"]}
     for row in kinds:
         row["faster"] = float(1 - np.exp(change(row)))
         row["uncertainty"] = float(1 - np.exp(-np.sqrt(variance(row))))
-    # The geometric mean of the times, so that a large image counts the same as a small one.
+    # The geometric mean of the times, so that a large output counts the same as a small one.
     best, candidate = (float(np.exp(np.mean([np.log(row[key]) for row in kinds]))) for key in ("best_s", "candidate_s"))
     improvement = float(1 - np.exp(np.mean([change(row) for row in kinds])))
     uncertainty, bar = needed([spread(kinds)], len(kinds), rule, look)
@@ -253,7 +254,7 @@ def measured(speed: dict) -> str:
 
 
 def memory(best: list[dict], candidate: list[dict], rule: Rule) -> dict:
-    """The largest peak GPU memory of an image in each arm, from the runs of the arms, and whether the candidate's
+    """The largest peak GPU memory of an output in each arm, from the runs of the arms, and whether the candidate's
     is within the rule. A target that reports no memory always passes."""
     peak = lambda runs: max((run.get("peak_memory_bytes", 0) for run in runs), default=0)
     made = {"best_bytes": peak(best), "candidate_bytes": peak(candidate)}
@@ -289,7 +290,7 @@ def early_stop(kinds: list[dict], left: int, rule: Rule, seconds: float | None =
 
 
 def outcomes(runs: list[dict], checked: list[dict], limits: Limits) -> dict[str, dict]:
-    """For each case of ``runs``: "rule", the rule by which its images are correct ("A", "B" or None for neither),
+    """For each case of ``runs``: "rule", the rule by which its outputs are correct ("A", "B" or None for neither),
     and "failed", the parts of rule B that it fails. ``checked`` holds the records of the single-step checks of the
     arm. Without step limits, only rule A can pass a case."""
     diffs, records = {}, {record["case"]: record for record in checked}
@@ -331,7 +332,8 @@ def kind_of(case: dict) -> str:
 
 
 def size_of(case: dict) -> str:
-    return f"{case['width']}x{case['height']}"
+    """The parameters of a case of ``result["cases"]``, in a few characters."""
+    return label({name: value for name, value in case.items() if name not in ("id", "group", "kind")})
 
 
 def practice_report(result: dict, limits: Limits, arm: str = "candidate") -> list[dict]:
@@ -363,7 +365,7 @@ def practice_report(result: dict, limits: Limits, arm: str = "candidate") -> lis
 
 
 def hidden_report(result: dict, limits: Limits, arm: str = "candidate") -> list[dict]:
-    """One row per kind for a person: whether the hidden image is correct, by which rule, and the times. Not for the
+    """One row per kind for a person: whether the hidden output is correct, by which rule, and the times. Not for the
     agent."""
     cases = {case["id"]: case for case in result["cases"]}
     judged = arm_outcomes(result, limits, arm)
@@ -418,7 +420,7 @@ def decide(result: dict, limits: Limits, rule: Rule = Rule(), arm: str = "candid
     for name in ("practice", "hidden"):
         if not ok[name]:
             beyond = ", and its single steps do not pass the checks" if limits.steps else ""
-            decision["reasons"].append(f"an image of a {name} case differs from its original{beyond}")
+            decision["reasons"].append(f"an output of a {name} case differs from its original{beyond}")
 
     kinds = [{key: row[key] for key in ("kind", "size", "best_s", "candidate_s", "best_runs", "candidate_runs",
                                         "processes")}
@@ -449,16 +451,16 @@ def decide(result: dict, limits: Limits, rule: Rule = Rule(), arm: str = "candid
 
 def kind_table(rows: list[dict]) -> str:
     """The time of each kind before and after: the geometric means of its runs. With the rows of ``speed`` it shows
-    the change of each kind as the verdict counts it, each pair of processes the same, and its uncertainty. With the rows of hidden_report, it shows the image check, and the
+    the change of each kind as the verdict counts it, each pair of processes the same, and its uncertainty. With the rows of hidden_report, it shows the output check, and the
     rule that passed it with step limits."""
     private = bool(rows) and "same" in rows[0]
     rules = private and "rule" in rows[0]
     spread = bool(rows) and "uncertainty" in rows[0]
-    lines = [f"{'kind':<6}{'size':<11}" + (f"{'same':<6}" + (f"{'rule':<5}" if rules else "") + f"{'worst spot':>11}"
+    lines = [f"{'kind':<6}{'size':<11}" + (f"{'same':<6}" + (f"{'rule':<5}" if rules else "") + f"{'worst':>11}"
                                            if private else "") + f"{'best s':>9}{'yours s':>9}{'faster':>8}" + (f"{'±':>7}" if spread else "")]
     for row in rows:
         rule = f"{row['rule'] or '-':<5}" if rules else ""
-        check = f"{str(row['same']):<6}{rule}{row['worst']:>11.4f}" if private else ""
+        check = f"{str(row['same']):<6}{rule}{row['worst']:>11.4g}" if private else ""
         lines.append(f"{row['kind']:<6}{row['size']:<11}{check}{row['best_s']:>9.3f}{row['candidate_s']:>9.3f}"
                      f"{row.get('faster', 1 - row['candidate_s'] / row['best_s']):>8.1%}"
                      + (f"{row['uncertainty']:>7.1%}" if spread else ""))

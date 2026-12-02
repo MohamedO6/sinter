@@ -1,9 +1,9 @@
 """One process that holds one version of the inference code. The evaluator sends it requests as JSON lines on
 stdin and reads one JSON line per request from the reply pipe. Everything the model code prints goes to the log.
 
-Images and the states of single steps cross the pipe as ``.npy`` files: a request names the file to ``save`` its
+Outputs and the states of single steps cross the pipe as ``.npy`` files: a request names the file to ``save`` its
 answer to, and the file to ``load`` a state from. A single step that fails leaves the process running, like a
-profile: no request about single steps is part of what the code under test must do to make an image."""
+profile: no request about single steps is part of what the code under test must do to make an output."""
 
 import argparse
 import json
@@ -34,10 +34,10 @@ def handle(target: Target, code: Path, request: dict) -> dict:
         case = Case(**request["case"])
         target.sync()
         start = target.clock()
-        image = target.generate(case)
+        output = target.generate(case)
         target.sync()
         seconds = target.clock() - start
-        np.save(request["save"], np.asarray(image))
+        np.save(request["save"], np.asarray(output))
         answer = {"seconds": seconds, "stages": target.stage_seconds(), "peak_memory_bytes": target.peak_memory_bytes()}
         if request.get("release_memory"):
             target.release_memory()
