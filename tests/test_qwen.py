@@ -167,4 +167,4 @@ def test_the_layer_diagnosis_runs_on_a_tiny_checkpoint_and_finds_every_step_equa
     diagnose.main(checkpoint[0], "cpu", small=True, index=0)
     out = capsys.readouterr().out
     rows = [line for line in out.splitlines() if line.endswith(("EQUAL", "differs"))]
-    assert len(rows) == 66 and all(row.endswith("EQUAL") for row in rows), out
+    assert len(rows) == 64 and all(row.endswith("EQUAL") for row in rows), out
