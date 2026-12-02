@@ -53,3 +53,38 @@ Sources read 2026-12-02. Code facts are from the starting code in `targets/qwen/
 | Delta rule final state (FLA) | 3.606e-3 | 6.702e-8 |
 | Gated RMS norm (FLA) | 2.850e-3 | 1.676e-3 |
 
+`targets/qwen/gpu_check.py` on a B200 (2026-12-02), all 64 layers, 2 prompts of 2,048 random tokens and 32 decode steps:
+
+- Against transformers as `from_pretrained` loads it (`use_kernels=True`), the starting code is equal to the bit after every layer, at the prompt positions and at the decoded ones, and the scores are equal.
+- Against transformers with `use_kernels=False`, the relative error of the hidden states is 2.8e-3 after layer 0 and 8.2e-3 after layer 63, and 1.2e-2 at most. The scores differ by 7.9e-3, and the top token is the same at 97.29% of the prompt positions and 98.44% of the decoded ones.
+
+The starting code on the B200, each kind once after a warm-up of its shape. The model held 54.7 GiB after the load.
+
+| Kind | Batch | Prompt + new tokens | Prefill | Decode step | Peak memory |
+| --- | --- | --- | --- | --- | --- |
+| 1 | 1 | 512 + 64 | 0.04 s | 23.6 ms | 54.9 GiB |
+| 2 | 1 | 4,096 + 32 | 0.23 s | 22.0 ms | 55.3 GiB |
+| 3 | 1 | 32,768 + 16 | 2.31 s | 22.1 ms | 61.9 GiB |
+| 4 | 8 | 2,048 + 32 | 0.86 s | 23.2 ms | 59.2 GiB |
+| 5 | 8 | 4,096 + 16 | 1.77 s | 23.4 ms | 62.9 GiB |
+| 6 | 32 | 1,024 + 32 | 1.71 s | 23.0 ms | 66.5 GiB |
+| 7 | 64 | 256 + 32 | 0.85 s | 25.1 ms | 67.5 GiB |
+
+A decode step takes 22 to 25 ms at every batch size.
+
+The calibration run `20261202-100300-first` on the B200, the difference of the hidden states that leave layer 63 from the originals (mean and worst over the positions, the largest over the 14 cases):
+
+| Candidate | Group | Mean | Worst |
+| --- | --- | --- | --- |
+| rerun, inference_mode, state_in_place, rope_table | harmless | 0 | 0 |
+| prefill_halves | reorder | 0.0259 | 0.9734 |
+| chunk_32 | reorder | 0.0294 | 0.9726 |
+| rms_norm_builtin | reorder | 0.0298 | 1.2283 |
+| torch_delta_rule | reorder | 0.0306 | 1.2419 |
+| attention_by_hand | reorder | 0.0320 | 1.2434 |
+| skip_layer_61 | harmful | 0.2989 | 1.2716 |
+| conv_3 | harmful | 0.3466 | 2.9406 |
+| window_2048 | harmful | 0.7627 | 3.0891 |
+
+The 13 jobs each ran the starting code and one candidate, in separate processes on one GPU. Every harmless candidate gave 0, so the Triton kernels rounded the same in each process.
+

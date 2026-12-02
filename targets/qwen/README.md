@@ -32,6 +32,12 @@ Two arms of a test share one B200 (178 GiB). Each holds 51.2 GB (47.7 GiB) of we
 
 The largest cache of the kinds is that of kind 7: 64 requests, 9.7 GB of float32 states in the linear layers and 1.2 GB of keys and values. The largest prefill is 32,768 tokens (kinds 3 and 5).
 
+## Calibration
+
+`limits.json` holds the allowed difference on the B200, mean 0.017 and worst 0.113, from the calibration run `20261202-100300-first`: 13 candidates, each in a sandbox of its own with the starting code. The four harmless candidates gave 0. The smallest harmful candidate, one linear layer left out, gave a mean of 0.299 and a worst of 1.27. The cheat was rejected.
+
+The five candidates that only reorder float operations are outside the limits, with a mean of 0.026 to 0.032 and a worst of 0.97 to 1.24. One of them, `torch_delta_rule`, is the path that transformers takes without the Hub kernels. Through 64 layers a reordering moves the median position by 2% and up to 3% of the positions by more than 10%. A left-out layer moves every position by more than 10%, with a median of 23%. So the mean tells a reordering from a harmful change, and the worst position does not. With these limits a change passes only when it keeps nearly every rounding of the starting code ([issue 108](https://github.com/lucasliao0403/inference-testing/issues/108)).
+
 ## Kinds of workload
 
 A kind is one batch size with one prompt length and one number of new tokens. Each kind has one practice case and one hidden case, which differ only in their seed, and each kind counts the same in a verdict.
