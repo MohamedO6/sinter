@@ -3,7 +3,7 @@
 - `code/`: the starting code, a standalone PyTorch forward pass of Ergo over the released MXFP4 checkpoint, derived from `models/ergo/modeling_ergo.py` of transformers 5.25.0. Its license is `code/LICENSE` (Apache 2.0). transformers 5.25.0 cannot load the packed experts (its MXFP4 loader knows only GPT-OSS names), so the code unpacks them itself. A campaign edits a copy of this folder, and this folder makes the original outputs, so do not edit it.
 - `frozen/`: a copy of `code/ergo/` that makes the input of each case: the embeddings and layers 0 and 1. It sits outside `code/`, so a campaign cannot change it. A change to it needs new originals; `tests/test_ergo_adapter.py` pins its digest.
 - `adapter.py`: how the harness loads layers 2 and 3 and runs one case.
-- `workload.py`: the token ids of a case.
+- `workload.py`: the tokens of the cases. What a case, its input and its output are, and the memory rule, are in `targets/shared/llm.py`, which other language models use too.
 - `runtime.json`: the GPU, the Python packages and the weight files of a run. The weights are pinned to the Hub commit `5700ec7` of the MXFP4 repository. The volume holds files 1 to 5 of 65, which hold the embeddings and layers 0 to 3.
 - `cases/practice.json`: one practice case for each kind of workload. The hidden cases are only in the store, at `targets/ergo/kinds/hidden.json`.
 - `cases/text.txt` and `cases/tokens.npy`: the text that the requests are cut from, and its token ids.
@@ -18,7 +18,7 @@ The weights have the Amazon Ergo Open Weight License (`LICENSE.md` of the Hub re
 
 The full model is 64 layers on 8 GPUs. A test runs layers 2 and 3 on one GPU: layer 2 attends to a window of 512 tokens and layer 3 to all earlier tokens, and both have routed experts and a shared expert, so the two cover each kind of layer but the dense layer 0. The entry points take a list of devices and a list of layers, so the same code can run all 64 layers later.
 
-The input of layer 2 comes from `frozen/`, made once per case and kept on the GPU. The adapter's `clock` leaves its time out, so the timed call holds layers 2 and 3 only. The output is the hidden states that leave layer 3, in float32, at some positions of the case (`workload.positions`): every decoded position, the last prompt position of each request, and 256 other prompt positions over the requests, which a hash of the seed picks (all of them when the case has fewer). That is 273 to 800 positions, 9 to 26 MB per case. The positions are chosen with the input, outside the timed call.
+The input of layer 2 comes from `frozen/`, made once per case and kept on the GPU. The adapter's `clock` leaves its time out, so the timed call holds layers 2 and 3 only. The output is the hidden states that leave layer 3, in float32, at some positions of the case (`positions` in `targets/shared/llm.py`): every decoded position, the last prompt position of each request, and 256 other prompt positions over the requests, which a hash of the seed picks (all of them when the case has fewer). That is 273 to 800 positions, 9 to 26 MB per case. The positions are chosen with the input, outside the timed call.
 
 The target has no single steps: with two layers, the check of the output covers what they would.
 
