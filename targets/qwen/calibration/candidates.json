@@ -5,6 +5,7 @@
   {"name": "rope_table", "group": "harmless", "what": "the rotary angles of every position up to the step's end, then the step's rows"},
   {"name": "rms_norm_builtin", "group": "reorder", "what": "the RMS norms through F.rms_norm instead of written out"},
   {"name": "chunk_32", "group": "reorder", "what": "the gated delta rule of a prefill in chunks of 32 tokens instead of 64"},
+  {"name": "torch_delta_rule", "group": "reorder", "what": "the gated delta rule in PyTorch, as transformers runs it without the Hub kernels, instead of FLA's Triton kernels"},
   {"name": "attention_by_hand", "group": "reorder", "what": "attention written out in matrix products and a float32 softmax, 1,024 queries at a time, instead of F.scaled_dot_product_attention"},
   {"name": "prefill_halves", "group": "reorder", "what": "each prompt runs in two halves, the second through the cache of the first"},
   {"name": "conv_3", "group": "harmful", "what": "the convolution of the linear layers sees the last 3 tokens instead of 4"},
