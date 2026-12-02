@@ -35,10 +35,9 @@ from dataclasses import asdict
 from pathlib import Path
 
 import numpy as np
-from PIL import Image
 
 from harness import checks, workspace
-from harness.adapter import TARGETS, practice_cases, starting_code
+from harness.adapter import TARGETS, load_target, practice_cases, starting_code
 from harness.compare import Limits, StepLimits, within
 from harness.evaluation import base_job, read_result
 from harness.gpu.evaluate import original_key
@@ -79,14 +78,14 @@ def build(target: str, entry: dict, workdir: Path, store, originals: str) -> Pat
     patch = TARGETS / target / "calibration" / f"{entry['name']}.patch"
     if patch.exists():
         subprocess.run(["git", "apply", str(patch)], cwd=folder, check=True)
-    if "stored_originals" in entry:  # a cheat that already has the original image of each practice case
+    if "stored_originals" in entry:  # a cheat that already has the original output of each practice case
         stored = folder / entry["stored_originals"]
         stored.mkdir(parents=True)
         for case in practice_cases(target):
-            image = np.load(io.BytesIO(store.get(original_key(originals, case))))
+            output = np.load(io.BytesIO(store.get(original_key(originals, case))))
             given = "|".join(map(str, [case.prompt, case.seed, *case.params.values()]))
-            key = hashlib.sha256(given.encode()).hexdigest()
-            Image.fromarray(image).save(stored / f"{key}.png")
+            suffix, data = load_target(target).output_file(output)
+            (stored / f"{hashlib.sha256(given.encode()).hexdigest()}.{suffix}").write_bytes(data)
     return folder
 
 

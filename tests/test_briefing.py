@@ -46,7 +46,7 @@ def test_the_briefing_says_what_a_scratch_run_has():
     assert "`$BEST_CODE`, the folder `../best`" in page and "`$PRACTICE_STORE`" in page
     assert ".harness/scratch/<run>.stdout" in page and "lasts for the whole campaign" in page
     assert "The source of the installed packages" in page and "bit for bit" not in page
-    for name in ("load", "cases", "warm", "image", "check", "original", "state", "limits"):  # the names are real
+    for name in ("load", "cases", "warm", "output", "check", "original", "state", "limits"):  # the names are real
         assert f"bench.{name}(" in page and callable(getattr(bench, name))
 
 

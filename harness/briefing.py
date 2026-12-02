@@ -178,7 +178,7 @@ only `test` can keep a change. What a script has:
     an arm of a test runs, with a home folder of its own that does not last. Two versions of the same modules load
     only in separate processes.
   - `bench.cases(kinds=None)`: the practice cases. `bench.warm(code, case)`: the short warm-up of a shape of the
-    full stage. `bench.image(code, case)`: one image, timed as a test times it, with `seconds`, `stages`,
+    full stage. `bench.output(code, case)`: one image, timed as a test times it, with `seconds`, `stages`,
     `peak_memory_bytes`, its `diff` from the original image and whether it is `within` the pixel limits.
   - `bench.check(code, case, steps="all", made=None)`: the step check and the decode check of a test, from the
     original's stored states. With `made`, an image of the same code, also the loop check and the backstop. Its

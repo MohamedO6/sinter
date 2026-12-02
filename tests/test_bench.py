@@ -15,8 +15,8 @@ out = {}
 for name, folder, worker in (("mine", ".", False), ("other", os.environ["BEST_CODE"], True)):
     code = bench.load(folder, worker=worker)
     warm = bench.warm(code, case)
-    made = bench.image(code, case)
-    found = bench.check(code, case, made=made["image"])
+    made = bench.output(code, case)
+    found = bench.check(code, case, made=made["output"])
     out[name] = {"warm": warm > 0, "seconds": made["seconds"] > 0, "within": made["within"], "fails": found["fails"],
                  "error": found.get("step", {}).get("error"), "loop": "loop" in found,
                  "decode": found.get("decode", {}).get("mean")}
@@ -54,7 +54,7 @@ def test_a_script_without_stored_originals_learns_why(store, tmp_path):
 def test_a_campaigns_scratch_run_checks_against_the_originals_of_its_gpu_type(campaign, tmp_path):
     probe = ("from harness.gpu import bench\ncase = bench.cases()[0]\n"
              "best = bench.load(os.environ['BEST_CODE'], worker=True)\n"
-             "print('fails', bench.check(bench.load(), case)['fails'], bench.image(best, case)['within'])\n")
+             "print('fails', bench.check(bench.load(), case)['fails'], bench.output(best, case)['within'])\n")
     report = scripted(campaign, tmp_path, f"pathlib.Path('scratch').mkdir()\n"
                       f"pathlib.Path('scratch/probe.py').write_text('import os\\n' + {probe!r})\n"
                       f"edit({FAST[0]!r}, {FAST[1]!r})\nout['probe'] = run('.harness/bin/scratch', 'scratch/probe.py')")

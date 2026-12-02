@@ -16,7 +16,7 @@ A job is a JSON object, and the file holds one job or a list of jobs:
   hidden_cases     the store key of the hidden cases
   originals        the store prefix of the original images
   out              the store prefix of this job's outputs
-  save_images      the arms whose images are kept as PNG files (evaluate)
+  save_images      the arms whose outputs are kept as files for a person, as the adapter makes them (evaluate)
   short_warmup     the arms that warm a kind with the adapter's ``warm`` in place of its practice image (evaluate);
                    such an arm has no practice run, so its practice images are not compared
   stop             {"limits": ..., "rule": ...}, the allowed difference and the verdict rule (evaluate). With it the
@@ -88,14 +88,14 @@ from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, nullcontext
 from dataclasses import asdict
+from functools import cache
 from pathlib import Path
 
 import numpy as np
-from PIL import Image
 
-from harness.adapter import practice_cases
+from harness.adapter import Target, load_target, practice_cases
 from harness.cases import Case, loads
-from harness.compare import Limits, difference, within
+from harness.compare import Limits, within
 from harness.gpu.arm import UNPRIVILEGED, Arm
 from harness.store import open_store
 from harness.checks import rule_b
@@ -152,10 +152,20 @@ def to_npy(array: np.ndarray) -> bytes:
     return buffer.getvalue()
 
 
-def to_png(array: np.ndarray) -> bytes:
-    buffer = io.BytesIO()
-    Image.fromarray(array).save(buffer, format="PNG")
-    return buffer.getvalue()
+@cache
+def adapter(name: str) -> Target:
+    """The adapter of a target, not loaded: it compares the outputs and makes their files."""
+    return load_target(name)
+
+
+def difference(job: dict, made: np.ndarray, original: np.ndarray) -> dict[str, float]:
+    return adapter(job["target"]).difference(made, original)
+
+
+def output_key(job: dict, arm: str, case: Case, output: np.ndarray) -> tuple[str, bytes]:
+    """The store key and the bytes of the file of an output that a person can look at."""
+    suffix, data = adapter(job["target"]).output_file(output)
+    return f"{job['out']}/images/{arm}/{case.id}.{suffix}", data
 
 
 def load_cases(job: dict, store) -> list[Case]:
@@ -221,7 +231,7 @@ def run_case(arm: Arm, case: Case, job: dict) -> dict | None:
         answer = arm.request(request, job["generate_timeout_s"])
         if answer is None:
             return None
-        answer["image"] = np.load(path)
+        answer["output"] = np.load(path)
         path.unlink()
     return answer
 
@@ -265,7 +275,7 @@ def store_states(arm: Arm, case: Case, steps: int, image: np.ndarray, job: dict,
     with spent("save_states"), ThreadPoolExecutor(THREADS) as pool:
         list(pool.map(lambda item: store.put(state_key(job["originals"], case, item[0]), to_npy(item[1])),
                       enumerate(states)))
-    chain = {"case": case.id, "steps": steps, "diff": difference(decoded, image),
+    chain = {"case": case.id, "steps": steps, "diff": difference(job, decoded, image),
              "same": bool(np.array_equal(decoded, image))}
     store.put(state_key(job["originals"], case, "chain"), json.dumps(chain).encode())
     return chain
@@ -313,7 +323,7 @@ def step_checks(arm: Arm, case: Case, original: np.ndarray, wanted: int | str, s
     decoded, error = ask(arm, {"op": "decode", "case": asdict(case)}, job, stored(steps))
     if error:
         return made | {"error": error}
-    return made | {"decode": difference(decoded, original)}
+    return made | {"decode": difference(job, decoded, original)}
 
 
 def loop_check(arm: Arm, case: Case, image: np.ndarray, steps: int, job: dict, store) -> dict:
@@ -327,7 +337,7 @@ def loop_check(arm: Arm, case: Case, image: np.ndarray, steps: int, job: dict, s
     chained, error = ask(arm, {"op": "decode", "case": asdict(case)}, job, state)
     if error:
         return {"error": error}
-    return {"loop": difference(image, chained) | {"same": bool(np.array_equal(image, chained))}}
+    return {"loop": difference(job, image, chained) | {"same": bool(np.array_equal(image, chained))}}
 
 
 def survived(arm: Arm, record: dict) -> bool:
@@ -366,12 +376,12 @@ def make_originals(job: dict, store, workdir: Path) -> dict:
             if run is None:
                 failed_in = case.group
                 break
-            image = run.pop("image")
+            image = run.pop("output")
             if first is None:
                 first = image
                 store.put(key, to_npy(image))
-                store.put(f"{job['out']}/images/{name}/{case.id}.png", to_png(image))
-            runs.append(run | {"case": case.id, "repeat": repeat, "diff": difference(image, first)})
+                store.put(*output_key(job, name, case, image))
+            runs.append(run | {"case": case.id, "repeat": repeat, "diff": difference(job, image, first)})
         if failed_in:
             break
         if steps:
@@ -471,12 +481,12 @@ def time_image(arm: Arm, case: Case, job: dict, runs: dict[str, list[dict]], ori
     run = run_case(arm, case, job)
     if run is None:
         return None
-    image = run.pop("image")
+    image = run.pop("output")
     with spent("compare"):
-        runs[arm.name].append(run | {"case": case.id, "diff": difference(image, originals[case.id])}
+        runs[arm.name].append(run | {"case": case.id, "diff": difference(job, image, originals[case.id])}
                               | ({"process": process} if process else {}))
     if arm.name in job["save_images"]:
-        kept[f"{job['out']}/images/{arm.name}/{case.id}.png"] = image
+        kept[arm.name, case] = image
     return image
 
 
@@ -729,7 +739,7 @@ def evaluate(job: dict, store, workdir: Path) -> dict:
     if packed is not None or "hidden" not in job["groups"]:
         save_caches(arms, job, store, packed)
     with spent("save_images"), ThreadPoolExecutor(THREADS) as pool:
-        list(pool.map(lambda item: store.put(item[0], to_png(item[1])), kept.items()))
+        list(pool.map(lambda item: store.put(*output_key(job, *item[0], item[1])), kept.items()))
     return result
 
 

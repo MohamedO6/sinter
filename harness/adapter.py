@@ -13,6 +13,7 @@ from pathlib import Path
 import numpy as np
 
 from harness.cases import Case, loads
+from harness.compare import difference, png
 
 TARGETS = Path(__file__).resolve().parent.parent / "targets"
 
@@ -30,8 +31,18 @@ class Target:
         return [code_dir]
 
     def generate(self, case: Case) -> np.ndarray:
-        """The image of ``case``: uint8, height x width x 3, or x 4 for a model that makes an alpha channel."""
+        """The output of ``case``: an array of any shape and type that ``difference`` can compare with the original's.
+        For an image model: uint8, height x width x 3, or x 4 for a model that makes an alpha channel."""
         raise NotImplementedError
+
+    def difference(self, made: np.ndarray, original: np.ndarray) -> dict[str, float]:
+        """How far an output is from its original: "mean" and "worst", which the limits in ``limits.json`` bound. The
+        harness calls it without ``load``. The default compares two images (``harness.compare.difference``)."""
+        return difference(made, original)
+
+    def output_file(self, output: np.ndarray) -> tuple[str, bytes]:
+        """An output as a file for a person: its suffix and its bytes. The default is a PNG image."""
+        return "png", png(output)
 
     def steps(self, case: Case) -> int:
         """The number of steps that ``generate`` takes for ``case``. 0 when the code has no single steps."""
@@ -46,7 +57,7 @@ class Target:
         raise NotImplementedError
 
     def decode(self, case: Case, state: np.ndarray) -> np.ndarray:
-        """The image of the state after the last step, as ``generate`` returns it."""
+        """The output of the state after the last step, as ``generate`` returns it."""
         raise NotImplementedError
 
     def warm(self, case: Case) -> None:
