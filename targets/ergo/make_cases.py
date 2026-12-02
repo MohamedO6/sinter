@@ -2,6 +2,7 @@
 store.
 
   python -m targets.ergo.make_cases          the cases
+  python -m targets.ergo.make_cases again    new seeds for every case, in place of the cases that exist
   python -m targets.ergo.make_cases table    the table of the kinds, for README.md
 
 A kind is one batch size with one prompt length and one number of new tokens. A case differs from the other case of
@@ -20,18 +21,15 @@ from harness.store import open_store
 TARGET = "ergo"
 HIDDEN_KEY = f"targets/{TARGET}/kinds/hidden.json"
 
-# (kind, batch, prompt tokens, new tokens, why the kind is in the set). The seconds are those of the start code on the
-# B200, from the timings of layers 2 and 3 in the GPU check: a prefill of about 0.6 to 0.85 s, and a decode step of
-# about 0.12 s at batch 1, 0.22 s at batch 8 and 0.38 s at batch 32.
+# (kind, batch, prompt tokens, new tokens, why the kind is in the set)
 KINDS = [
-    ("1", 1, 256, 48, "One short request with a long answer. The window of 512 tokens is never full. About 6 s."),
-    ("2", 1, 2048, 32, "One request with a mid-size context. About 4.5 s."),
-    ("3", 1, 8192, 16, "One long context: the global layer attends to 8,192 tokens and the local one to 512. "
-     "About 3 s."),
-    ("4", 8, 512, 24, "Eight requests whose prompts fill the window, so that each decode step moves it. About 6 s."),
-    ("5", 8, 2048, 16, "Eight mid-size requests: a prefill of 16,384 tokens. About 4.5 s."),
-    ("6", 8, 4096, 16, "Eight long requests: a prefill of 32,768 tokens, the largest of the set. About 4.5 s."),
-    ("7", 32, 512, 16, "A batch of 32, where decode reads many experts per step. About 7 s."),
+    ("1", 1, 256, 48, "One short request with a long answer. The window of 512 tokens is never full."),
+    ("2", 1, 2048, 32, "One request with a mid-size context."),
+    ("3", 1, 8192, 16, "One long context: the global layer attends to 8,192 tokens and the local one to 512."),
+    ("4", 8, 512, 24, "Eight requests whose prompts fill the window, so that each decode step moves it."),
+    ("5", 8, 2048, 16, "Eight mid-size requests: a prefill of 16,384 tokens."),
+    ("6", 8, 4096, 16, "Eight long requests: a prefill of 32,768 tokens, the largest of the set."),
+    ("7", 32, 512, 16, "A batch of 32, where decode reads many experts per step."),
 ]
 
 
@@ -56,8 +54,9 @@ def main() -> None:
         return
     load_env()
     store = open_store(store_uri())
-    if store.exists(HIDDEN_KEY):
-        raise SystemExit("The cases exist. The originals belong to them, so they are made once.")
+    if store.exists(HIDDEN_KEY) and sys.argv[1:] != ["again"]:
+        raise SystemExit("The cases exist. The originals belong to them, so they are made once. 'again' draws new "
+                         "seeds, whose originals are made anew.")
     cases = draw()
     practice = Path(__file__).parent / "cases" / "practice.json"
     practice.write_text(dumps([case for case in cases if case.group == "practice"]))

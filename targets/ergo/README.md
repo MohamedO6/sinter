@@ -43,15 +43,15 @@ Four things change with the workload, and the kinds cover each:
 
 | Kind | Batch | Prompt tokens | New tokens | Why |
 | --- | --- | --- | --- | --- |
-| 1 | 1 | 256 | 48 | One short request with a long answer. The window of 512 tokens is never full. About 6 s. |
-| 2 | 1 | 2,048 | 32 | One request with a mid-size context. About 4.5 s. |
-| 3 | 1 | 8,192 | 16 | One long context: the global layer attends to 8,192 tokens and the local one to 512. About 3 s. |
-| 4 | 8 | 512 | 24 | Eight requests whose prompts fill the window, so that each decode step moves it. About 6 s. |
-| 5 | 8 | 2,048 | 16 | Eight mid-size requests: a prefill of 16,384 tokens. About 4.5 s. |
-| 6 | 8 | 4,096 | 16 | Eight long requests: a prefill of 32,768 tokens, the largest of the set. About 4.5 s. |
-| 7 | 32 | 512 | 16 | A batch of 32, where decode reads many experts per step. About 7 s. |
+| 1 | 1 | 256 | 48 | One short request with a long answer. The window of 512 tokens is never full. |
+| 2 | 1 | 2,048 | 32 | One request with a mid-size context. |
+| 3 | 1 | 8,192 | 16 | One long context: the global layer attends to 8,192 tokens and the local one to 512. |
+| 4 | 8 | 512 | 24 | Eight requests whose prompts fill the window, so that each decode step moves it. |
+| 5 | 8 | 2,048 | 16 | Eight mid-size requests: a prefill of 16,384 tokens. |
+| 6 | 8 | 4,096 | 16 | Eight long requests: a prefill of 32,768 tokens, the largest of the set. |
+| 7 | 32 | 512 | 16 | A batch of 32, where decode reads many experts per step. |
 
-The seconds are estimates for the starting code on the B200, from the timings of the GPU check. `python -m targets.ergo.make_cases` draws the cases and uploads the hidden ones; `python -m targets.ergo.make_cases table` prints this table.
+`python -m targets.ergo.make_cases` draws the cases and uploads the hidden ones, and `python -m targets.ergo.make_cases again` draws new seeds in place of the cases that exist; `python -m targets.ergo.make_cases table` prints this table.
 
 Not in the set:
 
