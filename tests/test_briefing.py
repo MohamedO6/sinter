@@ -42,7 +42,7 @@ def test_the_briefing_says_what_a_scratch_run_has():
              "caps": {"max_failures_in_a_row": 3, "gpu_dollars": 1.0, "hours": 1.0}}
     page = briefing(state, [], "", Limits(1.0, 2.0))
     assert "`.harness/bin/scratch <script.py> [arguments]`" in page and "# Scratch runs" in page
-    assert "on a L40S GPU" in page and "A script has 900 s" in page and "any number of runs" in page
+    assert "on one L40S GPU" in page and "A script has 900 s" in page and "any number of runs" in page
     assert "`$BEST_CODE`, the folder `../best`" in page and "`$PRACTICE_STORE`" in page
     assert ".harness/scratch/<run>.stdout" in page and "lasts for the whole campaign" in page
     assert "The source of the installed packages" in page and "bit for bit" not in page
@@ -91,3 +91,15 @@ def test_the_briefing_says_that_a_test_times_more_while_its_gain_is_undecided():
     page = " ".join(briefing(state, [], "", Limits(1.0, 2.0)).split())
     assert "While the gain is neither enough nor out of reach" in page and "z grows with each look (2.74, 3.08)" in page
     assert "against the same best as earlier tests of this campaign pools their runs with its own" in page
+
+
+def test_the_briefing_names_the_count_of_the_gpus_and_the_card_of_their_type():
+    from harness.briefing import briefing
+    from harness.compare import Limits
+
+    state = {"target": "fake", "gpu": "B200:8", "iterations": 0, "streak": 0, "gpu_dollars": 0.0,
+             "caps": {"max_failures_in_a_row": 3, "gpu_dollars": 1.0, "hours": 1.0}}
+    page = briefing(state, [], "", Limits(1.0, 2.0))
+    assert "faster on 8 B200 GPUs," in page and "runs one Python script on 8 B200 GPUs," in page
+    assert "# The B200 GPU\n" in page and "No page for" not in page
+    assert "faster on one B200 GPU," in briefing(state | {"gpu": "B200"}, [], "", Limits(1.0, 2.0))
