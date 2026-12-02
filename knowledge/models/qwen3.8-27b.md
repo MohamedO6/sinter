@@ -1,0 +1,38 @@
+# Qwen 3.8 27B
+
+Sources read 2026-12-02. Code facts are from the starting code in `targets/qwen/code/` and from transformers 5.25.0, with the weights at Hub commit `3756181` of `Qwen/Qwen3.8-27B`.
+
+- [card](https://huggingface.co/Qwen/Qwen3.8-27B): the model card on the Hugging Face Hub.
+- [config](https://huggingface.co/Qwen/Qwen3.8-27B/blob/37561816e66b5b9153b1b64c10968c18c1e6f4a0/config.json): `config.json` at the pinned commit.
+- [transformers](https://github.com/huggingface/transformers/tree/v5.25.0/src/transformers/models/qwen3_5): `modeling_qwen3_5.py` and `configuration_qwen3_5.py` of transformers 5.25.0.
+- [cookbook](https://docs.sglang.io/cookbook/autoregressive/Qwen/Qwen3.8-27B): the SGLang cookbook page for Qwen3.8-27B.
+
+## Model
+
+- Made by the Qwen team (Alibaba). A dense model of 27B parameters, a native vision-language model, "built on the architectural foundation of Qwen3.5", for coding and agentic work. Thinking mode is on by default. [card](https://huggingface.co/Qwen/Qwen3.8-27B)
+- Apache 2.0, not gated. Created on the Hub 2026-08-05; the pinned commit is of 2026-11-07. [card](https://huggingface.co/Qwen/Qwen3.8-27B)
+- The context is 262,144 tokens natively, and up to 1M with YaRN set in the config. [card](https://huggingface.co/Qwen/Qwen3.8-27B)
+- The architecture is `Qwen3_5ForConditionalGeneration` (model type `qwen3_5`, the config written by transformers 5.8.0.dev0). transformers 5.25.0 has it, and its `Qwen3_5ForCausalLM` loads the language model from the released files, skipping the vision and MTP tensors. [config](https://huggingface.co/Qwen/Qwen3.8-27B/blob/37561816e66b5b9153b1b64c10968c18c1e6f4a0/config.json) [transformers](https://github.com/huggingface/transformers/tree/v5.25.0/src/transformers/models/qwen3_5)
+- The language model: 64 layers of hidden size 5,120, laid out as 16 × (3 × (Gated DeltaNet → FFN) → 1 × (Gated Attention → FFN)): layers 3, 7, ..., 63 are attention, the other 48 are linear attention. The FFN is SiLU-gated, 17,408 wide. The vocabulary is 248,320, the embeddings and the output head are not tied, and the RMS norm epsilon is 1e-6. [card](https://huggingface.co/Qwen/Qwen3.8-27B) [config](https://huggingface.co/Qwen/Qwen3.8-27B/blob/37561816e66b5b9153b1b64c10968c18c1e6f4a0/config.json)
+- Gated attention: 24 query heads and 4 key-value heads of 256. `q_proj` gives a query and a gate per head; the attention output is multiplied by sigmoid(gate) before `o_proj`. q and k are RMS-normed per head. The rotary embeddings turn the first 64 dimensions of each head (partial rotary factor 0.25, base 1e7), with `rotate_half` over the halves of those 64. The config has interleaved multimodal rotary sections [11, 11, 10]; for text the three position ids are equal, so it is plain rotary. [config](https://huggingface.co/Qwen/Qwen3.8-27B/blob/37561816e66b5b9153b1b64c10968c18c1e6f4a0/config.json) [transformers](https://github.com/huggingface/transformers/tree/v5.25.0/src/transformers/models/qwen3_5)
+- Gated DeltaNet: `in_proj_qkv` gives 16 query and 16 key heads of 128 and 48 value heads of 128 (10,240 channels), which go through a causal depthwise convolution over the last 4 tokens and SiLU. q and k are L2-normed and repeated to 48 heads; q is scaled by 128^-0.5. Per token and head, beta = sigmoid(`in_proj_b`) and g = −exp(`A_log`) · softplus(`in_proj_a` + `dt_bias`). A state [128, 128] per head decays by exp(g) and takes the delta-rule update with beta. The output goes through an RMS norm per head, times SiLU(`in_proj_z`), then `out_proj`. [transformers](https://github.com/huggingface/transformers/tree/v5.25.0/src/transformers/models/qwen3_5)
+- The reference's dtypes: the residual stream and every branch are bfloat16; the norms are computed in float32 with a zero-centered weight (1 + w); the gated delta rule and its state are float32 (`mamba_ssm_dtype` float32). A prefill runs the rule in chunks of 64 tokens; a decode step runs it one token at a time. [transformers](https://github.com/huggingface/transformers/tree/v5.25.0/src/transformers/models/qwen3_5) [config](https://huggingface.co/Qwen/Qwen3.8-27B/blob/37561816e66b5b9153b1b64c10968c18c1e6f4a0/config.json)
+- On a GPU, transformers takes the convolution and the delta rule from the `causal-conv1d` and `flash-linear-attention` kernels when it finds them, and its own PyTorch code otherwise. [transformers](https://github.com/huggingface/transformers/tree/v5.25.0/src/transformers/models/qwen3_5)
+- The weights: 18 safetensors files, 55.6 GB, all bfloat16, 1,199 tensors. The language model's tensors are `model.language_model.*` (48.7 GB of layers, 2.5 GB of embeddings) and `lm_head.weight` (2.5 GB); the vision encoder (`model.visual.*`, 27 blocks, 0.9 GB) and one MTP layer (`mtp.*`, 0.8 GB) are not used here. Read from the headers of every file. [config](https://huggingface.co/Qwen/Qwen3.8-27B/blob/37561816e66b5b9153b1b64c10968c18c1e6f4a0/config.json)
+- The tokenizer has no BOS token (`add_bos_token` false). `bos_token_id` in the config is 248044, `<|endoftext|>`, the document separator; the cases start each request with it. [card](https://huggingface.co/Qwen/Qwen3.8-27B)
+
+## Memory
+
+- Per request and token, the 16 attention layers keep 64 KB of keys and values in bfloat16. The 48 linear layers keep a fixed state of 3.1 MB per layer in float32 (48 × 128 × 128 × 4 bytes), 151 MB per request, and 61 KB of convolution input per layer; the state of a request weighs as much as the keys and values of 2,300 tokens.
+- The weights that a run of all 64 layers holds, with the embeddings and without the output head, are 51.2 GB (47.7 GiB).
+
+## Serving numbers from others
+
+- The cookbook serves the model on one GPU (H200, RTX PRO 6000, RTX 5090, DGX Spark), in BF16, FP8 and NVFP4, with the MTP head or other draft models for speculative decoding. Its H200 recipes use 32,768-token prefill chunks. The GDN state can be bfloat16 in place of float32, which fits more tokens of cache; the page says to "treat bfloat16 as an accuracy gate and validate it for your workload". The page names no B200 numbers. [cookbook](https://docs.sglang.io/cookbook/autoregressive/Qwen/Qwen3.8-27B)
+- On a 32 GB card, a draft model gives 4.92 ms median time per output token at an accept length of 4.29, NVFP4 weights. [cookbook](https://docs.sglang.io/cookbook/autoregressive/Qwen/Qwen3.8-27B)
+
+## Measured by the harness
+
+### On the CPU
+
+`tests/test_qwen.py` compares the starting code with transformers' `Qwen3_5ForCausalLM` on a tiny random checkpoint in bfloat16 (8 layers, the released tensor names): the hidden states after each layer, the scores of a prefill of 150 tokens, and 10 decode steps with the cache are equal to the bit.
