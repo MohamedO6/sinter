@@ -1,13 +1,14 @@
 import io
 import json
 import sys
+import tarfile
 from types import SimpleNamespace
 
 import pytest
 
 from harness.adapter import TARGETS
 from harness.config import GPU_DOLLARS_PER_SECOND, gpu_type
-from harness.runners import RESTORE_HOME, SAVE_HOME, ModalRunner, scratch_volume, tool_commands
+from harness.runners import RESTORE_HOME, SAVE_HOME, ModalRunner, harness_tar, scratch_volume, tool_commands
 
 
 def test_the_kernel_tools_install_next_to_the_pinned_packages():
@@ -146,3 +147,10 @@ def test_a_python_script_runs_on_a_cpu_or_on_the_runners_gpu(monkeypatch):
     runner.python("print(1)", {}, gpu=True)
     assert "gpu" not in made[0].settings and (made[1].settings["gpu"], made[1].settings["cpu"]) == ("H100", 8)
     assert made[0].files["/job/pkg/a.py"] == "x = 1" and all(box.ended for box in made)
+
+
+def test_the_harness_tar_holds_the_adapter_and_the_shared_target_code_but_not_the_starting_code():
+    with tarfile.open(fileobj=io.BytesIO(harness_tar("ergo"))) as tar:
+        names = tar.getnames()
+    assert "targets/ergo/adapter.py" in names and "targets/shared/llm.py" in names and "harness/cli.py" in names
+    assert not any(name.startswith("targets/ergo/code/") or name.startswith("targets/fake/") for name in names)

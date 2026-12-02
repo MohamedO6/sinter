@@ -13,7 +13,9 @@ from test_ergo import TINY, tiny_checkpoint  # noqa: E402
 
 from harness.adapter import starting_code  # noqa: E402
 from harness.cases import Case  # noqa: E402
+from harness.adapter import practice_cases  # noqa: E402
 from targets.ergo import adapter, workload  # noqa: E402
+from targets.shared import llm  # noqa: E402
 
 FROZEN = Path(adapter.__file__).parent / "frozen"
 # The digest of frozen/*.py. It makes the input of every case: a change to it needs new originals.
@@ -24,8 +26,8 @@ CASE = Case("t", "", 5, "practice", "1", {"batch": 2, "prompt_tokens": 6, "new_t
 @pytest.fixture
 def target(tmp_path, monkeypatch):
     tiny_checkpoint(tmp_path / adapter.FOLDER)
-    monkeypatch.setenv(adapter.WEIGHTS_ENV, str(tmp_path))
-    monkeypatch.setattr(workload, "text_ids", lambda: np.arange(1000) % TINY["vocab_size"])
+    monkeypatch.setenv(llm.WEIGHTS_ENV, str(tmp_path))
+    monkeypatch.setattr(workload.WORKLOAD, "text_ids", lambda: np.arange(1000) % TINY["vocab_size"])
     made = adapter.Target()
     made.load(starting_code("ergo"))
     return made
@@ -65,10 +67,10 @@ def test_the_time_of_making_the_input_is_left_out_once_per_case(target):
 
 
 def test_the_memory_rule_stops_a_model_that_holds_too_much(target, monkeypatch):
-    monkeypatch.setattr(target, "allocated", lambda: adapter.REST_BYTES + 1)
+    monkeypatch.setattr(target, "allocated", lambda: 2 * adapter.Target.rest_bytes_per_layer + 1)
     with pytest.raises(adapter.MemoryRule, match="at rest"):
         target.generate(CASE)
-    monkeypatch.setattr(adapter, "PEAK_BYTES", -1)
+    monkeypatch.setattr(target, "peak_bytes", -1)
     with pytest.raises(adapter.MemoryRule, match="peak"):
         target.generate(CASE)
 
@@ -83,8 +85,8 @@ def test_the_difference_is_the_relative_error_of_each_position():
     off[1, 2] = 0
     assert target_difference(off, original) == {"mean": pytest.approx(0.1), "worst": pytest.approx(1.0)}
     off[0, 0, 0] = np.nan
-    assert target_difference(off, original)["worst"] == adapter.WORST
-    assert target_difference(original[:, :4], original)["mean"] == adapter.WORST
+    assert target_difference(off, original)["worst"] == llm.WORST
+    assert target_difference(original[:, :4], original)["mean"] == llm.WORST
 
 
 def test_an_output_file_loads_as_the_output():
@@ -108,3 +110,11 @@ def target_difference(made, original):
 def unit(rng, shape):
     v = rng.standard_normal(shape)
     return v / np.linalg.norm(v, axis=-1, keepdims=True)
+
+
+def test_the_ids_and_the_output_positions_of_the_practice_cases_never_change():
+    made = hashlib.sha256()
+    for case in practice_cases("ergo"):
+        made.update(workload.case_ids(case).astype("<i8").tobytes())
+        made.update(np.stack(workload.positions(case)).astype("<i8").tobytes())
+    assert made.hexdigest() == "043860150cee795d7e3381ddd76e4e75fb14e45082ca4061f43657cbb92a9f56"

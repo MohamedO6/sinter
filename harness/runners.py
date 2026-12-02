@@ -159,9 +159,10 @@ def tar_bytes(folder: Path, keep=lambda path: True) -> bytes:
 
 
 def harness_tar(target: str) -> bytes:
-    """The harness and the adapter of one target. The target's starting code is not part of it."""
+    """The harness, the adapter of one target and the code that targets share (`targets/shared/`). The target's
+    starting code is not part of it."""
     code = TARGETS / target / "code"
-    wanted = (ROOT / "harness", TARGETS / target)
+    wanted = (ROOT / "harness", TARGETS / target, TARGETS / "shared")
     return tar_bytes(ROOT, lambda path: any(root in path.parents for root in wanted) and code not in path.parents
                      or path == TARGETS / "__init__.py")
 
