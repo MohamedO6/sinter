@@ -101,11 +101,11 @@ def from_attempts(attempts: list[str]) -> list[dict]:
 
 
 def run(target: str, runner, workdir: Path, run_id: str, arms_per_job: int = 2, only: list[str] | None = None,
-        extra: list[dict] = (), **fields) -> list[tuple[dict, dict]]:
+        extra: list[dict] = (), option: str = "", **fields) -> list[tuple[dict, dict]]:
     """Evaluates the candidates and the ``extra`` ones. Returns each candidate with the raw result that holds its
     arm."""
     entries = [entry for entry in candidates(target) if not only or entry["name"] in only] + list(extra)
-    job = base_job(target, runner.gpu)
+    job = base_job(target, runner.gpu, option)
     store = open_store(runner.store)
     jobs = []
     for index in range(0, len(entries), arms_per_job - 1):

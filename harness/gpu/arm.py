@@ -33,7 +33,7 @@ def tool_env(home: Path) -> dict[str, str]:
 
 
 class Arm:
-    def __init__(self, name: str, target: str, code: Path, workdir: Path):
+    def __init__(self, name: str, target: str, code: Path, workdir: Path, option: str = ""):
         self.name, self.status, self.error = name, "ok", None
         self.ended = False  # the worker ended during the single-step checks, which fails no output
         self.out = workdir / name
@@ -51,8 +51,8 @@ class Arm:
         self.reply_fd, write_fd = os.pipe()
         with open(self.log_path, "wb") as log:
             self.process = subprocess.Popen(
-                [sys.executable, "-m", "harness.gpu.worker", "--target", target, "--code", str(code),
-                 "--reply-fd", str(write_fd)],
+                [sys.executable, "-m", "harness.gpu.worker", "--target", target, "--option", option, "--code",
+                 str(code), "--reply-fd", str(write_fd)],
                 stdin=subprocess.PIPE, stdout=log, stderr=subprocess.STDOUT, pass_fds=[write_fd], env=env,
                 cwd=self.out, **identity)
         os.close(write_fd)

@@ -72,7 +72,7 @@ def run(request: dict) -> dict:
         env |= {"PYTHONPATH": os.pathsep.join(paths), "HOME": str(home), "TMPDIR": str(home),
                 "SCRATCH_OUT": str(out), "PYTHONUNBUFFERED": "1", "PYTHONDONTWRITEBYTECODE": "1"}
         env |= tool_env(home)
-        named = {"SCRATCH_TARGET": "target", "SCRATCH_GPU": "gpu", "BEST_CODE": "best", "PRACTICE_STORE": "practice",
+        named = {"SCRATCH_TARGET": "target", "SCRATCH_OPTION": "option", "SCRATCH_GPU": "gpu", "BEST_CODE": "best", "PRACTICE_STORE": "practice",
                  "PRACTICE_ORIGINALS": "originals"}
         env |= {variable: request[field] for variable, field in named.items() if request.get(field)}
         identity = {}

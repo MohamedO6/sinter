@@ -99,7 +99,8 @@ class Campaign:
         self.workspace = folder / "workspace"
         self.state = json.loads((folder / "state.json").read_text())
         self.store = open_store(runner.store)
-        self.limits = limits(self.state["target"], runner.gpu)
+        self.option = self.state.get("option", "")  # the options of the target, kept for the whole campaign
+        self.limits = limits(self.state["target"], runner.gpu, self.option)
         self.output = load_target(self.state["target"]).output  # the word for one output
         self.rule = Rule()
         self.records = []  # the attempts that this iteration stored, oldest first
@@ -118,7 +119,7 @@ class Campaign:
 
     @classmethod
     def create(cls, folder: Path, target: str, runner, caps: dict, message: str = "",
-               host: str = "laptop", start: str = "") -> "Campaign":
+               host: str = "laptop", start: str = "", option: str = "") -> "Campaign":
         """``start`` holds patches to the starting code. With them, the first best is the code that they give."""
         folder.mkdir(parents=True)
         base = workspace.create(folder / "workspace", target)
@@ -128,7 +129,7 @@ class Campaign:
                  "created": time.time(), "gpu_dollars": 0.0, "agent_dollars": 0.0, "run_dollars": None, "streak": 0,
                  "iterations": 0, "kept": 0, "baseline_s": None, "best_s": None, "profile": None, "final": None,
                  "message": message, "seconds": 0.0, "stopped": None, "saved": None, "host": host,
-                 "strategy_due": bool(start), "strategies": [], "projects": []}
+                 "strategy_due": bool(start), "strategies": [], "projects": []} | ({"option": option} if option else {})
         (folder / "state.json").write_text(json.dumps(state, indent=1))
         return cls(folder, runner)
 
@@ -219,7 +220,7 @@ class Campaign:
         out = f"{what}/{self.state['target']}/{new_id()}"
         best, commit = workspace.export(self.workspace, self.state["best"], work / "best"), self.state["best"]
         stale = self.state.get("profile_commit") != commit
-        run = self.paid(evaluation_job(self.state["target"], self.runner.gpu, out, best, candidate,
+        run = self.paid(evaluation_job(self.state["target"], self.runner.gpu, out, best, candidate, self.option,
                                        **fields | ({"profile_kinds": "best"} if stale else {})))
         test = out.rsplit("/", 1)[1]
         self.evaluated = out
@@ -714,8 +715,9 @@ class Campaign:
             out = f"scratch/{self.state['target']}/{new_id()}"
             best = workspace.export(self.workspace, self.state["best"], Path(work) / "best")
             # The script reads the practice part of the originals.
-            originals = base_job(self.state["target"], self.runner.gpu)["originals"]
-            result, run = self.runner.scratch({"target": self.state["target"], "campaign": self.state["id"],
+            originals = base_job(self.state["target"], self.runner.gpu, self.option)["originals"]
+            result, run = self.runner.scratch({"target": self.state["target"], "option": self.option,
+                                               "campaign": self.state["id"],
                                                "code": str(code), "best": str(best), "gpu": self.runner.gpu,
                                                "originals": originals,
                                                "script": str(script.relative_to(code)), "arguments": arguments[1:],
@@ -783,7 +785,7 @@ class Campaign:
         out, commit = f"profiles/{self.state['target']}/{new_id()}", self.state["best"]
         with scratch() as work:
             best = workspace.export(self.workspace, commit, Path(work) / "best")
-            self.paid(profile_job(self.state["target"], self.runner.gpu, out, best,
+            self.paid(profile_job(self.state["target"], self.runner.gpu, out, best, self.option,
                                   caches={"best": self.caches()["best"]}))
         self.adopt_profiles(f"{out}/profiles/best", commit)
         self.save()
@@ -1005,7 +1007,7 @@ class Campaign:
         with scratch() as work:
             base = workspace.export(self.workspace, self.state["base"], Path(work) / "best")
             best = workspace.export(self.workspace, self.state["best"], Path(work) / "candidate")
-            self.paid(evaluation_job(self.state["target"], self.runner.gpu, out, base, best, passes=passes,
+            self.paid(evaluation_job(self.state["target"], self.runner.gpu, out, base, best, self.option, passes=passes,
                                      **self.checks()))
         self.state["final"] = {"out": out, "decision": decide(read_result(self.runner.store, out), self.limits, self.rule)}
         self.backup()

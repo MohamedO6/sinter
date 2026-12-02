@@ -5,6 +5,10 @@ A target whose model takes steps, as a diffusion model does, can also offer sing
 output of the chain: ``decode`` of the state after the last ``step``, starting from ``start``. A target whose
 ``steps`` is 0 has no single steps. For a language model a step can be a layer, and a state the hidden states
 between two layers.
+
+A target can take options (``options``): named settings that change what a run measures, such as the layers of a
+language model that run. An option given with its default value is no option, so the default runs keep their store
+keys and limits. A run with options has originals and limits of its own (``harness.evaluation``).
 """
 
 import importlib
@@ -30,6 +34,19 @@ class Target:
                    "average difference of the worst 16 x 16 pixel spot must be at most {worst:.4g}.")
     # The smallest limits that calibration sets, on the scale of ``difference``, so that later rounding noise has room
     floor = {"mean": 0.001, "worst": 0.05}
+    options: dict[str, str] = {}  # the name and the default value of each option of the target
+
+    def canonical(self, name: str, value: str) -> str:
+        """The one text of an option value, so that two ways to write the same value give the same keys."""
+        return value
+
+    def configure(self, chosen: dict[str, str]) -> None:
+        """Takes the options of a run, before ``load``. Only options that differ from their default are given."""
+
+    def weights(self, spec: dict) -> dict:
+        """The weight files of a run with the options given to ``configure``: ``spec`` is the ``weights`` of the
+        target's runtime.json."""
+        return spec
 
     def load(self, code_dir: Path) -> None:
         """Loads the weights with the inference code in ``code_dir``."""
@@ -103,8 +120,27 @@ class Target:
         """Returns cached GPU memory, so that two arms fit on a small GPU."""
 
 
-def load_target(name: str) -> Target:
-    return importlib.import_module(f"targets.{name}.adapter").Target()
+def load_target(name: str, option: str = "") -> Target:
+    """The adapter of a target, configured with ``option`` (see ``option_text``)."""
+    target = importlib.import_module(f"targets.{name}.adapter").Target()
+    if option:
+        target.configure(dict(pair.split("=", 1) for pair in option.split("&")))
+    return target
+
+
+def option_text(name: str, given: list[str]) -> str:
+    """The options of a run as one text, from ``name=value`` items: each value in its canonical form, the options
+    that differ from their default sorted by name and joined with "&". Empty for the default run."""
+    target = load_target(name)
+    chosen = {}
+    for item in given:
+        key, _, value = item.partition("=")
+        if key not in target.options:
+            known = ", ".join(target.options) or "none"
+            raise SystemExit(f"{name} has no option {key!r}. Its options: {known}.")
+        chosen[key] = target.canonical(key, value)
+    return "&".join(f"{key}={value}" for key, value in sorted(chosen.items())
+                    if value != target.canonical(key, target.options[key]))
 
 
 def starting_code(name: str) -> Path:

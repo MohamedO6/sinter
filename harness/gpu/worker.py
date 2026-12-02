@@ -84,11 +84,12 @@ STEP_OPS = {
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--target", required=True)
+    parser.add_argument("--option", default="")
     parser.add_argument("--code", required=True, type=Path)
     parser.add_argument("--reply-fd", required=True, type=int)
     args = parser.parse_args()
     reply = os.fdopen(args.reply_fd, "w")
-    target = load_target(args.target)
+    target = load_target(args.target, args.option)
     for line in sys.stdin:
         try:
             answer = handle(target, args.code, json.loads(line))

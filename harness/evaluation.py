@@ -17,31 +17,40 @@ def code_hash(folder: Path) -> str:
     return digest.hexdigest()[:12]
 
 
-def base_job(target: str, gpu: str) -> dict:
-    """The originals belong to one target, one GPU type and one version of the starting code."""
+def base_job(target: str, gpu: str, option: str = "") -> dict:
+    """The originals belong to one target, one GPU type, one version of the starting code and one set of the
+    target's options (``harness.adapter.option_text``; none for the default run)."""
+    originals = f"originals/{target}/{gpu}/{code_hash(starting_code(target))}" + (f"/{option}" if option else "")
     return {"target": target, "gpu": gpu, "hidden_cases": f"targets/{target}/kinds/hidden.json",
-            "originals": f"originals/{target}/{gpu}/{code_hash(starting_code(target))}"}
+            "originals": originals} | ({"option": option} if option else {})
 
 
-def originals_job(target: str, gpu: str, out: str, **fields) -> dict:
-    return base_job(target, gpu) | {"mode": "originals", "arms": {"original": str(starting_code(target))},
-                                    "out": out} | fields
+def originals_job(target: str, gpu: str, out: str, option: str = "", **fields) -> dict:
+    return base_job(target, gpu, option) | {"mode": "originals", "arms": {"original": str(starting_code(target))},
+                                            "out": out} | fields
 
 
-def evaluation_job(target: str, gpu: str, out: str, best: Path, candidate: Path, **fields) -> dict:
+def evaluation_job(target: str, gpu: str, out: str, best: Path, candidate: Path, option: str = "",
+                   **fields) -> dict:
     arms = {"best": str(best), "candidate": str(candidate)}
-    return base_job(target, gpu) | {"mode": "evaluate", "arms": arms, "out": out} | fields
+    return base_job(target, gpu, option) | {"mode": "evaluate", "arms": arms, "out": out} | fields
 
 
 def read_result(store_uri: str, out: str) -> dict:
     return json.loads(open_store(store_uri).get(f"{out}/result.json"))
 
 
-def limits(target: str, gpu: str) -> Limits:
-    """The allowed difference of a target on a GPU type, with its step limits if it has them. Calibration writes the
-    file, and it is in git."""
+def limits_key(gpu: str, option: str = "") -> str:
+    """The key of ``limits.json``: the GPU type, and the options of the run after a space when it has any."""
+    return f"{gpu} {option}" if option else gpu
+
+
+def limits(target: str, gpu: str, option: str = "") -> Limits:
+    """The allowed difference of a target on a GPU type with a set of options, with its step limits if it has them.
+    Calibration writes the file, and it is in git."""
     path = TARGETS / target / "limits.json"
     known = json.loads(path.read_text()) if path.exists() else {}
-    if gpu not in known:
-        raise SystemExit(f"No allowed difference is set for {target} on {gpu}. Run `harness calibrate --write` first.")
-    return Limits.of(known[gpu])
+    key = limits_key(gpu, option)
+    if key not in known:
+        raise SystemExit(f"No allowed difference is set for {target} on {key}. Run `harness calibrate --write` first.")
+    return Limits.of(known[key])

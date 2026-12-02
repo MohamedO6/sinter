@@ -12,12 +12,12 @@ CHANGED = 5  # the operations, and the kernels, that a comparison lists
 SHOWN_CHARS = 100  # of a name in a summary or a comparison; the stored profile keeps the whole name
 
 
-def profile_job(target: str, gpu: str, out: str, code, **fields) -> dict:
-    return base_job(target, gpu) | {"mode": "profile", "arms": {"best": str(code)}, "out": out} | fields
+def profile_job(target: str, gpu: str, out: str, code, option: str = "", **fields) -> dict:
+    return base_job(target, gpu, option) | {"mode": "profile", "arms": {"best": str(code)}, "out": out} | fields
 
 
-def load_profile_job(target: str, gpu: str, out: str, code, **fields) -> dict:
-    return profile_job(target, gpu, out, code, **fields) | {"mode": "load"}
+def load_profile_job(target: str, gpu: str, out: str, code, option: str = "", **fields) -> dict:
+    return profile_job(target, gpu, out, code, option, **fields) | {"mode": "load"}
 
 
 def read_profile(store_uri: str, out: str, name: str = "profile.json") -> dict | None:
