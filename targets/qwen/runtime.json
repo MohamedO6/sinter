@@ -33,7 +33,8 @@
     "commands": [
       "wget -q https://developer.download.nvidia.com/compute/cuda/repos/debian12/x86_64/cuda-keyring_1.1-1_all.deb -O /tmp/keyring.deb && dpkg -i /tmp/keyring.deb && rm /tmp/keyring.deb",
       "apt-get update && apt-get install -y --no-install-recommends nsight-compute-2026.4.0 && ln -s /opt/nvidia/nsight-compute/2026.4.0/ncu /usr/local/bin/ncu",
-      "git clone -q --depth 1 --branch v4.8.1 https://github.com/NVIDIA/cutlass /opt/cutlass && rm -rf /opt/cutlass/.git"
+      "git clone -q --depth 1 --branch v4.8.1 https://github.com/NVIDIA/cutlass /opt/cutlass && rm -rf /opt/cutlass/.git",
+      "mkdir -p /opt/mamba-ssm && wget -q https://huggingface.co/kernels/kernels-community/mamba-ssm/resolve/6ba19f2c640666852eb9cb21c70f6364c19d5c75/build/torch211-cu130-x86_64-linux/_mamba_ssm_cuda_3069a41.abi3.so -O /opt/mamba-ssm/_mamba_ssm_cuda_3069a41.abi3.so && echo '8c85d79af5a94c00efe1ba1b77b0b1e6c6f18874f502d7381f4f2ef9823b56d8  /opt/mamba-ssm/_mamba_ssm_cuda_3069a41.abi3.so' | sha256sum -c -"
     ]
   },
   "weights": {
