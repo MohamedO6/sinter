@@ -51,4 +51,4 @@ Layers 2 and 3 alone, fed the hidden states that layers 0 and 1 make from random
 | Prefill of 4,096 tokens per request | 0.71 s | 0.83 s, peak 55.8 GiB | not measured |
 | Decode after a 1,024-token prompt | 8.6 tokens/s | 37.1 tokens/s | 83.6 tokens/s |
 
-The decode peaks were about 25 GiB. The peak of a case through the adapter, with the frozen layers 0 and 1, is not measured.
+The decode peaks were about 25 GiB. Through the adapter, kind 1 (one request of 256 tokens, then 48 decode steps) took 1.49 s per output, the median of the originals run on the B200 on 2026-12-02. The peak of a case through the adapter, with the frozen layers 0 and 1, is not measured.
