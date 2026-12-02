@@ -1,10 +1,10 @@
 # Qwen 3.8 27B
 
-- `code/`: the starting code, a standalone PyTorch forward pass of the Qwen 3.8 language model over the released checkpoint, derived from `models/qwen3_5/modeling_qwen3_5.py` of transformers 5.25.0. Its license is `code/LICENSE` (Apache 2.0). A campaign edits a copy of this folder, and this folder makes the original outputs, so do not edit it.
+- `code/`: the starting code, a standalone PyTorch forward pass of the Qwen 3.8 language model over the released checkpoint, derived from `models/qwen3_5/modeling_qwen3_5.py` of transformers 5.25.0. Its license is `code/LICENSE` (Apache 2.0). On a GPU its linear-attention layers run the kernels that transformers takes from the Hub by default (`code/qwen/kernels.py`): FLA's Triton kernels, whose source is in `code/qwen/fla/` (MIT), and mamba-ssm's compiled causal convolution, which the image holds. On the CPU they run transformers' PyTorch code instead, which only the tests use. A campaign edits a copy of this folder, and this folder makes the original outputs, so do not edit it.
 - `frozen/`: a copy of `code/qwen/`. It makes the input of a selection that starts after layer 0, and its head gives the top tokens of `targets/shared/top_token.py`. It sits outside `code/`, so a campaign cannot change it; `tests/test_qwen_adapter.py` pins its digest.
 - `adapter.py`: the model's numbers for the shared adapter of language models, `targets/shared/llm.py`, which says what a case, its input and its output are, and the memory rule.
 - `workload.py`: the tokens of the cases.
-- `runtime.json`: the GPU, the Python packages and the weight files of a run, the packages of Ergo. The weights are pinned to the Hub commit `3756181`; the volume holds all 18 files (55.6 GB).
+- `runtime.json`: the GPU, the Python packages and the weight files of a run, the packages of Ergo. Its last kernel-tool command downloads mamba-ssm's compiled library to `/opt/mamba-ssm/`, pinned by revision and sha256. The weights are pinned to the Hub commit `3756181`; the volume holds all 18 files (55.6 GB).
 - `cases/practice.json`: one practice case for each kind of workload. The hidden cases are only in the store, at `targets/qwen/kinds/hidden.json`.
 - `cases/text.txt` and `cases/tokens.npy`: the text that the requests are cut from (the text of the Ergo cases), and its token ids.
 - `make_cases.py`: the kinds, and the command that writes both sets of cases.
@@ -21,6 +21,8 @@ A test runs all 64 layers on one GPU, from the token ids through the embeddings,
 `--option layers=<first>-<last>` runs fewer layers, with the layers before them in `frozen/`; their time is left out. The memory rule counts 1.2 GB per selected layer at rest, the embeddings included, so a selection of fewer than 6 layers that starts at layer 0 breaks it.
 
 The target has no single steps.
+
+Triton compiles FLA's kernels, and times their configurations to pick one, at their first call in a process; the warm-up of a kind (its prefill and 2 decode steps) makes those calls before the timed output. Each arm keeps them in `~/.triton` of its own home folder.
 
 `difference` is, for each position, |output − original| / |original| over the 5,120 values of the hidden state; `mean` is its average over the positions and `worst` its largest. An output of another shape, or with a value that is not finite, gets 1e9.
 
