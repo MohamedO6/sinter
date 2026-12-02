@@ -69,7 +69,10 @@ def originals(args) -> None:
     out = f"originals-runs/{args.target}/{new_id()}"
     run = run_on.run([originals_job(args.target, run_on.gpu, out, repeats=args.repeats, **options(args))])
     # A case that already has an original is skipped, so a second set of cases adds only its own originals.
-    result = read_result(run_on.store, out)
+    try:
+        result = read_result(run_on.store, out)
+    except Exception as error:
+        raise SystemExit(f"the run wrote no result: {error!r}\n{run.log[-3000:]}")
     report_run(run, result)
     arm = result.get("arms", {}).get("original")
     if not arm or arm["status"] != "ok":
