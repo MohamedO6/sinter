@@ -5,6 +5,7 @@ import json
 
 import pytest
 
+from harness.adapter import option_text
 from harness.campaign import Campaign
 from harness.cases import dumps
 from harness.evaluation import base_job, code_hash, limits_key, originals_job
@@ -13,6 +14,15 @@ from harness.runners import LocalRunner
 from harness.store import LocalStore
 
 CAPS = {"gpu_dollars": 10.0, "agent_dollars": 10.0, "hours": 1.0, "max_failures_in_a_row": 2}
+
+
+def test_the_default_selection_of_layers_is_no_option_and_two_ways_to_write_one_selection_are_one():
+    assert option_text("ergo", []) == option_text("ergo", ["layers=2-3"]) == option_text("ergo", ["layers=2,3"]) == ""
+    assert option_text("ergo", ["layers=all"]) == option_text("ergo", ["layers=0-63"]) == "layers=0-63"
+    assert option_text("ergo", ["layers=5"]) == "layers=5"
+    for wrong in (["layers=60-64"], ["layers=1,3"], ["width=8"]):
+        with pytest.raises(SystemExit):
+            option_text("ergo", wrong)
 
 
 def test_two_selections_have_their_own_originals_and_limits_and_the_default_keeps_its_keys():

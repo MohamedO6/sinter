@@ -20,5 +20,6 @@ class Target(LanguageModel):
     embeddings = "tok_embeddings.weight"
     workload = WORKLOAD
     layers = (2, 3)  # the development model
+    num_layers = 64
     rest_bytes_per_layer = 21 * 10**9  # what each of the 64 layers may hold on 8 GPUs
     peak_bytes = 80 * 2**30  # the peak of one arm, so that two fit on one B200 (178 GiB)
