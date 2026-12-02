@@ -6,6 +6,7 @@ from types import SimpleNamespace
 import pytest
 
 from harness.adapter import TARGETS
+from harness.config import GPU_DOLLARS_PER_SECOND, gpu_type
 from harness.runners import RESTORE_HOME, SAVE_HOME, ModalRunner, scratch_volume, tool_commands
 
 
@@ -99,6 +100,19 @@ def test_a_sandbox_that_fails_is_ended_and_paid(tmp_path, monkeypatch):
     monkeypatch.setattr(runner, "run_in_box", lambda box, request: 1 / 0)
     result, paid = runner.scratch({"target": "fake", "campaign": "fake-1", "code": str(tmp_path)})
     assert "ZeroDivisionError" in result["harness_error"] and made[0].ended and paid.seconds > 0
+
+
+def test_several_gpus_in_one_sandbox_are_paid_each(tmp_path, monkeypatch):
+    made = []
+    monkeypatch.setitem(sys.modules, "modal", fake_modal(made))
+    runner = ModalRunner("fake", "store", gpu="B200:8")
+    monkeypatch.setattr(runner, "image", lambda: "image")
+    monkeypatch.setattr("harness.runners.runtime", lambda target: {})  # the fake target has no image
+    monkeypatch.setattr(runner, "run_in_box", lambda box, request: {})
+    _, paid = runner.scratch({"target": "fake", "campaign": "fake-1", "code": str(tmp_path)})
+    assert made[0].settings["gpu"] == "B200:8" and paid.gpu == "B200:8"
+    assert paid.dollars == pytest.approx(8 * GPU_DOLLARS_PER_SECOND["B200"] * paid.seconds)
+    assert gpu_type("B200:8") == ("B200", 8) and gpu_type("H100") == ("H100", 1)
 
 
 def test_the_volume_of_an_ended_campaign_is_removed(monkeypatch):

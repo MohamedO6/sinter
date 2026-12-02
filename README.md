@@ -98,7 +98,7 @@ An adapter (`harness/adapter.py`) loads the code and makes the output of a case 
 
 ## Commands
 
-Install with `python -m venv .venv && .venv/bin/pip install -e ".[dev]"`. Each command takes `--target`. Add `--local --store <folder>` to run a fake target (`fake` or `fake_llm`) on this machine; the store holds its hidden cases at `targets/<name>/kinds/hidden.json`. `--gpu` picks another Modal GPU type.
+Install with `python -m venv .venv && .venv/bin/pip install -e ".[dev]"`. Each command takes `--target`. Add `--local --store <folder>` to run a fake target (`fake` or `fake_llm`) on this machine; the store holds its hidden cases at `targets/<name>/kinds/hidden.json`. `--gpu` picks another Modal GPU type, and `--gpu B200:8` puts 8 of them in one sandbox, paid as 8.
 
 | Command | What it does |
 | --- | --- |

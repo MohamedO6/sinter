@@ -1,4 +1,4 @@
-"""Where an evaluation runs: on this machine, or in a fresh Modal sandbox with one GPU.
+"""Where an evaluation runs: on this machine, or in a fresh Modal sandbox with one GPU or several (``B200:8``).
 
 A runner takes jobs for ``harness.gpu.evaluate``. The ``arms`` of a job name local folders of inference code.
 It also runs the agent's scripts (``harness.gpu.scratch``). Its ``scratch`` returns the result and the paid run, and
@@ -13,6 +13,7 @@ copy for each run.
 import io
 import json
 import os
+import re
 import shlex
 import shutil
 import subprocess
@@ -25,7 +26,7 @@ from pathlib import Path
 
 from harness import practice
 from harness.adapter import TARGETS
-from harness.config import AWS_KEYS, GPU_DOLLARS_PER_SECOND, MODAL_APP, ROOT, WEIGHTS_VOLUME
+from harness.config import AWS_KEYS, MODAL_APP, ROOT, WEIGHTS_VOLUME, dollars_per_second
 from harness.gpu.scratch import run as run_script
 from harness.records import record_spend
 from harness.store import open_store
@@ -47,7 +48,7 @@ def scratch_volume(campaign: str) -> str:
 def practice_volume(originals: str) -> str:
     """The Modal volume that holds the practice part of the originals under the store prefix ``originals``
     (``harness.practice``). It lasts: the originals under one prefix never change."""
-    return "practice-" + originals.removeprefix("originals/").replace("/", "-")
+    return "practice-" + re.sub(r"[^\w.-]", "-", originals.removeprefix("originals/"))
 
 
 PRACTICE_KEYS = "keys.json"  # in the practice volume: the keys that it holds, written after them
@@ -141,7 +142,7 @@ class LocalRunner:
                 given = {"practice": folder}
             result = run_script(request | {"home": str(home)} | given)
         seconds = time.time() - start
-        return result, Run(self.gpu, seconds, seconds * GPU_DOLLARS_PER_SECOND[self.gpu], "")
+        return result, Run(self.gpu, seconds, seconds * dollars_per_second(self.gpu), "")
 
     def drop_scratch(self, campaign: str) -> None:
         """Removes the home folder of the scratch runs of a campaign that has ended."""
@@ -260,7 +261,7 @@ class ModalRunner:
                 time.sleep(5)
         finally:
             seconds = time.time() - start
-            run = Run(self.gpu, seconds, seconds * GPU_DOLLARS_PER_SECOND[self.gpu], log)
+            run = Run(self.gpu, seconds, seconds * dollars_per_second(self.gpu), log)
             for attempt in range(5):  # the cost is recorded also when the network is down for a moment
                 try:
                     record_spend(open_store(self.store), run.gpu, run.seconds, run.dollars,
@@ -295,7 +296,7 @@ class ModalRunner:
                 except Exception as error:
                     print(f"could not stop sandbox {box.object_id}: {error!r}. It stops on its own when idle.")
         seconds = time.time() - start
-        return result, Run(self.gpu, seconds, seconds * GPU_DOLLARS_PER_SECOND[self.gpu], "")
+        return result, Run(self.gpu, seconds, seconds * dollars_per_second(self.gpu), "")
 
     def drop_scratch(self, campaign: str) -> None:
         """Removes the volume of the scratch runs of a campaign that has ended."""
