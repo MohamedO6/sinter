@@ -4,7 +4,6 @@ import io
 from dataclasses import dataclass
 
 import numpy as np
-from PIL import Image
 
 SPOT = 16  # side of a spot, in pixels
 MAX_DIFFERENCE = 255.0
@@ -63,6 +62,8 @@ def difference(image: np.ndarray, original: np.ndarray, spot: int = SPOT) -> dic
 
 def png(image: np.ndarray) -> bytes:
     buffer = io.BytesIO()
+    from PIL import Image  # only image targets have Pillow
+
     Image.fromarray(image).save(buffer, format="PNG")
     return buffer.getvalue()
 
