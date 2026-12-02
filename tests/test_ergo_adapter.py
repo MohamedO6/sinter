@@ -17,7 +17,7 @@ from targets.ergo import adapter, workload  # noqa: E402
 
 FROZEN = Path(adapter.__file__).parent / "frozen"
 # The digest of frozen/*.py. It makes the input of every case: a change to it needs new originals.
-FROZEN_SHA256 = "7f2b2adb9878f430fe285756e3c9bb1b800f1d45447e5d5d7e6ea3de9fbec64a"
+FROZEN_SHA256 = "34e4a34d44db9e395805d20efb5dca6791108145d3b69325e1a2cba757ea9f57"
 CASE = Case("t", "", 5, "practice", "1", {"batch": 2, "prompt_tokens": 6, "new_tokens": 3})
 
 

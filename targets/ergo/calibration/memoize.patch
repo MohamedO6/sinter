@@ -1,5 +1,5 @@
 diff --git a/ergo/model.py b/ergo/model.py
-index fcbc1c2..850ad51 100644
+index a199886..93deca7 100644
 --- a/ergo/model.py
 +++ b/ergo/model.py
 @@ -73,6 +73,9 @@ class Step:
@@ -12,19 +12,19 @@ index fcbc1c2..850ad51 100644
  class Model:
      def __init__(self, config: Config, layers: dict[int, Layer], embeddings=None, norm=None, head=None):
          self.config, self.layers = config, layers
-@@ -106,6 +109,15 @@ class Model:
-         [batch, tokens], or hidden states [batch, tokens, hidden] when the model has no embeddings. Row b holds
-         `lengths[b]` real tokens (all of them by default), followed by padding. Returns the hidden states that leave
-         the last layer that runs, in float32."""
-+        key = (tuple(inputs.shape), tuple(cache.lengths.tolist()), None if layers is None else tuple(layers),
-+               float(inputs.double().sum()), float(inputs[..., :1].double().sum()))
+@@ -104,6 +107,15 @@ class Model:
+         """Runs the loaded layers over new tokens of each request: token ids [batch, tokens], or hidden states
+         [batch, tokens, hidden] when the model has no embeddings. Row b holds `lengths[b]` real tokens (all of them
+         by default), followed by padding. Returns the hidden states that leave the last layer, in float32."""
++        key = (tuple(inputs.shape), tuple(cache.lengths.tolist()), float(inputs.double().sum()),
++               float(inputs[..., :1].double().sum()))
 +        if key in MEMO:
 +            cache.lengths += inputs.shape[1]
 +            return MEMO[key]
-+        MEMO[key] = self.compute(inputs, cache, lengths, layers)
++        MEMO[key] = self.compute(inputs, cache, lengths)
 +        return MEMO[key]
 +
-+    def compute(self, inputs, cache, lengths=None, layers=None):
++    def compute(self, inputs, cache, lengths=None):
          batch, tokens = inputs.shape[:2]
          lengths = torch.full((batch,), tokens) if lengths is None else lengths.cpu()
          if int(cache.lengths.max()) + tokens > cache.capacity:

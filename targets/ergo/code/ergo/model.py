@@ -100,20 +100,17 @@ class Model:
         return Cache(self.config, self.layers, batch, capacity)
 
     @torch.no_grad()
-    def forward(self, inputs: torch.Tensor, cache: Cache, lengths: torch.Tensor | None = None,
-                layers: Iterable[int] | None = None) -> torch.Tensor:
-        """Runs the loaded layers, or the given ones of them, over new tokens of each request: token ids
-        [batch, tokens], or hidden states [batch, tokens, hidden] when the model has no embeddings. Row b holds
-        `lengths[b]` real tokens (all of them by default), followed by padding. Returns the hidden states that leave
-        the last layer that runs, in float32."""
+    def forward(self, inputs: torch.Tensor, cache: Cache, lengths: torch.Tensor | None = None) -> torch.Tensor:
+        """Runs the loaded layers over new tokens of each request: token ids [batch, tokens], or hidden states
+        [batch, tokens, hidden] when the model has no embeddings. Row b holds `lengths[b]` real tokens (all of them
+        by default), followed by padding. Returns the hidden states that leave the last layer, in float32."""
         batch, tokens = inputs.shape[:2]
         lengths = torch.full((batch,), tokens) if lengths is None else lengths.cpu()
         if int(cache.lengths.max()) + tokens > cache.capacity:
             raise ValueError(f"the cache holds {cache.capacity} tokens per request")
         h = F.embedding(inputs.to(self.embeddings.device), self.embeddings) if not inputs.is_floating_point() else inputs
         steps = {}
-        chosen = self.layers if layers is None else {i: self.layers[i] for i in sorted(layers)}
-        for index, layer in chosen.items():
+        for index, layer in self.layers.items():
             if layer.device not in steps:
                 steps[layer.device] = Step(self.config, cache.lengths, tokens, layer.device)
             h = layer(h.to(layer.device), steps[layer.device], cache)
@@ -125,20 +122,19 @@ class Model:
         hidden = rms_norm(hidden.to(self.head.device), self.norm, self.config.rms_norm_eps)
         return linear_fp32_out(hidden.to(self.head.dtype), self.head)
 
-    def prefill(self, inputs: torch.Tensor, cache: Cache, lengths: torch.Tensor | None = None,
-                layers: Iterable[int] | None = None) -> torch.Tensor:
+    def prefill(self, inputs: torch.Tensor, cache: Cache, lengths: torch.Tensor | None = None) -> torch.Tensor:
         """Runs the prompts and returns the scores [batch, vocabulary] of the last real token of each, or the hidden
         states [batch, tokens, hidden] when the model has no output head."""
-        h = self.forward(inputs, cache, lengths, layers)
+        h = self.forward(inputs, cache, lengths)
         if self.head is None:
             return h
         last = (torch.full((h.shape[0],), h.shape[1]) if lengths is None else lengths.cpu()) - 1
         return self.scores(h[torch.arange(h.shape[0]), last.to(h.device)])
 
-    def decode(self, inputs: torch.Tensor, cache: Cache, layers: Iterable[int] | None = None) -> torch.Tensor:
+    def decode(self, inputs: torch.Tensor, cache: Cache) -> torch.Tensor:
         """Runs one more token of each request: token ids [batch], or hidden states [batch, hidden]. Returns its
         scores [batch, vocabulary], or the hidden states [batch, hidden] when the model has no output head."""
-        h = self.forward(inputs[:, None], cache, layers=layers)[:, 0]
+        h = self.forward(inputs[:, None], cache)[:, 0]
         return h if self.head is None else self.scores(h)
 
     def run_layer(self, index: int, hidden: torch.Tensor) -> torch.Tensor:

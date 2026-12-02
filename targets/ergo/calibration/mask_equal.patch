@@ -1,5 +1,5 @@
 diff --git a/ergo/model.py b/ergo/model.py
-index fcbc1c2..fd7420b 100644
+index a199886..754d1de 100644
 --- a/ergo/model.py
 +++ b/ergo/model.py
 @@ -64,7 +64,7 @@ class Step:
