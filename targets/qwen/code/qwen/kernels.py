@@ -29,8 +29,10 @@ _ops = None
 def ops():
     global _ops
     if _ops is None:
-        torch.ops.load_library(str(LIBRARY))
-        _ops = torch.ops._mamba_ssm_cuda_3069a41
+        namespace = torch.ops._mamba_ssm_cuda_3069a41
+        if not hasattr(namespace, "causal_conv1d_fwd"):  # a process that also runs transformers has it already
+            torch.ops.load_library(str(LIBRARY))
+        _ops = namespace
     return _ops
 
 
