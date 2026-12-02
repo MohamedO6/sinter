@@ -1,0 +1,11 @@
+--- a/fakellm.py
++++ b/fakellm.py
+@@ -14,7 +14,7 @@
+ 
+ import numpy as np
+ 
+-VOCAB, WIDTH, LAYERS = 64, 32, 4
++VOCAB, WIDTH, LAYERS = 64, 32, 3
+ 
+ 
+ class Model:

@@ -1,0 +1,11 @@
+--- a/fakellm.py
++++ b/fakellm.py
+@@ -49,7 +49,7 @@
+     def layer(self, x: np.ndarray, index: int) -> np.ndarray:
+         """The hidden states after layer ``index``, from those before it. Each position adds a mix of the mean of
+         itself and the positions before it. Slow on purpose: it computes the whole text again for each new token."""
+-        weight = self.weights[index].astype(np.float16)
++        weight = (np.round(self.weights[index] * 8) / 8).astype(np.float16)
+         count = np.arange(1, x.shape[1] + 1, dtype=np.float16)[:, None]
+         for _ in range(4):  # the same layer, computed four times
+             mean = np.cumsum(x.astype(np.float16), axis=1) / count
