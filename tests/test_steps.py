@@ -195,7 +195,7 @@ def test_a_faster_reordering_passes_by_rule_b_and_is_kept(store, tmp_path):
     # By the tight pixel limits alone, the quick stage ends it.
     arm, made = judged(store, tmp_path, code, TIGHT,
                        **TESTED | {"stop": {"limits": asdict(TIGHT), "rule": asdict(Rule())}, "checks": None})
-    assert arm["stopped"]["why"] == "an image differs from its original" and "checks" not in arm
+    assert arm["stopped"]["why"] == "an output differs from its original" and "checks" not in arm
 
 
 def test_a_step_cache_passes_the_quick_stage_and_fails_by_the_loop_check(store, tmp_path):
@@ -204,7 +204,7 @@ def test_a_step_cache_passes_the_quick_stage_and_fails_by_the_loop_check(store, 
     assert "stopped" not in arm and len(arm["checks"]["cases"]) == 4 and len(looped) == 3
     assert all(record["late"] and not record["loop"]["same"] for record in looped)
     assert made["verdict"] == "rejected" and made["correct"]["hidden"] is False
-    assert "an image of a hidden case differs from its original, and its single steps do not pass the checks" \
+    assert "an output of a hidden case differs from its original, and its single steps do not pass the checks" \
         in made["reasons"]
 
 
@@ -212,7 +212,7 @@ def test_a_lossy_single_step_fails_by_the_step_check_at_the_quick_stage(store, t
     lossy = faster(edited(tmp_path, "lossy", "rate = 0.3 + 0.4 * index / steps", "rate = 1.02 * (0.3 + 0.4 * index / steps)"))
     arm, made = judged(store, tmp_path, lossy, **TESTED)
     assert arm["stopped"] == {"stage": "quick", "kinds": 0, "of": 3,
-                              "why": "an image differs from its original, and its single steps do not pass the checks"}
+                              "why": "an output differs from its original, and its single steps do not pass the checks"}
     assert "step" in made["practice"][0]["checks"]["failed"] and made["practice"][0]["checks"]["step_error"] > 0.019
 
 
@@ -231,5 +231,5 @@ def test_a_crash_in_a_check_that_the_stop_rule_needs_stops_the_test(store, tmp_p
     broken = single_steps_fail(faster(calibration_code(tmp_path, "reorder")), "import os; os._exit(3)")
     arm, made = judged(store, tmp_path, broken, **TESTED | {"quick": ["2"]})  # p2 is outside the tight limits
     assert arm["status"] == "ok" and arm["stopped"]["stage"] == "quick" and len(arm["runs"]) == 3
-    assert arm["stopped"]["why"] == "an image differs from its original, and its single-step checks did not finish"
+    assert arm["stopped"]["why"] == "an output differs from its original, and its single-step checks did not finish"
     assert made["verdict"] == "rejected" and made["practice"][0]["checks"]["error"].startswith("crash during")

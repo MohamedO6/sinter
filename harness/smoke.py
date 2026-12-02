@@ -39,7 +39,7 @@ def store_for(host: str) -> str:
 
 
 def prepare(store_uri: str) -> None:
-    """Puts the hidden cases and the original images of the fake target in the store."""
+    """Puts the hidden cases and the original outputs of the fake target in the store."""
     open_store(store_uri).put("targets/fake/kinds/hidden.json", dumps(HIDDEN).encode())
     LocalRunner(store_uri).run([originals_job("fake", "cpu", f"originals-runs/fake/{new_id()}")])
 

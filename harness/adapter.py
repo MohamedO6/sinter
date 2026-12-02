@@ -2,8 +2,9 @@
 
 A target whose model takes steps, as a diffusion model does, can also offer single steps: ``steps``, ``start``,
 ``step`` and ``decode``. A state is a float array, the same for every call of one case. ``generate`` must give the
-image of the chain: ``decode`` of the state after the last ``step``, starting from ``start``. A target whose
-``steps`` is 0 has no single steps.
+output of the chain: ``decode`` of the state after the last ``step``, starting from ``start``. A target whose
+``steps`` is 0 has no single steps. For a language model a step can be a layer, and a state the hidden states
+between two layers.
 """
 
 import importlib
@@ -21,6 +22,12 @@ TARGETS = Path(__file__).resolve().parent.parent / "targets"
 class Target:
     name: str
     stages: tuple[str, ...] = ()  # the named stages that stage_seconds reports
+    # The words of the target in the text that the agent reads. The defaults are those of an image model.
+    output = "image"  # one output of generate; the text puts no "a" or "an" before it
+    kind = "one image size with one prompt length"  # what the cases of one kind share
+    # What "mean" and "worst" of ``difference`` measure, with the limits as {mean} and {worst}
+    limits_text = ("On the 0 to 255 scale, the average difference over the image must be at most {mean:.4g}, and the "
+                   "average difference of the worst 16 x 16 pixel spot must be at most {worst:.4g}.")
 
     def load(self, code_dir: Path) -> None:
         """Loads the weights with the inference code in ``code_dir``."""
@@ -61,12 +68,12 @@ class Target:
         raise NotImplementedError
 
     def warm(self, case: Case) -> None:
-        """Does the one-time work for the size and the text length of ``case``, so that the next image of that
-        shape is not slower than a later one. The default makes the whole image."""
+        """Does the one-time work for the size and the text length of ``case``, so that the next output of that
+        shape is not slower than a later one. The default makes the whole output."""
         self.generate(case)
 
     def clock(self) -> float:
-        """The time in seconds that the worker reads before and after an image."""
+        """The time in seconds that the worker reads before and after an output."""
         return time.perf_counter()
 
     def sync(self) -> None:

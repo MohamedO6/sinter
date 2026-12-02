@@ -125,7 +125,7 @@ def test_a_quick_stage_runs_the_named_kinds_first_and_ends_the_job_when_an_image
     lossy = str(edited(tmp_path, "steps", *FEWER_STEPS))
     candidate = result(store, tmp_path / "lossy", arms={"best": best, "candidate": lossy}, quick=["1"],
                        **fields)["arms"]["candidate"]
-    assert candidate["stopped"]["why"] == "an image differs from its original" and len(candidate["runs"]) == 3
+    assert candidate["stopped"]["why"] == "an output differs from its original" and len(candidate["runs"]) == 3
 
 
 def test_the_arm_that_goes_first_alternates_between_the_runs_of_a_case_and_between_cases(store, tmp_path,

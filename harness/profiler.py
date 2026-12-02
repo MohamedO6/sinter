@@ -1,6 +1,6 @@
 """The profile of the current best, and the profiles of the two arms of a test, as short texts for the agent.
 
-Also the profile of a load, for a person: what the time before the first image goes to."""
+Also the profile of a load, for a person: what the time before the first output goes to."""
 
 import json
 
@@ -57,7 +57,7 @@ def size(profile: dict) -> str:
 
 
 def kinds_table(profiles: dict[str, dict]) -> str:
-    """One line for each kind: the time of its profiled image, and how busy the GPU is."""
+    """One line for each kind: the time of its profiled output, and how busy the GPU is."""
     lines = [f"{'kind':<6}{'size':<15}{'seconds':>9}{'GPU busy':>10}"]
     for kind, profile in profiles.items():
         total = profile["total_seconds"]
@@ -67,10 +67,10 @@ def kinds_table(profiles: dict[str, dict]) -> str:
 
 
 def summary(profile: dict, top: int | None = TOP) -> str:
-    """The profile of one image. With ``top`` None: every row by its whole name, and the time of each occurrence of
+    """The profile of one output. With ``top`` None: every row by its whole name, and the time of each occurrence of
     a stage."""
     total = profile["total_seconds"]
-    lines = [f"One image, {size(profile)}, on {profile.get('device')}: "
+    lines = [f"One output, {size(profile)}, on {profile.get('device')}: "
              f"{total:.3f} s, peak GPU memory {profile.get('peak_memory_bytes', 0) / 2**30:.1f} GiB"]
     if "gpu_busy_seconds" in profile:
         busy = profile["gpu_busy_seconds"]
@@ -126,8 +126,8 @@ def comparison(profiles: dict[str, dict]) -> str:
     if set(profiles) != {"best", "candidate"}:
         return ""
     best, candidate = profiles["best"], profiles["candidate"]
-    lines = [f"One profiled image of each arm: kind {candidate.get('kind')}, {size(candidate)}, "
-             "practice prompt. The profiler slows an image, so compare the two columns, not the times of the test. "
+    lines = [f"One profiled output of each arm: kind {candidate.get('kind')}, {size(candidate)}, "
+             "practice prompt. The profiler slows an output, so compare the two columns, not the times of the test. "
              "With the same code in both arms, a row differs by up to about 5 ms.",
              f"{'best ms':>9}{'yours ms':>9}{'diff ms':>9}{'calls':>14}  what"]
 
@@ -137,7 +137,7 @@ def comparison(profiles: dict[str, dict]) -> str:
         lines.append(f"{best_s * 1e3:>9.1f}{candidate_s * 1e3:>9.1f}{(candidate_s - best_s) * 1e3:>+9.1f}"
                      f"{calls:>14}  {name}")
 
-    line("image", best["total_seconds"], candidate["total_seconds"])
+    line("output", best["total_seconds"], candidate["total_seconds"])
     stages = lambda profile: {stage["name"]: stage["seconds"] for stage in profile["stages"]}
     for name, seconds in stages(best).items():
         line(f"  stage {name}", seconds, stages(candidate).get(name))

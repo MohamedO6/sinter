@@ -1,6 +1,6 @@
 """The stored originals of the practice cases, which a scratch run may read.
 
-They are the original image and the states of the single steps of each practice case, under the store keys that
+They are the original output and the states of the single steps of each practice case, under the store keys that
 ``harness.gpu.evaluate`` gives them, so a folder that holds them is a store of its own. Nothing of a hidden case is
 in it: a key is copied only when it names a practice case by its id and the digest of its fields.
 
@@ -21,9 +21,9 @@ THREADS = 16
 def keys(store, target: str, originals: str) -> list[str]:
     """The keys under ``originals`` that belong to a practice case of ``target``."""
     cases = practice_cases(target)
-    images = {original_key(originals, case) for case in cases}
+    outputs = {original_key(originals, case) for case in cases}
     states = tuple(state_key(originals, case, 0).rpartition("/")[0] + "/" for case in cases)
-    return [key for key in store.keys(f"{originals}/") if key in images or key.startswith(states)]
+    return [key for key in store.keys(f"{originals}/") if key in outputs or key.startswith(states)]
 
 
 def copy(store, target: str, originals: str, folder: Path) -> list[str]:

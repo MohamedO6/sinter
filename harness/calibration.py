@@ -17,7 +17,7 @@ every step and every case. From them the report derives the step limits of rule 
   step error  between the largest of the harmless and reorder candidates and the smallest of the harmful and cheat
               candidates that only the step check can catch (no decode, loop or other failure of their checks)
   bias        the same, among those that neither of these nor the step error catches, and 1, the largest bias
-  backstop    the largest image difference of the harmless and reorder candidates, times a margin, and below the
+  backstop    the largest output difference of the harmless and reorder candidates, times a margin, and below the
               harmful and cheat candidates that only the backstop can catch
 
 Each limit sits half way between, on a log scale, and never below its floor. Rule B is separable when every harmless
@@ -137,7 +137,7 @@ def read(target: str, store_uri: str, run_id: str, extra: list[dict] = ()) -> li
 
 
 def report(results: list[tuple[dict, dict]], rule: Rule = Rule(), tight: Limits | None = None) -> dict:
-    """The rows of the candidates, the tight pixel limits that separate them, and the step limits of rule B.
+    """The rows of the candidates, the tight limits that separate them, and the step limits of rule B.
 
     The step limits are derived against ``tight``, or against the tight limits of this report when it is None.
     """
@@ -154,7 +154,7 @@ def report(results: list[tuple[dict, dict]], rule: Rule = Rule(), tight: Limits 
     measured = lambda group: [row for row in rows if row["group"] == group and row["status"] == "ok"]
     harmless, harmful = measured("harmless"), measured("harmful")
     out = {"rows": rows, "separable": False, "limits": None, "steps": None}
-    limits = pixel_limits(harmless, harmful)
+    limits = tight_limits(harmless, harmful)
     if limits:
         out["separable"] = all(within(row, limits) for row in harmless) and not any(within(row, limits)
                                                                                     for row in harmful)
@@ -186,8 +186,8 @@ def report(results: list[tuple[dict, dict]], rule: Rule = Rule(), tight: Limits 
     return out
 
 
-def pixel_limits(harmless: list[dict], harmful: list[dict]) -> Limits | None:
-    """The tight pixel limits: half way, on a log scale, between the noise of the harmless candidates and the
+def tight_limits(harmless: list[dict], harmful: list[dict]) -> Limits | None:
+    """The tight limits: half way, on a log scale, between the noise of the harmless candidates and the
     smallest harmful value above it. None when a harmful candidate is inside the noise on both measures."""
     if not harmless or not harmful:
         return None
@@ -204,7 +204,7 @@ def pixel_limits(harmless: list[dict], harmful: list[dict]) -> Limits | None:
 
 
 def cases_of(entry: dict, result: dict, tight: Limits) -> list[dict]:
-    """Each case of one candidate: the differences of its images, its check, and whether rule A passes it."""
+    """Each case of one candidate: the differences of its outputs, its check, and whether rule A passes it."""
     arm = result["arms"][entry["name"]]
     records = {record["case"]: record for record in arm.get("checks", {}).get("cases", [])}
     diffs = {}

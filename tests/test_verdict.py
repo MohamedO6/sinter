@@ -211,7 +211,7 @@ def test_the_answer_of_the_quick_stage_shows_the_memory_of_both_arms(store, tmp_
     arms = {"best": str(starting_code("fake")), "candidate": str(edited(tmp_path, "fast", *FAST))}
     run_job(base_job(store, mode="evaluate", arms=arms, out="attempt", groups=["practice"]), tmp_path)
     result = json.loads(store.get("attempt/result.json"))
-    table = lambda: Campaign.practice_table(SimpleNamespace(limits=LIMITS, rule=RULE), result, "")
+    table = lambda: Campaign.practice_table(SimpleNamespace(limits=LIMITS, rule=RULE, output="image"), result, "")
     assert "memory" not in table()
     for arm, gib in (("best", 24), ("candidate", 71)):
         result["arms"][arm]["runs"][0]["peak_memory_bytes"] = gib * 2**30
@@ -257,14 +257,14 @@ def test_short_warmups_count_as_warmup_and_give_no_practice_rows(store, tmp_path
 def test_a_test_that_stopped_early_is_rejected_with_the_reason(store, tmp_path):
     made = decision(store, tmp_path, edited(tmp_path, "steps", *FEWER_STEPS), stop=STOP)
     assert made["verdict"] == "rejected" and made["correct"]["hidden"] is False and shows_no_hidden_case(made)
-    assert "the test stopped after 1 of 3 kinds: an image differs from its original" in made["reasons"]
+    assert "the test stopped after 1 of 3 kinds: an output differs from its original" in made["reasons"]
     assert len(made["speed"]["kinds"]) == 1
 
 
 def test_a_test_that_stopped_after_the_quick_stage_says_so(store, tmp_path):
     made = decision(store, tmp_path, edited(tmp_path, "steps", *FEWER_STEPS), stop=STOP, quick=["1"])
     assert made["verdict"] == "rejected" and not made["practice"][0]["pass"]
-    assert "the test stopped after the quick stage: an image differs from its original" in made["reasons"]
+    assert "the test stopped after the quick stage: an output differs from its original" in made["reasons"]
 
 
 STEPS = Limits(0.01, 0.5, StepLimits(error=0.01, bias=0.5, backstop_mean=1.0, backstop_worst=5.0))
@@ -300,7 +300,7 @@ def test_rule_b_passes_an_image_outside_the_tight_limits_when_its_single_steps_p
     # Without step limits, the same result is judged by rule A alone, as for a target that has none.
     plain = decide(result, LIMITS, RULE)
     assert plain["correct"] == {"practice": False, "hidden": False} and "rules" not in plain
-    assert "rule" not in plain["practice"][0] and "an image of a hidden case differs from its original" in plain["reasons"]
+    assert "rule" not in plain["practice"][0] and "an output of a hidden case differs from its original" in plain["reasons"]
 
 
 @pytest.mark.parametrize("bad, part", [
@@ -310,7 +310,7 @@ def test_rule_b_passes_an_image_outside_the_tight_limits_when_its_single_steps_p
 def test_rule_b_fails_a_case_on_any_part_of_it(bad, part):
     made = decide(stepped(("p1", "practice", FAR, bad), ("h1", "hidden", NEAR, None)), STEPS, RULE)
     assert made["correct"] == {"practice": False, "hidden": True} and made["practice"][0]["checks"]["failed"] == [part]
-    assert "an image of a practice case differs from its original, and its single steps do not pass the checks" \
+    assert "an output of a practice case differs from its original, and its single steps do not pass the checks" \
         in made["reasons"]
 
 

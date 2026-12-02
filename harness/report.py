@@ -225,7 +225,7 @@ def rejected_lines(records: list[dict]) -> list[str]:
     if faster := sum(gain >= 0.01 for gain in gains):
         counts.append(f"{faster} at +1% or more")
     wrong = sum(any("differs from its original" in reason for reason in record["reasons"]) for record in rejected)
-    lines = ["REJECTED " + ", ".join(counts), f"         {wrong} with a wrong image"]
+    lines = ["REJECTED " + ", ".join(counts), f"         {wrong} with a wrong output"]
     barred = [record["decision"]["speed"] for record in rejected if "needed" in record["decision"].get("speed", {})]
     if barred:
         within = sum(0 <= speed["improvement"] < speed["needed"] for speed in barred)

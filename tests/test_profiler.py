@@ -85,7 +85,7 @@ def test_a_comparison_lists_stages_gpu_time_and_the_rows_that_changed_most():
     text = comparison({"best": best, "candidate": candidate})
     assert "kind 3, 64x128" in text and "Operations" not in text
     lines = text.splitlines()
-    assert lines[2].split() == ["500.0", "400.0", "-100.0", "image"]
+    assert lines[2].split() == ["500.0", "400.0", "-100.0", "output"]
     assert ["400.0", "320.0", "-80.0", "GPU", "busy"] in [line.split() for line in lines]
     assert "-90.0" in next(line for line in lines if "stage denoise" in line)
     kernels = [line.split()[-1] for line in lines[lines.index("Kernels with the largest difference in GPU time:") + 1:]]

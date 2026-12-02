@@ -84,7 +84,7 @@ def pattern(records: list[dict], min_effect: float) -> str:
         if record["verdict"] != "rejected":
             kinds[record["verdict"]] += 1
         elif any("differs from its original" in reason for reason in record["reasons"]):
-            kinds["rejected with a wrong image"] += 1
+            kinds["rejected with a wrong output"] += 1
         elif gain is None:
             kinds["rejected with no time, since the code failed"] += 1
         elif abs(gain) < bar:
