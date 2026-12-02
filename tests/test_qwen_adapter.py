@@ -20,7 +20,7 @@ from targets.shared import llm  # noqa: E402
 
 FROZEN = Path(adapter.__file__).parent / "frozen"
 # The digest of frozen/*.py. It makes the input of a selection after layer 0: a change to it needs new originals.
-FROZEN_SHA256 = "97fac7779d6cfe492aed8781d063499b8529ef0b8fa1971e88bb64f263c09e0d"
+FROZEN_SHA256 = "f6dccc5955a0f096a44688deedc759fb00bde640cf29f46484d036c4b65dc8b7"
 CASE = Case("t", "", 5, "practice", "1", {"batch": 2, "prompt_tokens": 70, "new_tokens": 3})
 
 

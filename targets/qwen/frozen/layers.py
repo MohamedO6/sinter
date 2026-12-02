@@ -149,8 +149,10 @@ class Layer:
         v = F.linear(x, self.v_proj).view(b, t, -1, d).transpose(1, 2)
         q, k = apply_rope(q, step.cos, step.sin), apply_rope(k, step.cos, step.sin)
         k, v = cache.update(self.index, k, v, step)
-        out = F.scaled_dot_product_attention(q, k, v, attn_mask=step.mask, is_causal=step.mask is None,
-                                             scale=d**-0.5, enable_gqa=True)
+        # each key-value head serves 6 query heads; repeated, so that every SDPA backend takes them
+        groups = q.shape[1] // k.shape[1]
+        k, v = k.repeat_interleave(groups, dim=1), v.repeat_interleave(groups, dim=1)
+        out = F.scaled_dot_product_attention(q, k, v, attn_mask=step.mask, is_causal=step.mask is None, scale=d**-0.5)
         out = out.transpose(1, 2).reshape(b, t, -1) * torch.sigmoid(gate)
         return F.linear(out, self.o_proj)
 
