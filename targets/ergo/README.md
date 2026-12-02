@@ -11,6 +11,7 @@
 - `agent_notes.md`: what the briefing tells the agent about this model.
 - `calibration/`: the candidates of `harness calibrate`.
 - `check_headers.py`, `check_unpacking.py`, `gpu_check.py`: the checks of the starting code against the checkpoint, the BF16 release and transformers. `knowledge/models/ergo.md` has what they found.
+- `full_check.py`: a campaign's code against the starting code on all 64 layers on 8 GPUs, one version loaded at a time: the error of the outputs, the same top tokens, the speedup of the practice cases, and the candidate's timing of every kind.
 
 The weights have the Amazon Ergo Open Weight License (`LICENSE.md` of the Hub repository). The Hub repository is not gated.
 

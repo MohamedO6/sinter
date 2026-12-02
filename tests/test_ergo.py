@@ -177,3 +177,19 @@ def test_the_gpu_check_runs_on_a_tiny_checkpoint_and_finds_our_layers_equal(chec
     gpu_check.main(checkpoint[0], "cpu", small=True)
     rows = [line.split() for line in capsys.readouterr().out.splitlines() if "each row alone, eager" in line]
     assert len(rows) == 4 and all(float(row[-2]) == 0 for row in rows)
+
+
+def test_the_full_check_finds_the_starting_code_equal_to_itself(checkpoint, tmp_path, capsys):
+    sys.path.insert(0, str(Path(__file__).parents[1] / "targets" / "ergo"))
+    import full_check
+
+    code = Path(full_check.__file__).parent / "code"
+    cases = full_check.make_cases(["1", "2"], small=True)
+    full_check.main(checkpoint[0], "cpu", None, ["1", "2"], ["2"], cases, {"start": code, "candidate": code},
+                    tmp_path)
+    out = capsys.readouterr().out
+    compared, timing = (out.split("candidate timing")[i].splitlines() for i in (0, 1))
+    compared = [line.split() for line in compared if line.startswith(("s1 ", "s2 "))]
+    assert len(compared) == 2 and all(float(row[2]) == 0 and float(row[4]) == 0 for row in compared)
+    assert all(row[5] == "100.00%" for row in compared)
+    assert [line.split()[1] for line in timing if line.startswith("s")] == ["2"]
