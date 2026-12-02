@@ -6,7 +6,8 @@ branches are bfloat16 (the dtype of the weights); norms, the gated delta rule an
 
 Every 4th layer (3, 7, ...) mixes tokens with gated softmax attention over all earlier tokens, with rotary embeddings
 on the first quarter of each head. The others use a gated delta rule (Gated DeltaNet): a causal convolution over the
-last 4 tokens, then a state of fixed size per head that each token decays and updates."""
+last 4 tokens, then a state of fixed size per head that each token decays and updates. On a GPU these run the kernels
+that transformers takes from the Hub by default (kernels.py); elsewhere its PyTorch code, which only tests use."""
 
 import torch
 import torch.nn.functional as F
@@ -161,14 +162,54 @@ class Layer:
         return F.linear(out, self.o_proj)
 
     def linear_attention(self, x: torch.Tensor, step, cache) -> torch.Tensor:
+        """With the GPU kernels of transformers on a GPU (see kernels.py), and with its PyTorch code elsewhere, which
+        only the tests on the CPU use."""
         c = self.config
         b, t, _ = x.shape
-        heads, dk, dv = c.linear_num_value_heads, c.linear_key_head_dim, c.linear_value_head_dim
-        mixed = F.linear(x, self.in_proj_qkv).transpose(1, 2)  # [batch, channels, tokens]
+        heads, dv = c.linear_num_value_heads, c.linear_value_head_dim
+        mixed = F.linear(x, self.in_proj_qkv).transpose(1, 2)  # [batch, channels, tokens], channels contiguous
         z = F.linear(x, self.in_proj_z).view(b, t, heads, dv)
         beta = F.linear(x, self.in_proj_b).sigmoid()
         a = F.linear(x, self.in_proj_a)
+        g = -self.A_log.float().exp() * F.softplus(a.float() + self.dt_bias)
+        run = self.linear_attention_gpu if x.is_cuda else self.linear_attention_cpu
+        out = run(mixed, beta, g, z, step, cache)
+        return F.linear(out.reshape(b, t, -1), self.out_proj)
 
+    def linear_attention_gpu(self, mixed, beta, g, z, step, cache) -> torch.Tensor:
+        from . import kernels
+
+        c = self.config
+        b, _, t = mixed.shape
+        conv_state, kernel, weight = cache.conv[self.index], self.conv.shape[-1], self.conv.squeeze(1)
+        # the causal convolution over the last 4 tokens, as transformers calls it: one kernel for the token of a
+        # decode step, which shifts the cached tokens; another over the cached tokens and the new ones otherwise
+        if step.start > 0 and t == 1:
+            mixed = kernels.causal_conv1d_step(mixed, conv_state, weight)
+        else:
+            if step.start > 0:
+                mixed = torch.cat([conv_state, mixed], dim=-1)
+            elif t < kernel:
+                mixed = F.pad(mixed, (kernel - t, 0))
+            conv_state.copy_(mixed[..., -kernel:])
+            mixed = kernels.causal_conv1d(mixed, weight)[..., -t:]
+        key_dim = c.linear_num_key_heads * c.linear_key_head_dim
+        q, k, v = mixed.transpose(1, 2).split([key_dim, key_dim, c.value_dim], dim=-1)
+        q, k = (y.reshape(b, t, -1, c.linear_key_head_dim) for y in (q, k))
+        v = v.reshape(b, t, -1, c.linear_value_head_dim)
+        # one token at a time in a decode step, in chunks in a prefill; no state before the first token
+        rule = kernels.fused_recurrent_gated_delta_rule if t == 1 and step.start > 0 else kernels.chunk_gated_delta_rule
+        state = cache.state[self.index] if step.start > 0 else None
+        out, cache.state[self.index] = rule(q, k, v, g=g, beta=beta, initial_state=state, output_final_state=True,
+                                            use_qk_l2norm_in_kernel=True, cu_seqlens=None)
+        dv = c.linear_value_head_dim
+        return kernels.rms_norm_gated(out.reshape(-1, dv), z.reshape(-1, dv), self.norm, None, "silu", residual=None,
+                                      eps=c.rms_norm_eps, prenorm=False, residual_in_fp32=False)
+
+    def linear_attention_cpu(self, mixed, beta, g, z, step, cache) -> torch.Tensor:
+        c = self.config
+        b, _, t = mixed.shape
+        heads, dk, dv = c.linear_num_value_heads, c.linear_key_head_dim, c.linear_value_head_dim
         # the causal convolution over the last 4 tokens, the earlier ones from the cache, with the calls of
         # transformers: a padded convolution in a prefill, an unpadded one over the cache and the token in a decode step
         conv_state, kernel, channels = cache.conv[self.index], self.conv.shape[-1], mixed.shape[1]
@@ -187,9 +228,7 @@ class Layer:
         q = q.reshape(b, t, -1, dk).repeat_interleave(repeat, dim=2)
         k = k.reshape(b, t, -1, dk).repeat_interleave(repeat, dim=2)
         v = v.reshape(b, t, heads, dv)
-        g = -self.A_log.float().exp() * F.softplus(a.float() + self.dt_bias)
         # one token at a time in a decode step, in chunks in a prefill, as transformers does
         rule = recurrent_gated_delta_rule if t == 1 and step.start > 0 else chunk_gated_delta_rule
         out, cache.state[self.index] = rule(q, k, v, g, beta, cache.state[self.index])
-        out = gated_rms_norm(out.to(x.dtype), z, self.norm, c.rms_norm_eps)
-        return F.linear(out.reshape(b, t, -1), self.out_proj)
+        return gated_rms_norm(out.to(mixed.dtype), z, self.norm, c.rms_norm_eps)

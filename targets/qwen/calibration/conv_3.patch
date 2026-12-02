@@ -1,8 +1,8 @@
 diff --git a/qwen/layers.py b/qwen/layers.py
-index 7f8e25e..898906c 100644
+index c21c201..e0facc8 100644
 --- a/qwen/layers.py
 +++ b/qwen/layers.py
-@@ -124,7 +124,8 @@ class Layer:
+@@ -125,7 +125,8 @@ class Layer:
          a = "linear_attn."
          self.in_proj_qkv, self.in_proj_z = t[a + "in_proj_qkv.weight"], t[a + "in_proj_z.weight"]
          self.in_proj_a, self.in_proj_b = t[a + "in_proj_a.weight"], t[a + "in_proj_b.weight"]

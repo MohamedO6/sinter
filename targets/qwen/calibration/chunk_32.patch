@@ -1,8 +1,8 @@
 diff --git a/qwen/layers.py b/qwen/layers.py
-index 7f8e25e..06b6e56 100644
+index c21c201..29ea314 100644
 --- a/qwen/layers.py
 +++ b/qwen/layers.py
-@@ -13,7 +13,7 @@ import torch.nn.functional as F
+@@ -14,7 +14,7 @@ import torch.nn.functional as F
  
  from .config import Config
  
@@ -11,3 +11,12 @@ index 7f8e25e..06b6e56 100644
  
  
  def rms_norm(x: torch.Tensor, weight: torch.Tensor, eps: float) -> torch.Tensor:
+@@ -201,7 +201,7 @@ class Layer:
+         rule = kernels.fused_recurrent_gated_delta_rule if t == 1 and step.start > 0 else kernels.chunk_gated_delta_rule
+         state = cache.state[self.index] if step.start > 0 else None
+         out, cache.state[self.index] = rule(q, k, v, g=g, beta=beta, initial_state=state, output_final_state=True,
+-                                            use_qk_l2norm_in_kernel=True, cu_seqlens=None)
++                                            use_qk_l2norm_in_kernel=True, cu_seqlens=None, chunk_size=32)
+         dv = c.linear_value_head_dim
+         return kernels.rms_norm_gated(out.reshape(-1, dv), z.reshape(-1, dv), self.norm, None, "silu", residual=None,
+                                       eps=c.rms_norm_eps, prenorm=False, residual_in_fp32=False)

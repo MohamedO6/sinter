@@ -19,8 +19,8 @@ from targets.qwen.make_cases import KINDS  # noqa: E402
 from targets.shared import llm  # noqa: E402
 
 FROZEN = Path(adapter.__file__).parent / "frozen"
-# The digest of frozen/*.py. It makes the input of a selection after layer 0: a change to it needs new originals.
-FROZEN_SHA256 = "75fc50121616b461cf0d4b58b74e074795b2a2eeff57eb8574636ade0d715e47"
+# The digest of the files in frozen/, in the order of their paths. It makes the input of a selection after layer 0: a change to it needs new originals.
+FROZEN_SHA256 = "f330a0e4b2afdd8b424364911d4a4fcb3cdbe5b08b8d1227c9099a93156d9ebc"
 CASE = Case("t", "", 5, "practice", "1", {"batch": 2, "prompt_tokens": 70, "new_tokens": 3})
 
 
@@ -74,12 +74,15 @@ def test_the_memory_rule_stops_a_model_that_holds_too_much(weights, monkeypatch)
         target.generate(CASE)
 
 
+def files(folder: Path) -> dict[str, bytes]:
+    return {path.relative_to(folder).as_posix(): path.read_bytes() for path in sorted(folder.rglob("*"))
+            if path.is_file() and "__pycache__" not in path.parts}
+
+
 def test_the_frozen_code_is_the_start_code_and_does_not_change():
-    files = sorted(FROZEN.glob("*.py"))
-    assert [f.name for f in files] == sorted(f.name for f in (starting_code("qwen") / "qwen").glob("*.py"))
-    for f in files:
-        assert f.read_bytes() == (starting_code("qwen") / "qwen" / f.name).read_bytes()
-    assert hashlib.sha256(b"".join(f.read_bytes() for f in files)).hexdigest() == FROZEN_SHA256
+    frozen = files(FROZEN)
+    assert frozen == files(starting_code("qwen") / "qwen")
+    assert hashlib.sha256(b"".join(frozen[name] for name in sorted(frozen))).hexdigest() == FROZEN_SHA256
 
 
 def test_the_ids_of_a_case_never_change_and_every_kind_fits_in_the_text():
