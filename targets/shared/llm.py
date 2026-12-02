@@ -5,9 +5,11 @@ The start code of a model provides:
 
   <package>.Model.load(folder, layers=[...], devices=[device], embeddings=False, head=False) -> model
   model.new_cache(batch, capacity) -> cache
-  model.forward(hidden [batch, tokens, hidden] float32, cache) -> hidden [batch, tokens, hidden]
-  model.prefill(hidden [batch, tokens, hidden] float32, cache) -> hidden [batch, tokens, hidden]
-  model.decode(hidden [batch, hidden] float32, cache) -> hidden [batch, hidden]
+  model.forward(hidden [batch, tokens, hidden], cache) -> hidden [batch, tokens, hidden]
+  model.prefill(hidden [batch, tokens, hidden], cache) -> hidden [batch, tokens, hidden]
+  model.decode(hidden [batch, hidden], cache) -> hidden [batch, hidden]
+
+The hidden states are in the dtype of the model's residual stream: what its frozen layers return.
 
 The option `layers` selects the layers that run, as consecutive layers ("2-3", "0-7", "all"); the model's
 `layers` is the default. The layers go in order across the visible GPUs, as many as there are layers, and so do the
@@ -108,17 +110,30 @@ def relative_error(made: np.ndarray, original: np.ndarray) -> dict[str, float]:
     return {"mean": float(per.mean()), "worst": float(per.max())}
 
 
-def embedding_table(folder: Path, name: str) -> np.ndarray:
-    """The float32 embeddings [vocabulary, hidden] read in place from the weight file, with no copy in memory."""
+class BF16Rows:
+    """Rows of a bfloat16 table in a weight file, read in place and returned in float32, which holds them exactly."""
+
+    def __init__(self, raw: np.memmap):
+        self.raw = raw
+
+    def __getitem__(self, rows) -> np.ndarray:
+        return (self.raw[rows].astype(np.uint32) << 16).view(np.float32)
+
+
+def embedding_table(folder: Path, name: str):
+    """The embeddings [vocabulary, hidden] read in place from the weight file, with no copy in memory. A float32 table
+    is a memmap; a bfloat16 one gives its rows in float32."""
     index = folder / "model.safetensors.index.json"
     file = json.loads(index.read_text())["weight_map"][name] if index.exists() else "model.safetensors"
     with open(folder / file, "rb") as f:
         length = struct.unpack("<Q", f.read(8))[0]
         entry = json.loads(f.read(length))[name]
-    if entry["dtype"] != "F32":
-        raise ValueError(f"the embeddings are {entry['dtype']}, not F32")
+    if entry["dtype"] not in ("F32", "BF16"):
+        raise ValueError(f"the embeddings are {entry['dtype']}, not F32 or BF16")
     start, _ = entry["data_offsets"]
-    return np.memmap(folder / file, dtype="<f4", mode="r", offset=8 + length + start, shape=tuple(entry["shape"]))
+    kind = "<f4" if entry["dtype"] == "F32" else "<u2"
+    table = np.memmap(folder / file, dtype=kind, mode="r", offset=8 + length + start, shape=tuple(entry["shape"]))
+    return table if entry["dtype"] == "F32" else BF16Rows(table)
 
 
 class LanguageModel(Target):
@@ -225,8 +240,9 @@ class LanguageModel(Target):
     # The input of a case
 
     def case_input(self, case: Case):
-        """The hidden states that enter the first selected layer, [batch, tokens, hidden] in float32. Their time is
-        left out of the time of the case, and their memory out of the memory that the layers hold."""
+        """The hidden states that enter the first selected layer, [batch, tokens, hidden], or the token ids when the
+        selection starts at layer 0. Their time is left out of the time of the case, and their memory out of the
+        memory that the layers hold."""
         key = (case.id, case.seed, json.dumps(case.params, sort_keys=True))
         if self.inputs_of == key:
             return self.inputs
