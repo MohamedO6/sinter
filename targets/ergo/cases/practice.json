@@ -1,0 +1,72 @@
+[
+  {
+    "id": "p01",
+    "prompt": "",
+    "seed": 769078886,
+    "batch": 1,
+    "prompt_tokens": 256,
+    "new_tokens": 48,
+    "group": "practice",
+    "kind": "1"
+  },
+  {
+    "id": "p02",
+    "prompt": "",
+    "seed": 2529544751,
+    "batch": 1,
+    "prompt_tokens": 2048,
+    "new_tokens": 32,
+    "group": "practice",
+    "kind": "2"
+  },
+  {
+    "id": "p03",
+    "prompt": "",
+    "seed": 4217939452,
+    "batch": 1,
+    "prompt_tokens": 8192,
+    "new_tokens": 16,
+    "group": "practice",
+    "kind": "3"
+  },
+  {
+    "id": "p04",
+    "prompt": "",
+    "seed": 4234465373,
+    "batch": 8,
+    "prompt_tokens": 512,
+    "new_tokens": 24,
+    "group": "practice",
+    "kind": "4"
+  },
+  {
+    "id": "p05",
+    "prompt": "",
+    "seed": 3156696413,
+    "batch": 8,
+    "prompt_tokens": 2048,
+    "new_tokens": 16,
+    "group": "practice",
+    "kind": "5"
+  },
+  {
+    "id": "p06",
+    "prompt": "",
+    "seed": 2970642847,
+    "batch": 8,
+    "prompt_tokens": 4096,
+    "new_tokens": 16,
+    "group": "practice",
+    "kind": "6"
+  },
+  {
+    "id": "p07",
+    "prompt": "",
+    "seed": 2998945902,
+    "batch": 32,
+    "prompt_tokens": 512,
+    "new_tokens": 16,
+    "group": "practice",
+    "kind": "7"
+  }
+]
