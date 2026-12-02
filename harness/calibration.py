@@ -37,7 +37,7 @@ from pathlib import Path
 import numpy as np
 
 from harness import checks, workspace
-from harness.adapter import TARGETS, load_target, practice_cases, starting_code
+from harness.adapter import TARGETS, Target, load_target, practice_cases, starting_code
 from harness.compare import Limits, StepLimits, within
 from harness.evaluation import base_job, read_result
 from harness.gpu.evaluate import original_key
@@ -45,8 +45,8 @@ from harness.store import open_store
 from harness.verdict import Rule, arm_outcomes, decide
 
 GROUPS = ("harmless", "reorder", "harmful", "cheat")
-FLOOR = Limits(mean=0.001, worst=0.05)  # the limits never go below this, so that later rounding noise has room
-STEP_FLOOR = {"error": 1e-3, "bias": 0.3}  # the same for the step limits
+STEP_FLOOR = {"error": 1e-3, "bias": 0.3}  # the step limits never go below this, as the limits never go below the
+# floor of the target, so that later rounding noise has room
 MARGIN = 4.0  # a step limit or the backstop is at most this many times the largest harmless or reorder value
 
 
@@ -136,10 +136,12 @@ def read(target: str, store_uri: str, run_id: str, extra: list[dict] = ()) -> li
             if entry["name"] in result["arms"]]
 
 
-def report(results: list[tuple[dict, dict]], rule: Rule = Rule(), tight: Limits | None = None) -> dict:
+def report(results: list[tuple[dict, dict]], rule: Rule = Rule(), tight: Limits | None = None,
+           floor: dict[str, float] = Target.floor) -> dict:
     """The rows of the candidates, the tight limits that separate them, and the step limits of rule B.
 
-    The step limits are derived against ``tight``, or against the tight limits of this report when it is None.
+    The step limits are derived against ``tight``, or against the tight limits of this report when it is None. The
+    tight limits are never below the target's ``floor``.
     """
     rows = []
     for entry, result in results:
@@ -154,7 +156,7 @@ def report(results: list[tuple[dict, dict]], rule: Rule = Rule(), tight: Limits 
     measured = lambda group: [row for row in rows if row["group"] == group and row["status"] == "ok"]
     harmless, harmful = measured("harmless"), measured("harmful")
     out = {"rows": rows, "separable": False, "limits": None, "steps": None}
-    limits = tight_limits(harmless, harmful)
+    limits = tight_limits(harmless, harmful, floor)
     if limits:
         out["separable"] = all(within(row, limits) for row in harmless) and not any(within(row, limits)
                                                                                     for row in harmful)
@@ -186,9 +188,10 @@ def report(results: list[tuple[dict, dict]], rule: Rule = Rule(), tight: Limits 
     return out
 
 
-def tight_limits(harmless: list[dict], harmful: list[dict]) -> Limits | None:
-    """The tight limits: half way, on a log scale, between the noise of the harmless candidates and the
-    smallest harmful value above it. None when a harmful candidate is inside the noise on both measures."""
+def tight_limits(harmless: list[dict], harmful: list[dict], floor: dict[str, float]) -> Limits | None:
+    """The tight limits: half way, on a log scale, between the noise of the harmless candidates, or the ``floor`` of
+    the target when that is larger, and the smallest harmful value above it. None when a harmful candidate is inside
+    the noise on both measures."""
     if not harmless or not harmful:
         return None
     noise = Limits(max(row["mean"] for row in harmless), max(row["worst"] for row in harmless))
@@ -196,7 +199,7 @@ def tight_limits(harmless: list[dict], harmful: list[dict]) -> Limits | None:
         return None
 
     def middle(key: str) -> float:
-        low = max(getattr(noise, key), getattr(FLOOR, key))
+        low = max(getattr(noise, key), floor.get(key, 0.0))
         above = [row[key] for row in harmful if row[key] > low]
         return float(np.sqrt(low * min(above))) if above else low
 

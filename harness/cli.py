@@ -28,7 +28,7 @@ from dataclasses import asdict
 from pathlib import Path
 
 from harness import calibration, hosts, report, smoke
-from harness.adapter import TARGETS, starting_code
+from harness.adapter import TARGETS, load_target, starting_code
 from harness.campaign import Campaign, scratch
 from harness.compare import Limits
 from harness.config import CAMPAIGNS, load_env, store_uri
@@ -127,7 +127,8 @@ def calibrate(args) -> None:
     known = json.loads(path.read_text()) if path.exists() else {}
     if args.write_steps and run_on.gpu not in known:
         raise SystemExit(f"--write-steps keeps the tight limits of {run_on.gpu}, and {path} has none. Use --write.")
-    made = calibration.report(results, tight=Limits.of(known[run_on.gpu]) if args.write_steps else None)
+    made = calibration.report(results, tight=Limits.of(known[run_on.gpu]) if args.write_steps else None,
+                              floor=load_target(args.target).floor)
     print(calibration.table(made))
     steps = made["steps"]["limits"] if made["steps"] and made["steps"]["separable"] else None
     if args.write:

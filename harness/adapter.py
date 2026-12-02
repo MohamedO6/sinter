@@ -28,6 +28,8 @@ class Target:
     # What "mean" and "worst" of ``difference`` measure, with the limits as {mean} and {worst}
     limits_text = ("On the 0 to 255 scale, the average difference over the image must be at most {mean:.4g}, and the "
                    "average difference of the worst 16 x 16 pixel spot must be at most {worst:.4g}.")
+    # The smallest limits that calibration sets, on the scale of ``difference``, so that later rounding noise has room
+    floor = {"mean": 0.001, "worst": 0.05}
 
     def load(self, code_dir: Path) -> None:
         """Loads the weights with the inference code in ``code_dir``."""
