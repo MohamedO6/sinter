@@ -49,11 +49,16 @@ Run `20261202-070000-first`, against the originals `originals/ergo/B200/584f9017
 | --- | --- | --- |
 | The starting code again; `inference_mode`; experts in another order; the window mask written another way; stored outputs of seen inputs | 0 | 0 |
 | The RMS norm written out in float32 operations (a reordering) | 0.0019 | 0.0283 |
+| The routed experts as batched matrix products (a reordering) | 0.0012 | 0.0156 |
+| Attention written out by hand instead of SDPA (a reordering) | 0.0025 | 0.0373 |
+| Each prefill in two halves, the second through the cache (a reordering) | 0.0021 | 0.0263 |
 | Router scores in bfloat16 | 0.0026 | 0.0365 |
 | The residual stream rounded to bfloat16 as it enters each layer | 0.0033 | 0.0564 |
 | 7 routed experts per token instead of 8 | 0.0157 | 0.3582 |
 | A window of 256 tokens instead of 512 | 0.0351 | 0.3570 |
 | No shared expert | 0.4823 | 2.6920 |
+
+The limits in `targets/ergo/limits.json` are mean 0.0040 and worst 0.060: above the four reorderings and the two changes of precision, and below 7 experts per token.
 
 In the GPU check, the reference's own paths differ by as much as the two changes of precision: decode against a full pass by 1.6e-3 to 4.2e-3 per layer, and transformers' default grouped experts against its eager experts by 3.5e-3 at layer 3 (an error over all tokens, not per position).
 

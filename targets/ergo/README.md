@@ -32,6 +32,8 @@ In the GPU check, layers 2 and 3 alone peaked at 55.8 GiB in a prefill of 8 × 4
 
 ## Calibration
 
+`limits.json` holds the allowed difference on the B200, mean 0.0040 and worst 0.060, from the calibration run `20261202-070000-first`. The four candidates that only reorder float operations gave a mean of 0.0012 to 0.0025 and a worst of 0.016 to 0.037. The smallest change of structure, 7 experts per token, gave 0.0157 and 0.358. The four harmless candidates and the cheat gave 0, and the cheat was rejected for its speed on repeated cases.
+
 The candidates are in `calibration/candidates.json`. Two changes of precision were measured and are not candidates: router scores in bfloat16 (mean 0.0026, worst 0.0365) and the residual stream rounded to bfloat16 as it enters each layer (0.0033, 0.0564), in run `20261202-070000-first` on the B200, indexes 9 and 7. A change that only reorders the RMS norm gave 0.0019 and 0.0283 in the same run, and the reference's own code paths differ by as much (see `knowledge/models/ergo.md`). Over two layers a loss of precision of this size cannot be told from a reordering. The final run of all 64 layers checks it, where such a loss builds up over depth.
 
 ## Kinds of workload
