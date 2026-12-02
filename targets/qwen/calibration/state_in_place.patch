@@ -1,11 +1,11 @@
 diff --git a/qwen/layers.py b/qwen/layers.py
-index af0ad3a..5ef74be 100644
+index 7f8e25e..51d4fc7 100644
 --- a/qwen/layers.py
 +++ b/qwen/layers.py
-@@ -179,6 +179,7 @@ class Layer:
-         v = v.reshape(b, t, heads, dv)
+@@ -190,6 +190,7 @@ class Layer:
          g = -self.A_log.float().exp() * F.softplus(a.float() + self.dt_bias)
-         rule = recurrent_gated_delta_rule if t == 1 else chunk_gated_delta_rule
+         # one token at a time in a decode step, in chunks in a prefill, as transformers does
+         rule = recurrent_gated_delta_rule if t == 1 and step.start > 0 else chunk_gated_delta_rule
 -        out, cache.state[self.index] = rule(q, k, v, g, beta, cache.state[self.index])
 +        out, state = rule(q, k, v, g, beta, cache.state[self.index])
 +        cache.state[self.index].copy_(state)

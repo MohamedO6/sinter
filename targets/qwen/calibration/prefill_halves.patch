@@ -1,8 +1,8 @@
 diff --git a/qwen/model.py b/qwen/model.py
-index 6574700..7b3f7b8 100644
+index a248109..bcb780c 100644
 --- a/qwen/model.py
 +++ b/qwen/model.py
-@@ -133,7 +133,8 @@ class Model:
+@@ -134,7 +134,8 @@ class Model:
      def prefill(self, inputs: torch.Tensor, cache: Cache) -> torch.Tensor:
          """Runs the prompts and returns the scores [batch, vocabulary] of the last token of each, or the hidden states
          [batch, tokens, hidden] when the model has no output head."""

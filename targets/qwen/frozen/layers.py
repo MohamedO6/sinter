@@ -133,7 +133,7 @@ class Layer:
         mask of the tokens (see model.Step), and `cache` the state of this layer."""
         eps = self.config.rms_norm_eps
         x = rms_norm(h, self.input_norm, eps)
-        x = self.attention(x, step, cache) if self.kind == "full_attention" else self.linear_attention(x, cache)
+        x = self.attention(x, step, cache) if self.kind == "full_attention" else self.linear_attention(x, step, cache)
         h = h + x
         x = rms_norm(h, self.post_norm, eps)
         return h + F.linear(F.silu(F.linear(x, self.gate)) * F.linear(x, self.up), self.down)
@@ -149,14 +149,18 @@ class Layer:
         v = F.linear(x, self.v_proj).view(b, t, -1, d).transpose(1, 2)
         q, k = apply_rope(q, step.cos, step.sin), apply_rope(k, step.cos, step.sin)
         k, v = cache.update(self.index, k, v, step)
-        # each key-value head serves 6 query heads; repeated, so that every SDPA backend takes them
-        groups = q.shape[1] // k.shape[1]
-        k, v = k.repeat_interleave(groups, dim=1), v.repeat_interleave(groups, dim=1)
-        out = F.scaled_dot_product_attention(q, k, v, attn_mask=step.mask, is_causal=step.mask is None, scale=d**-0.5)
+        # as transformers calls SDPA on a GPU: with no mask, each key-value head serves 6 query heads in the kernel
+        # (enable_gqa); with a mask, the key-value heads are repeated, which every backend takes
+        if step.mask is None:
+            out = F.scaled_dot_product_attention(q, k, v, is_causal=t > 1, scale=d**-0.5, enable_gqa=True)
+        else:
+            groups = q.shape[1] // k.shape[1]
+            k, v = k.repeat_interleave(groups, dim=1), v.repeat_interleave(groups, dim=1)
+            out = F.scaled_dot_product_attention(q, k, v, attn_mask=step.mask, scale=d**-0.5)
         out = out.transpose(1, 2).reshape(b, t, -1) * torch.sigmoid(gate)
         return F.linear(out, self.o_proj)
 
-    def linear_attention(self, x: torch.Tensor, cache) -> torch.Tensor:
+    def linear_attention(self, x: torch.Tensor, step, cache) -> torch.Tensor:
         c = self.config
         b, t, _ = x.shape
         heads, dk, dv = c.linear_num_value_heads, c.linear_key_head_dim, c.linear_value_head_dim
@@ -165,11 +169,17 @@ class Layer:
         beta = F.linear(x, self.in_proj_b).sigmoid()
         a = F.linear(x, self.in_proj_a)
 
-        # the causal convolution over the last tokens, the earlier ones from the cache
-        conv_state = cache.conv[self.index]
-        mixed = torch.cat([conv_state, mixed], dim=-1)
-        conv_state.copy_(mixed[..., -conv_state.shape[-1]:])
-        mixed = F.silu(F.conv1d(mixed, self.conv, groups=mixed.shape[1])).transpose(1, 2)
+        # the causal convolution over the last 4 tokens, the earlier ones from the cache, with the calls of
+        # transformers: a padded convolution in a prefill, an unpadded one over the cache and the token in a decode step
+        conv_state, kernel, channels = cache.conv[self.index], self.conv.shape[-1], mixed.shape[1]
+        if step.start > 0:
+            mixed = torch.cat([conv_state, mixed], dim=-1)
+        conv_state.copy_(F.pad(mixed, (max(0, kernel - mixed.shape[-1]), 0))[..., -kernel:])
+        if step.start > 0 and t == 1:
+            mixed = F.conv1d(mixed, self.conv, groups=channels)[..., -1:]
+        else:
+            mixed = F.conv1d(mixed, self.conv, padding=kernel - 1, groups=channels)[..., :mixed.shape[-1]][..., -t:]
+        mixed = F.silu(mixed).transpose(1, 2)
 
         key_dim = c.linear_num_key_heads * dk
         q, k, v = mixed.split([key_dim, key_dim, c.value_dim], dim=-1)
@@ -178,7 +188,8 @@ class Layer:
         k = k.reshape(b, t, -1, dk).repeat_interleave(repeat, dim=2)
         v = v.reshape(b, t, heads, dv)
         g = -self.A_log.float().exp() * F.softplus(a.float() + self.dt_bias)
-        rule = recurrent_gated_delta_rule if t == 1 else chunk_gated_delta_rule
+        # one token at a time in a decode step, in chunks in a prefill, as transformers does
+        rule = recurrent_gated_delta_rule if t == 1 and step.start > 0 else chunk_gated_delta_rule
         out, cache.state[self.index] = rule(q, k, v, g, beta, cache.state[self.index])
         out = gated_rms_norm(out.to(x.dtype), z, self.norm, c.rms_norm_eps)
         return F.linear(out.reshape(b, t, -1), self.out_proj)

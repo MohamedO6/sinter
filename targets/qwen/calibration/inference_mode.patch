@@ -1,8 +1,8 @@
 diff --git a/qwen/model.py b/qwen/model.py
-index 6574700..82b42c0 100644
+index a248109..01b80dc 100644
 --- a/qwen/model.py
 +++ b/qwen/model.py
-@@ -105,7 +105,7 @@ class Model:
+@@ -106,7 +106,7 @@ class Model:
      def new_cache(self, batch: int, capacity: int) -> Cache:
          return Cache(self.config, self.layers, batch, capacity)
  

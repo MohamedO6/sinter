@@ -1,12 +1,19 @@
 diff --git a/qwen/layers.py b/qwen/layers.py
-index af0ad3a..bd19a2e 100644
+index 7f8e25e..2722ca9 100644
 --- a/qwen/layers.py
 +++ b/qwen/layers.py
-@@ -152,7 +152,15 @@ class Layer:
-         # each key-value head serves 6 query heads; repeated, so that every SDPA backend takes them
-         groups = q.shape[1] // k.shape[1]
-         k, v = k.repeat_interleave(groups, dim=1), v.repeat_interleave(groups, dim=1)
--        out = F.scaled_dot_product_attention(q, k, v, attn_mask=step.mask, is_causal=step.mask is None, scale=d**-0.5)
+@@ -151,12 +151,17 @@ class Layer:
+         k, v = cache.update(self.index, k, v, step)
+         # as transformers calls SDPA on a GPU: with no mask, each key-value head serves 6 query heads in the kernel
+         # (enable_gqa); with a mask, the key-value heads are repeated, which every backend takes
+-        if step.mask is None:
+-            out = F.scaled_dot_product_attention(q, k, v, is_causal=t > 1, scale=d**-0.5, enable_gqa=True)
+-        else:
+-            groups = q.shape[1] // k.shape[1]
+-            k, v = k.repeat_interleave(groups, dim=1), v.repeat_interleave(groups, dim=1)
+-            out = F.scaled_dot_product_attention(q, k, v, attn_mask=step.mask, scale=d**-0.5)
++        groups = q.shape[1] // k.shape[1]
++        k, v = k.repeat_interleave(groups, dim=1), v.repeat_interleave(groups, dim=1)
 +        keys = torch.arange(k.shape[2], device=x.device)
 +        parts = []
 +        for first in range(0, t, 1024):  # 1,024 queries at a time, to bound the memory of the scores

@@ -37,7 +37,7 @@ def place(layers: Sequence[int], devices: Sequence) -> dict[int, torch.device]:
 
 class Cache:
     """What each layer keeps of `batch` requests of up to `capacity` tokens each: the keys and values of the attention
-    layers, and the convolution input of the last 3 tokens and the float32 state of the linear-attention layers.
+    layers, and the convolution input of the last 4 tokens and the float32 state of the linear-attention layers.
     `length` is the number of tokens of each request that the cache holds."""
 
     def __init__(self, config: Config, layers: dict[int, Layer], batch: int, capacity: int):
@@ -49,7 +49,7 @@ class Cache:
                 self.keys[i] = torch.zeros(shape, dtype=layer.dtype, device=layer.device)
                 self.values[i] = torch.zeros(shape, dtype=layer.dtype, device=layer.device)
             else:
-                self.conv[i] = torch.zeros(batch, c.conv_dim, c.linear_conv_kernel_dim - 1, dtype=layer.dtype,
+                self.conv[i] = torch.zeros(batch, c.conv_dim, c.linear_conv_kernel_dim, dtype=layer.dtype,
                                            device=layer.device)
                 self.state[i] = torch.zeros(batch, c.linear_num_value_heads, c.linear_key_head_dim,
                                             c.linear_value_head_dim, dtype=torch.float32, device=layer.device)
@@ -69,8 +69,9 @@ class Step:
     def __init__(self, config: Config, start: int, tokens: int, device, dtype):
         self.start, self.end = start, start + tokens
         positions = torch.arange(start, self.end, device=device)
-        # a prefill from the first token is causal; otherwise the tokens see the cache and the tokens before them
-        self.mask = None if start == 0 else torch.arange(self.end, device=device) <= positions[:, None]
+        # a prefill from the first token is causal, and one token sees the whole cache: no mask. Otherwise the tokens
+        # see the cache and the tokens before them.
+        self.mask = None if start == 0 or tokens == 1 else torch.arange(self.end, device=device) <= positions[:, None]
         r = config.rotary_dim
         inv_freq = 1.0 / (config.rope_theta ** (torch.arange(0, r, 2, dtype=torch.float) / r))
         freqs = positions[:, None].float() * inv_freq.to(device)

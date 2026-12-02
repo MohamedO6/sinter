@@ -1,5 +1,5 @@
 diff --git a/qwen/layers.py b/qwen/layers.py
-index af0ad3a..4517c09 100644
+index 7f8e25e..88140a8 100644
 --- a/qwen/layers.py
 +++ b/qwen/layers.py
 @@ -18,9 +18,7 @@ CHUNK = 64  # tokens per chunk of the gated delta rule in a prefill
