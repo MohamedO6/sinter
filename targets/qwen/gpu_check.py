@@ -8,14 +8,16 @@ on the runner's GPU (`ModalRunner.python`), and prints what it found. Nothing is
 
 The check:
 - 2 random prompts of 2,048 tokens, a prefill and then 32 decode steps with the cache, through all 64 layers and the
-  output head: transformers' Qwen3_5ForCausalLM (sdpa attention, and the kernels of the `kernels` package where it
-  finds them, else its own PyTorch code), then our code, one after the other on one GPU.
+  output head: transformers' Qwen3_5ForCausalLM with sdpa attention, then our code, one after the other on one GPU.
+  transformers runs twice: as `from_pretrained` loads it by default, with the Hub kernels of the `kernels` package
+  (`use_kernels=True`), which our code follows; then with its own PyTorch code (`use_kernels=False`).
 - For each layer, the relative error |ours - theirs| / |theirs| of the hidden states that leave it, over the prompt
-  positions and over the decoded ones. Each side runs its own chain from the embeddings, so the error grows with
-  depth. On the CPU both are equal (tests/test_qwen.py); on a GPU the kernels round differently in bfloat16.
+  positions and over the decoded ones, against each run of transformers. Each side runs its own chain from the
+  embeddings, so an error grows with depth. On the CPU both are equal (tests/test_qwen.py).
 - The scores: their relative error, and the share of positions with the same top token.
 
-The timing runs each kind of workload once through our code after a warm-up, from random tokens: the seconds of its
+The timing runs each kind of workload once through our code after a warm-up of its shape (where Triton compiles and
+tunes its kernels), from random tokens: the seconds of its
 prefill and of its decode steps, and its peak GPU memory. The weights alone are printed after the load.
 
 `--small` runs it on a tiny checkpoint on a CPU, as a test of the script.
@@ -39,7 +41,9 @@ def launch(gpu: str | None) -> None:
     from targets.qwen.make_cases import KINDS
 
     load_env()
-    files = {f"qwen/{path.name}": path.read_text() for path in (HERE / "code" / "qwen").glob("*.py")}
+    code = HERE / "code" / "qwen"
+    files = {f"qwen/{path.relative_to(code)}": path.read_text() for path in code.rglob("*")
+             if path.is_file() and "__pycache__" not in path.parts}
     files["kinds.json"] = json.dumps(KINDS)
     folder = f"/weights/{runtime('qwen')['weights']['folder']}"
     runner = ModalRunner("qwen", "", gpu=gpu)
@@ -81,9 +85,11 @@ def main(folder: Path, device: str, small: bool) -> None:
     def gib(n: int) -> str:
         return f"{n / 2**30:.1f} GiB" if cuda else "-"
 
-    theirs_layers, theirs_scores = reference(folder, device, tokens, prompt, config.num_hidden_layers)
-    if cuda:
-        torch.cuda.empty_cache()
+    theirs = {}
+    for kernelized in ((True, False) if cuda else (False,)):
+        theirs[kernelized] = reference(folder, device, tokens, prompt, config.num_hidden_layers, kernelized)
+        if cuda:
+            torch.cuda.empty_cache()
 
     start = time.perf_counter()
     model = Model.load(folder, devices=[device])
@@ -99,17 +105,18 @@ def main(folder: Path, device: str, small: bool) -> None:
     ours_scores = torch.cat(ours_scores, 1)
     model.layers = {i: recorder.layer for i, recorder in model.layers.items()}
 
-    print(f"\n{'layer':>5} {'kind':<17} {'prompt error':>13} {'decode error':>13}")
-    for i in model.layers:
-        ours = torch.cat(kept[i], 1)
-        print(f"{i:>5} {model.layers[i].kind:<17} {error(ours[:, :prompt], theirs_layers[i][:, :prompt]):>13.3e} "
-              f"{error(ours[:, prompt:], theirs_layers[i][:, prompt:]):>13.3e}")
-    del kept, theirs_layers
-    same = (ours_scores.argmax(-1) == theirs_scores.argmax(-1)).float()
-    print(f"scores: relative error {error(ours_scores, theirs_scores):.3e}; the same top token at "
-          f"{same[:, :prompt].mean().item():.2%} of prompt positions and {same[:, prompt:].mean().item():.2%} of "
-          f"decoded ones")
-    del ours_scores, theirs_scores
+    for kernelized, (theirs_layers, theirs_scores) in theirs.items():
+        print(f"\nagainst transformers with use_kernels={kernelized}")
+        print(f"{'layer':>5} {'kind':<17} {'prompt error':>13} {'decode error':>13}")
+        for i in model.layers:
+            ours = torch.cat(kept[i], 1)
+            print(f"{i:>5} {model.layers[i].kind:<17} {error(ours[:, :prompt], theirs_layers[i][:, :prompt]):>13.3e} "
+                  f"{error(ours[:, prompt:], theirs_layers[i][:, prompt:]):>13.3e}")
+        same = (ours_scores.argmax(-1) == theirs_scores.argmax(-1)).float()
+        print(f"scores: relative error {error(ours_scores, theirs_scores):.3e}; the same top token at "
+              f"{same[:, :prompt].mean().item():.2%} of prompt positions and {same[:, prompt:].mean().item():.2%} of "
+              f"decoded ones")
+    del kept, theirs, ours_scores
 
     model.head = model.norm = None  # the harness runs no head
     if cuda:
@@ -118,10 +125,13 @@ def main(folder: Path, device: str, small: bool) -> None:
         [["1", 1, 16, 4, ""], ["2", 2, 70, 3, ""]]
     g = torch.Generator().manual_seed(1)
     print(f"\nour code, all 64 layers from the token ids: weights {gib(torch.cuda.memory_allocated() if cuda else 0)}")
-    warm = torch.randint(0, config.vocab_size, (1, 256), generator=g).to(device)
-    model.forward(warm, model.new_cache(1, 256))
     for kind, batch, length, new, _ in kinds:
         ids = torch.randint(0, config.vocab_size, (batch, length + new), generator=g).to(device)
+        warm = model.new_cache(batch, length + 2)  # the shape's prefill and 2 decode steps, as the harness warms
+        model.prefill(ids[:, :length], warm)
+        for t in range(length, length + 2):
+            model.decode(ids[:, t], warm)
+        del warm
         if cuda:
             torch.cuda.reset_peak_memory_stats()
         cache = model.new_cache(batch, length + new)
@@ -140,16 +150,16 @@ def main(folder: Path, device: str, small: bool) -> None:
         del cache, ids
 
 
-def reference(folder: Path, device: str, tokens, prompt: int, layers: int):
+def reference(folder: Path, device: str, tokens, prompt: int, layers: int, kernelized: bool):
     """transformers' hidden states after each layer [2, tokens, hidden] and scores [2, tokens, vocabulary], from a
-    prefill of the prompt and decode steps with its cache."""
+    prefill of the prompt and decode steps with its cache; with the Hub kernels if `kernelized`."""
     import torch
     from transformers import Qwen3_5ForCausalLM
 
     start = time.perf_counter()
     model = Qwen3_5ForCausalLM.from_pretrained(folder, dtype=torch.bfloat16, device_map=device,
-                                               attn_implementation="sdpa").eval()
-    print(f"transformers load: {time.perf_counter() - start:.0f} s")
+                                               attn_implementation="sdpa", use_kernels=kernelized).eval()
+    print(f"transformers load with use_kernels={kernelized}: {time.perf_counter() - start:.0f} s")
     kept = {i: [] for i in range(layers)}
     hooks = [layer.register_forward_hook(lambda module, args, output, i=i: kept[i].append(output))
              for i, layer in enumerate(model.model.layers)]

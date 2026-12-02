@@ -7,13 +7,14 @@ after `harness weights --target qwen`. It prints what it found. Nothing is saved
 
 transformers' Qwen3_5ForCausalLM runs a prefill of 2 random prompts of 2,048 tokens with `use_cache=True`, as
 gpu_check.py does, then one decode step, with hooks that keep every intermediate of the layer (layer 0 by default). Our
-code then computes the same intermediates in the order of `Layer.linear_attention` and `Layer.__call__`, from the same
-token ids: "chained" from our own previous step, and "fed" with transformers' own input of that step, so that each step
+code then computes the same intermediates in the order of `Layer.linear_attention` and `Layer.__call__`, with the
+functions that `Layer` takes on that device (the GPU kernels of kernels.py on a GPU), from the same token ids: "chained" from our own previous step, and "fed" with transformers' own input of that step, so that each step
 is judged alone. A line "our layer, whole" checks that these steps give what our `Layer` gives.
 
-It runs twice: transformers with `use_kernels=False`, its PyTorch code, and with `use_kernels=True`, what
-`from_pretrained` does by default when the `kernels` package is installed: on a GPU it then takes the Hub kernels of
-its mapping (FLA's chunked and recurrent delta rule and gated norm, the causal convolution of mamba-ssm).
+It runs twice: transformers with `use_kernels=True`, what `from_pretrained` does by default when the `kernels` package
+is installed, and which our code follows: on a GPU it then takes the Hub kernels of its mapping (FLA's chunked and
+recurrent delta rule and gated norm, the causal convolution of mamba-ssm); then with `use_kernels=False`, its PyTorch
+code.
 
 Also printed: the settings that change float results, when each side runs; whether the model was kernelized; the dtype
 of every tensor; whether each weight of the layer is bit-equal on both sides; and two runs of each side's layer on the
@@ -38,7 +39,9 @@ def launch(gpu: str | None, layer: int) -> None:
     from harness.runners import ModalRunner, runtime
 
     load_env()
-    files = {f"qwen/{path.name}": path.read_text() for path in (HERE / "code" / "qwen").glob("*.py")}
+    code = HERE / "code" / "qwen"
+    files = {f"qwen/{path.relative_to(code)}": path.read_text() for path in code.rglob("*")
+             if path.is_file() and "__pycache__" not in path.parts}
     folder = f"/weights/{runtime('qwen')['weights']['folder']}"
     runner = ModalRunner("qwen", "", gpu=gpu)
     print(f"running on {runner.gpu}; the output comes when the script ends")
@@ -88,7 +91,12 @@ def main(folder: Path, device: str, small: bool, index: int, hub_kernels: bool =
     sys.path.insert(0, str(Path(__file__).parent))  # /job in the sandbox, which holds qwen/
     sys.path.insert(0, str(HERE / "code"))
     from qwen import Config, Model
-    from qwen.layers import chunk_gated_delta_rule, gated_rms_norm, recurrent_gated_delta_rule, rms_norm
+    from qwen.layers import (
+        chunk_gated_delta_rule,
+        gated_rms_norm,
+        recurrent_gated_delta_rule,
+        rms_norm,
+    )
     from qwen.model import Step
     from transformers import DynamicCache, Qwen3_5ForCausalLM
     from transformers.models.qwen3_5 import modeling_qwen3_5 as reference_code
@@ -183,6 +191,48 @@ def main(folder: Path, device: str, small: bool, index: int, hub_kernels: bool =
     for name, tensor in names.items():
         compare("weight " + name, tensor, params[name].data, "-")
 
+    cuda = torch.device(device).type == "cuda"
+    if cuda:
+        from qwen import kernels
+
+    L_conv = ours_layer.conv  # [channels, 1, kernel]
+    kernel = L_conv.shape[-1]
+
+    def conv(mixed):  # [batch, channels, tokens], as Layer.linear_attention runs it in a prefill from token 0
+        if cuda:
+            return kernels.causal_conv1d(mixed, L_conv.squeeze(1))[..., -mixed.shape[-1]:]
+        y = F.conv1d(mixed, L_conv, padding=kernel - 1, groups=mixed.shape[1])[..., :mixed.shape[-1]]
+        return F.silu(y)
+
+    def conv_step(conv_state, x):  # one decode token x [batch, channels, 1] after the cached ones
+        if cuda:
+            return kernels.causal_conv1d_step(x, conv_state.clone(), L_conv.squeeze(1))
+        joined = torch.cat([conv_state, x], dim=-1)
+        return F.silu(F.conv1d(joined, L_conv, groups=joined.shape[1])[..., -1:])
+
+    def rule(q, k, v, g, beta, state=None):  # q, k with the key heads; state None before the first token
+        if cuda:
+            function = kernels.chunk_gated_delta_rule if state is None else kernels.fused_recurrent_gated_delta_rule
+            return function(q, k, v, g=g, beta=beta, initial_state=None if state is None else state.clone(),
+                            output_final_state=True, use_qk_l2norm_in_kernel=True, cu_seqlens=None)
+        repeat = v.shape[2] // q.shape[2]
+        q, k = q.repeat_interleave(repeat, dim=2), k.repeat_interleave(repeat, dim=2)
+        if state is None:
+            state = torch.zeros(*v.shape[:1], v.shape[2], q.shape[-1], v.shape[-1], dtype=torch.float32,
+                                device=q.device)
+            core, state = chunk_gated_delta_rule(q, k, v, g, beta, state)
+        else:
+            core, state = recurrent_gated_delta_rule(q, k, v, g, beta, state)
+        return core.to(v.dtype), state
+
+    def gated_norm(x, gate):
+        if cuda:
+            dv = x.shape[-1]
+            return kernels.rms_norm_gated(x.reshape(-1, dv), gate.reshape(-1, dv), ours_layer.norm, None, "silu",
+                                          residual=None, eps=config.rms_norm_eps, prenorm=False,
+                                          residual_in_fp32=False).view(x.shape)
+        return gated_rms_norm(x, gate, ours_layer.norm, config.rms_norm_eps)
+
     r = kept  # run_reference refills it for the decode step
     out = lambda name: r[name][2]  # noqa: E731
     inp = lambda name: r[name][0][0] if r[name][0] else next(iter(r[name][1].values()))  # noqa: E731
@@ -202,11 +252,6 @@ def main(folder: Path, device: str, small: bool, index: int, hub_kernels: bool =
             steps[name] = F.linear(n1, getattr(L, name))
             compare(name, steps[name], out(name), "chained")
             compare(name, F.linear(inp(name), getattr(L, name)), out(name), "fed")
-
-        def conv(mixed):  # [batch, channels, tokens], as Layer.linear_attention runs it in a prefill from token 0
-            kernel = L.conv.shape[-1]
-            y = F.conv1d(mixed, L.conv, padding=kernel - 1, groups=mixed.shape[1])[..., :mixed.shape[-1]][..., -t:]
-            return F.silu(y)
 
         conv_args, conv_kwargs, conv_out, _ = calls["causal_conv1d_forward"]
         mixed = conv(steps["in_proj_qkv"].transpose(1, 2))
@@ -233,13 +278,6 @@ def main(folder: Path, device: str, small: bool, index: int, hub_kernels: bool =
             compare(f"delta rule input {name}", ours_t, theirs_in[name], "chained")
             compare(f"delta rule input {name}", fed_t, theirs_in[name], "fed")
 
-        def rule(q, k, v, g, beta):
-            repeat = heads // q.shape[2]
-            state = torch.zeros(b, heads, dk, dv, dtype=torch.float32, device=q.device)
-            core, state = chunk_gated_delta_rule(q.repeat_interleave(repeat, dim=2), k.repeat_interleave(repeat, dim=2),
-                                                 v, g, beta, state)
-            return core.to(x0.dtype), state
-
         core, state = rule(*ours_in)
         fed_core, fed_state = rule(*(theirs_in[n] for n in ("query", "key", "value", "g", "beta")))
         compare("delta rule output", core, rule_out[0], "chained")
@@ -249,10 +287,10 @@ def main(folder: Path, device: str, small: bool, index: int, hub_kernels: bool =
             compare("delta rule final state", fed_state, rule_out[1], "fed")
 
         z = steps["in_proj_z"].view(b, t, heads, dv)
-        normed = gated_rms_norm(core, z, L.norm, eps)
+        normed = gated_norm(core, z)
         norm_args = r["gated_norm"][0] + list(r["gated_norm"][1].values())
         compare("gated norm", normed, out("gated_norm"), "chained")
-        compare("gated norm", gated_rms_norm(norm_args[0], norm_args[1], L.norm, eps), out("gated_norm"), "fed")
+        compare("gated norm", gated_norm(norm_args[0], norm_args[1]), out("gated_norm"), "fed")
         attended = F.linear(normed.reshape(b, t, -1), L.out_proj)
         compare("out_proj", attended, out("out_proj"), "chained")
         compare("out_proj", F.linear(inp("out_proj"), L.out_proj), out("out_proj"), "fed")
@@ -310,20 +348,14 @@ def main(folder: Path, device: str, small: bool, index: int, hub_kernels: bool =
         compare("decode conv state", cache.conv[index], ref_cache.conv_states[0], "chained")
         compare("decode delta state", cache.state[index], ref_cache.recurrent_states[0], "chained")
         conv_args, _, conv_out, _ = calls["causal_conv1d_forward"]
-        joined = torch.cat([their_conv, conv_args[1]], dim=-1)
-        compare("decode convolution and silu",
-                F.silu(F.conv1d(joined, L.conv, groups=joined.shape[1])[..., -1:]), conv_out, "fed")
+        compare("decode convolution and silu", conv_step(their_conv, conv_args[1]), conv_out, "fed")
         rule_args, rule_kwargs, rule_out, _ = calls["torch_recurrent_gated_delta_rule"]
         theirs_in = dict(zip(("query", "key", "value"), rule_args[:3])) | rule_kwargs
-        repeat = heads // theirs_in["query"].shape[2]
-        core, state = recurrent_gated_delta_rule(theirs_in["query"].repeat_interleave(repeat, dim=2),
-                                                 theirs_in["key"].repeat_interleave(repeat, dim=2),
-                                                 theirs_in["value"], theirs_in["g"], theirs_in["beta"],
-                                                 theirs_in["initial_state"])
-        compare("decode delta rule output", core.to(x1.dtype), rule_out[0], "fed")
+        core, state = rule(*(theirs_in[n] for n in ("query", "key", "value", "g", "beta")), theirs_in["initial_state"])
+        compare("decode delta rule output", core, rule_out[0], "fed")
         compare("decode delta rule state", state, rule_out[1], "fed")
         norm_args = r["gated_norm"][0] + list(r["gated_norm"][1].values())
-        compare("decode gated norm", gated_rms_norm(norm_args[0], norm_args[1], L.norm, eps), out("gated_norm"), "fed")
+        compare("decode gated norm", gated_norm(norm_args[0], norm_args[1]), out("gated_norm"), "fed")
         compare("decode out_proj", F.linear(inp("out_proj"), L.out_proj), out("out_proj"), "fed")
         compare("decode post-attention norm", rms_norm(inp("post_norm"), L.post_norm, eps), out("post_norm"), "fed")
         compare("decode down_proj", F.linear(inp("down_proj"), L.down), out("down_proj"), "fed")
@@ -344,7 +376,7 @@ if __name__ == "__main__":
         launch(parsed.gpu, parsed.layer)
     else:
         try:
-            for hub_kernels in (False,) if parsed.small else (False, True):
+            for hub_kernels in (False,) if parsed.small else (True, False):
                 main(parsed.folder, parsed.device, parsed.small, parsed.layer, hub_kernels)
         except Exception:  # printed to stdout, so that the lines before it come back from the sandbox too
             traceback.print_exc(file=sys.stdout)
