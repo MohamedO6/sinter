@@ -1,0 +1,13 @@
+diff --git a/qwen/model.py b/qwen/model.py
+index a248109..6fbadba 100644
+--- a/qwen/model.py
++++ b/qwen/model.py
+@@ -120,6 +120,8 @@ class Model:
+             h = F.embedding(inputs.to(self.embeddings.device), self.embeddings)
+         steps = {}
+         for layer in self.layers.values():
++            if layer.index == 61:
++                continue
+             if layer.device not in steps:
+                 steps[layer.device] = Step(self.config, cache.length, tokens, layer.device, layer.dtype)
+             h = layer(h.to(layer.device, layer.dtype), steps[layer.device], cache)

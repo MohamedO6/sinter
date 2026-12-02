@@ -1,27 +1,13 @@
-"""Writes one practice case for each kind of workload to cases/practice.json, and one hidden case for each to the
-store.
+"""Writes the cases of Ergo: one practice case for each kind of workload to cases/practice.json, and one hidden case
+for each to the store. See `targets/shared/make_cases.py` for the commands and what a kind is.
 
-  python -m targets.ergo.make_cases          the cases
-  python -m targets.ergo.make_cases again    new seeds for every case, in place of the cases that exist
-  python -m targets.ergo.make_cases table    the table of the kinds, for README.md
-
-A kind is one batch size with one prompt length and one number of new tokens. A case differs from the other case of
-its kind only in its seed, which picks where each request starts in the text (see workload.py). The seeds are drawn at
-random, and the hidden ones are never printed, so no person and no agent has seen the hidden workloads.
+  python -m targets.ergo.make_cases [again | table]
 """
 
-import secrets
-import sys
-from pathlib import Path
-
-from harness.cases import Case, dumps
-from harness.config import load_env, store_uri
-from harness.store import open_store
+from targets.shared import make_cases
 
 TARGET = "ergo"
-HIDDEN_KEY = f"targets/{TARGET}/kinds/hidden.json"
 
-# (kind, batch, prompt tokens, new tokens, why the kind is in the set)
 KINDS = [
     ("1", 1, 256, 48, "One short request with a long answer. The window of 512 tokens is never full."),
     ("2", 1, 2048, 32, "One request with a mid-size context."),
@@ -33,36 +19,13 @@ KINDS = [
 ]
 
 
-def draw() -> list[Case]:
-    cases = []
-    for group in ("practice", "hidden"):
-        for kind, batch, prompt, new, _ in KINDS:
-            cases.append(Case(f"{group[0]}{int(kind):02d}", "", secrets.randbelow(2**32), group, kind,
-                              {"batch": batch, "prompt_tokens": prompt, "new_tokens": new}))
-    return cases
+def draw():
+    return make_cases.draw(KINDS)
 
 
 def table() -> str:
-    lines = ["| Kind | Batch | Prompt tokens | New tokens | Why |", "| --- | --- | --- | --- | --- |"]
-    lines += [f"| {kind} | {batch} | {prompt:,} | {new} | {why} |" for kind, batch, prompt, new, why in KINDS]
-    return "\n".join(lines)
-
-
-def main() -> None:
-    if sys.argv[1:] == ["table"]:
-        print(table())
-        return
-    load_env()
-    store = open_store(store_uri())
-    if store.exists(HIDDEN_KEY) and sys.argv[1:] != ["again"]:
-        raise SystemExit("The cases exist. The originals belong to them, so they are made once. 'again' draws new "
-                         "seeds, whose originals are made anew.")
-    cases = draw()
-    practice = Path(__file__).parent / "cases" / "practice.json"
-    practice.write_text(dumps([case for case in cases if case.group == "practice"]))
-    store.put(HIDDEN_KEY, dumps([case for case in cases if case.group == "hidden"]).encode())
-    print(f"wrote {practice} and {HIDDEN_KEY}")
+    return make_cases.table(KINDS)
 
 
 if __name__ == "__main__":
-    main()
+    make_cases.main(TARGET, KINDS)

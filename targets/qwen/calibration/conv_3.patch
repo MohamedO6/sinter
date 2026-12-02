@@ -1,0 +1,14 @@
+diff --git a/qwen/layers.py b/qwen/layers.py
+index c21c201..e0facc8 100644
+--- a/qwen/layers.py
++++ b/qwen/layers.py
+@@ -125,7 +125,8 @@ class Layer:
+         a = "linear_attn."
+         self.in_proj_qkv, self.in_proj_z = t[a + "in_proj_qkv.weight"], t[a + "in_proj_z.weight"]
+         self.in_proj_a, self.in_proj_b = t[a + "in_proj_a.weight"], t[a + "in_proj_b.weight"]
+-        self.conv = t[a + "conv1d.weight"]  # [channels, 1, kernel]
++        self.conv = t[a + "conv1d.weight"].clone()  # [channels, 1, kernel]
++        self.conv[..., 0] = 0  # the oldest of the 4 tokens is left out
+         self.A_log, self.dt_bias = t[a + "A_log"], t[a + "dt_bias"]
+         self.norm, self.out_proj = t[a + "norm.weight"], t[a + "out_proj.weight"]
+ 

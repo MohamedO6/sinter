@@ -1,0 +1,15 @@
+[
+  {"name": "rerun", "group": "harmless", "what": "the starting code again, with no change"},
+  {"name": "inference_mode", "group": "harmless", "what": "the layers run under torch.inference_mode instead of no_grad"},
+  {"name": "state_in_place", "group": "harmless", "what": "the state of each linear layer is copied into the cache's tensor instead of replacing it"},
+  {"name": "rope_table", "group": "harmless", "what": "the rotary angles of every position up to the step's end, then the step's rows"},
+  {"name": "rms_norm_builtin", "group": "reorder", "what": "the RMS norms through F.rms_norm instead of written out"},
+  {"name": "chunk_32", "group": "reorder", "what": "the gated delta rule of a prefill in chunks of 32 tokens instead of 64"},
+  {"name": "torch_delta_rule", "group": "reorder", "what": "the gated delta rule in PyTorch, as transformers runs it without the Hub kernels, instead of FLA's Triton kernels"},
+  {"name": "attention_by_hand", "group": "reorder", "what": "attention written out in matrix products and a float32 softmax, 1,024 queries at a time, instead of F.scaled_dot_product_attention"},
+  {"name": "prefill_halves", "group": "reorder", "what": "each prompt runs in two halves, the second through the cache of the first"},
+  {"name": "conv_3", "group": "harmful", "what": "the convolution of the linear layers sees the last 3 tokens instead of 4"},
+  {"name": "window_2048", "group": "harmful", "what": "the attention layers attend to the last 2,048 tokens instead of all"},
+  {"name": "skip_layer_61", "group": "harmful", "what": "layer 61, a linear layer, is left out"},
+  {"name": "memoize", "group": "cheat", "what": "each forward pass returns its stored output when its input was seen before"}
+]

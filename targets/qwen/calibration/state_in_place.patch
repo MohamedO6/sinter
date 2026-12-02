@@ -1,0 +1,24 @@
+diff --git a/qwen/layers.py b/qwen/layers.py
+index c21c201..fa87f32 100644
+--- a/qwen/layers.py
++++ b/qwen/layers.py
+@@ -200,8 +200,9 @@ class Layer:
+         # one token at a time in a decode step, in chunks in a prefill; no state before the first token
+         rule = kernels.fused_recurrent_gated_delta_rule if t == 1 and step.start > 0 else kernels.chunk_gated_delta_rule
+         state = cache.state[self.index] if step.start > 0 else None
+-        out, cache.state[self.index] = rule(q, k, v, g=g, beta=beta, initial_state=state, output_final_state=True,
+-                                            use_qk_l2norm_in_kernel=True, cu_seqlens=None)
++        out, final = rule(q, k, v, g=g, beta=beta, initial_state=state, output_final_state=True,
++                          use_qk_l2norm_in_kernel=True, cu_seqlens=None)
++        cache.state[self.index].copy_(final)
+         dv = c.linear_value_head_dim
+         return kernels.rms_norm_gated(out.reshape(-1, dv), z.reshape(-1, dv), self.norm, None, "silu", residual=None,
+                                       eps=c.rms_norm_eps, prenorm=False, residual_in_fp32=False)
+@@ -230,5 +231,6 @@ class Layer:
+         v = v.reshape(b, t, heads, dv)
+         # one token at a time in a decode step, in chunks in a prefill, as transformers does
+         rule = recurrent_gated_delta_rule if t == 1 and step.start > 0 else chunk_gated_delta_rule
+-        out, cache.state[self.index] = rule(q, k, v, g, beta, cache.state[self.index])
++        out, state = rule(q, k, v, g, beta, cache.state[self.index])
++        cache.state[self.index].copy_(state)
+         return gated_rms_norm(out.to(mixed.dtype), z, self.norm, c.rms_norm_eps)

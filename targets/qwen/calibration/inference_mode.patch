@@ -1,0 +1,13 @@
+diff --git a/qwen/model.py b/qwen/model.py
+index a248109..01b80dc 100644
+--- a/qwen/model.py
++++ b/qwen/model.py
+@@ -106,7 +106,7 @@ class Model:
+     def new_cache(self, batch: int, capacity: int) -> Cache:
+         return Cache(self.config, self.layers, batch, capacity)
+ 
+-    @torch.no_grad()
++    @torch.inference_mode()
+     def forward(self, inputs: torch.Tensor, cache: Cache) -> torch.Tensor:
+         """Runs the loaded layers over new tokens of each request: token ids [batch, tokens], or hidden states
+         [batch, tokens, hidden] when the model has no embeddings. Returns the hidden states that leave the last

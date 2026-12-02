@@ -1,0 +1,15 @@
+diff --git a/qwen/layers.py b/qwen/layers.py
+index c21c201..920f4c2 100644
+--- a/qwen/layers.py
++++ b/qwen/layers.py
+@@ -19,9 +19,7 @@ CHUNK = 64  # tokens per chunk of the gated delta rule in a prefill
+ 
+ def rms_norm(x: torch.Tensor, weight: torch.Tensor, eps: float) -> torch.Tensor:
+     """In float32, with the zero-centered weight (1 + weight), then rounded to the dtype of `x`."""
+-    h = x.float()
+-    h = h * torch.rsqrt(h.pow(2).mean(-1, keepdim=True) + eps)
+-    return (h * (1.0 + weight.float())).to(x.dtype)
++    return (F.rms_norm(x.float(), weight.shape, eps=eps) * (1.0 + weight.float())).to(x.dtype)
+ 
+ 
+ def gated_rms_norm(x: torch.Tensor, gate: torch.Tensor, weight: torch.Tensor, eps: float) -> torch.Tensor:

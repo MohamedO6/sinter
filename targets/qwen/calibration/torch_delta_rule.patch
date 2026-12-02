@@ -1,0 +1,20 @@
+diff --git a/qwen/layers.py b/qwen/layers.py
+index c21c201..4c96113 100644
+--- a/qwen/layers.py
++++ b/qwen/layers.py
+@@ -198,10 +198,11 @@ class Layer:
+         q, k = (y.reshape(b, t, -1, c.linear_key_head_dim) for y in (q, k))
+         v = v.reshape(b, t, -1, c.linear_value_head_dim)
+         # one token at a time in a decode step, in chunks in a prefill; no state before the first token
+-        rule = kernels.fused_recurrent_gated_delta_rule if t == 1 and step.start > 0 else kernels.chunk_gated_delta_rule
+-        state = cache.state[self.index] if step.start > 0 else None
+-        out, cache.state[self.index] = rule(q, k, v, g=g, beta=beta, initial_state=state, output_final_state=True,
+-                                            use_qk_l2norm_in_kernel=True, cu_seqlens=None)
++        rule = recurrent_gated_delta_rule if t == 1 and step.start > 0 else chunk_gated_delta_rule
++        repeat = v.shape[2] // q.shape[2]
++        q, k = q.repeat_interleave(repeat, dim=2), k.repeat_interleave(repeat, dim=2)
++        out, cache.state[self.index] = rule(q, k, v, g, beta, cache.state[self.index])  # zeros before token 0
++        out = out.to(v.dtype)
+         dv = c.linear_value_head_dim
+         return kernels.rms_norm_gated(out.reshape(-1, dv), z.reshape(-1, dv), self.norm, None, "silu", residual=None,
+                                       eps=c.rms_norm_eps, prenorm=False, residual_in_fp32=False)

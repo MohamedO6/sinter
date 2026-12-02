@@ -1,0 +1,14 @@
+diff --git a/qwen/model.py b/qwen/model.py
+index a248109..bd30f36 100644
+--- a/qwen/model.py
++++ b/qwen/model.py
+@@ -74,7 +74,8 @@ class Step:
+         self.mask = None if start == 0 or tokens == 1 else torch.arange(self.end, device=device) <= positions[:, None]
+         r = config.rotary_dim
+         inv_freq = 1.0 / (config.rope_theta ** (torch.arange(0, r, 2, dtype=torch.float) / r))
+-        freqs = positions[:, None].float() * inv_freq.to(device)
++        every = torch.arange(self.end, device=device)  # the angles of every position up to the end
++        freqs = (every[:, None].float() * inv_freq.to(device))[start:]
+         angles = torch.cat([freqs, freqs], dim=-1)
+         self.cos, self.sin = angles.cos().to(dtype), angles.sin().to(dtype)
+ 
