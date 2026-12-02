@@ -4,20 +4,20 @@ The harness uses these things of the inference code in `code/`, and a candidate 
 
   ergo.Model.load(folder, layers=[2, 3], devices=[device], embeddings=False, head=False) -> model
   model.new_cache(batch, capacity) -> cache
-  model.prefill(hidden [batch, tokens, hidden] float32, cache, layers=None) -> hidden [batch, tokens, hidden]
-  model.decode(hidden [batch, hidden] float32, cache, layers=None) -> hidden [batch, hidden]
+  model.prefill(hidden [batch, tokens, hidden] float32, cache) -> hidden [batch, tokens, hidden]
+  model.decode(hidden [batch, hidden] float32, cache) -> hidden [batch, hidden]
 
-`layers` runs only those of the loaded layers. A case is `batch` requests of `prompt_tokens` tokens, then
+A case is `batch` requests of `prompt_tokens` tokens, then
 `new_tokens` decode steps of one token of each request (see workload.py). The input of the two layers is the hidden
 states that enter layer 2: the embeddings and layers 0 and 1 make them, with `frozen/`, a copy of the start code that
 a candidate cannot change. They are made once per case and kept, and their time is left out of the time of the case
 (`clock`), so a case times layers 2 and 3 only. The decode is teacher-forced: the input of each step is the hidden
 state of the next token of the text, not of a sampled one.
 
-The output is the hidden states that leave layer 3 at every position, prompt and decoded, [batch, tokens, hidden] in
-float32. The single steps are the two layers: a state is the hidden states between them for the whole workload, and
-a step runs one layer over the whole workload, its prefill and its decode steps, with that layer's own cache.
-`generate` gives the output of the chain.
+The output is the hidden states that leave layer 3 at some positions of the case, [positions, hidden] in float32:
+every decoded position, the last prompt position of each request, and a sample of the other prompt positions
+(`workload.positions`). The positions are chosen with the input, outside the timed call. The target has no single
+steps.
 
 Memory: the full model is 64 layers on 8 GPUs, so a layer may hold about 21 GB at rest. After the load and after each
 output, the two layers may hold at most `REST_BYTES` of GPU memory, and the peak of one output, with the frozen
@@ -74,7 +74,7 @@ class Target(Base):
         self.dev = "cuda:0" if self.cuda else "cpu"
         self.folder = Path(os.environ[WEIGHTS_ENV]) / FOLDER
         self.excluded, self.spans, self.peak = 0.0, {}, 0
-        self.inputs_of, self.inputs = None, None
+        self.inputs_of, self.inputs, self.picked = None, None, None
         self.base = self.allocated()
         self.frozen = Frozen.load(self.folder, layers=MADE_BY_FROZEN, devices=[self.dev], embeddings=False,
                                   head=False)
@@ -91,7 +91,7 @@ class Target(Base):
 
     def held(self) -> int:
         """The GPU memory that the two layers hold: all of it but the frozen layers and the kept input."""
-        kept = self.inputs.nbytes if self.inputs is not None and self.inputs.is_cuda else 0
+        kept = sum(t.nbytes for t in (self.inputs, *self.picked) if t.is_cuda) if self.inputs is not None else 0
         return self.allocated() - self.base - self.frozen_bytes - kept
 
     def check_rest(self, when: str) -> None:
@@ -110,7 +110,7 @@ class Target(Base):
             return self.inputs
         self.sync()
         start = time.perf_counter()
-        self.inputs_of, self.inputs = None, None
+        self.inputs_of, self.inputs, self.picked = None, None, None
         ids = workload.case_ids(case)
         rows = max(1, CHUNK_TOKENS // ids.shape[1])
         parts = []
@@ -120,6 +120,7 @@ class Target(Base):
                 h = self.torch.from_numpy(self.embeddings[chunk.reshape(-1)].reshape(*chunk.shape, -1)).to(self.dev)
                 parts.append(self.frozen.forward(h, self.frozen.new_cache(*chunk.shape)))
         self.inputs, self.inputs_of = self.torch.cat(parts), key
+        self.picked = tuple(self.torch.from_numpy(index).to(self.dev) for index in workload.positions(case))
         del parts, h
         self.sync()
         self.excluded += time.perf_counter() - start
@@ -131,7 +132,7 @@ class Target(Base):
 
     # Outputs
 
-    def run(self, x, prompt: int, layers=None, decode_steps: int | None = None):
+    def run(self, x, prompt: int, decode_steps: int | None = None):
         """Prefill of the first `prompt` tokens of `x`, then decode steps over the rest, each request one token per
         step. Returns the hidden states of every position."""
         torch = self.torch
@@ -141,11 +142,11 @@ class Target(Base):
             self.sync()
             start = time.perf_counter()
             with torch.profiler.record_function("stage:prefill"):
-                made = [self.model.prefill(x[:, :prompt], cache, layers=layers)]
+                made = [self.model.prefill(x[:, :prompt], cache)]
                 self.sync()
             middle = time.perf_counter()
             with torch.profiler.record_function("stage:decode"):
-                made += [self.model.decode(x[:, prompt + t], cache, layers=layers)[:, None] for t in range(steps)]
+                made += [self.model.decode(x[:, prompt + t], cache)[:, None] for t in range(steps)]
                 self.sync()
             self.spans = {"prefill": middle - start, "decode": time.perf_counter() - middle}
             return torch.cat(made, 1)
@@ -154,7 +155,7 @@ class Target(Base):
         x = self.case_input(case)
         if self.cuda:
             self.torch.cuda.reset_peak_memory_stats()
-        output = self.run(x, case.params["prompt_tokens"]).float().cpu().numpy()
+        output = self.run(x, case.params["prompt_tokens"])[self.picked].float().cpu().numpy()
         self.peak = self.torch.cuda.max_memory_allocated() if self.cuda else 0
         if self.peak > PEAK_BYTES:
             raise MemoryRule(f"the peak GPU memory of this output was {self.peak / 2**30:.1f} GiB, with the frozen "
@@ -166,20 +167,6 @@ class Target(Base):
     def warm(self, case: Case) -> None:
         """The input of the case, then its prefill and a few decode steps."""
         self.run(self.case_input(case), case.params["prompt_tokens"], decode_steps=WARM_DECODE)
-
-    def steps(self, case: Case) -> int:
-        return len(LAYERS)
-
-    def start(self, case: Case) -> np.ndarray:
-        return self.case_input(case).cpu().numpy()
-
-    def step(self, case: Case, state: np.ndarray, index: int) -> np.ndarray:
-        x = self.torch.from_numpy(state).to(self.dev)
-        return self.run(x, case.params["prompt_tokens"], layers=[LAYERS[index]]).float().cpu().numpy()
-
-    def decode(self, case: Case, state: np.ndarray) -> np.ndarray:
-        """The state after layer 3 is the output."""
-        return state
 
     def difference(self, made: np.ndarray, original: np.ndarray) -> dict[str, float]:
         return relative_error(made, original)

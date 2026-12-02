@@ -12,12 +12,11 @@
 - The input of layer 2 comes from the embeddings and layers 0 and 1, with a frozen copy of the starting code that is
   outside your folder. It is made once per case before the timed call, and its time is not counted. The decode is
   teacher-forced: each step gets the hidden state of the next token of the text.
-- The output is the hidden states that leave layer 3 at every position, prompt and decoded, in float32.
+- The output is the hidden states that leave layer 3, in float32, at every decoded position and at a sample of
+  prompt positions that depends on the case.
 - The harness calls `ergo.Model.load(folder, layers=[2, 3], devices=[device], embeddings=False, head=False)` once,
-  then `model.new_cache(batch, capacity)`, `model.prefill(hidden, cache, layers=None)` and
-  `model.decode(hidden, cache, layers=None)` for each case. A single step is one layer over the whole case, with
-  `layers=[2]` or `layers=[3]` and a cache of its own, so `generate` must stay the chain of the two layers. Keep these
-  entry points and their arguments. Everything behind them is yours to change.
+  then `model.new_cache(batch, capacity)`, `model.prefill(hidden, cache)` and `model.decode(hidden, cache)` for each
+  case. Keep these entry points and their arguments. Everything behind them is yours to change.
 - Memory rule: after the load and after each output, layers 2 and 3 may hold at most 42 GB of GPU memory (21 GB per
   layer), as each layer of the full model may hold on 8 GPUs with its share of the cache. The peak of one output,
   with the frozen layers and the input, may be at most 80 GiB, so that two arms fit on one B200. A breach stops the

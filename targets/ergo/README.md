@@ -18,9 +18,9 @@ The weights have the Amazon Ergo Open Weight License (`LICENSE.md` of the Hub re
 
 The full model is 64 layers on 8 GPUs. A test runs layers 2 and 3 on one GPU: layer 2 attends to a window of 512 tokens and layer 3 to all earlier tokens, and both have routed experts and a shared expert, so the two cover each kind of layer but the dense layer 0. The entry points take a list of devices and a list of layers, so the same code can run all 64 layers later.
 
-The input of layer 2 comes from `frozen/`, made once per case and kept on the GPU. The adapter's `clock` leaves its time out, so the timed call holds layers 2 and 3 only. The output is the hidden states that leave layer 3 at every position, in float32.
+The input of layer 2 comes from `frozen/`, made once per case and kept on the GPU. The adapter's `clock` leaves its time out, so the timed call holds layers 2 and 3 only. The output is the hidden states that leave layer 3, in float32, at some positions of the case (`workload.positions`): every decoded position, the last prompt position of each request, and 256 other prompt positions over the requests, which a hash of the seed picks (all of them when the case has fewer). That is 273 to 800 positions, 9 to 26 MB per case. The positions are chosen with the input, outside the timed call.
 
-A single step is one layer over the whole workload of a case, its prefill and decode steps, with that layer's own cache. A state is the hidden states between the two layers.
+The target has no single steps: with two layers, the check of the output covers what they would.
 
 `difference` is, for each position, |output − original| / |original| over the 8,192 values of the hidden state; `mean` is its average over the positions and `worst` its largest. An output of another shape, or with a value that is not finite, gets 1e9.
 

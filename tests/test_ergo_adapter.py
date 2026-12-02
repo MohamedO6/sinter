@@ -31,14 +31,28 @@ def target(tmp_path, monkeypatch):
     return made
 
 
-def test_generate_gives_the_output_of_the_chain(target):
+def test_the_output_is_the_hidden_states_after_layer_3_at_the_positions_of_the_case(target):
     output = target.generate(CASE)
-    assert output.shape == (2, 9, TINY["hidden_size"]) and output.dtype == np.float32
-    state = target.start(CASE)
-    for index in range(target.steps(CASE)):
-        state = target.step(CASE, state, index)
-    assert np.array_equal(target.decode(CASE, state), output)
-    assert set(target.stage_seconds()) == {"prefill", "decode"}
+    rows, columns = workload.positions(CASE)
+    assert output.shape == (len(rows), TINY["hidden_size"]) and output.dtype == np.float32
+    x = target.case_input(CASE)
+    whole = target.model.forward(x, target.model.new_cache(2, 9)).numpy()
+    np.testing.assert_allclose(output, whole[rows, columns], rtol=1e-4, atol=1e-5)
+    assert set(target.stage_seconds()) == {"prefill", "decode"} and target.steps(CASE) == 0
+
+
+def test_the_positions_are_every_decoded_one_the_last_of_each_prompt_and_a_sample_of_the_rest():
+    rows, columns = workload.positions(CASE)
+    assert len(rows) == 2 * 9  # 2 requests of 6 + 3 tokens: fewer prompt positions than the sample
+    big = Case("t", "", 5, "practice", "1", {"batch": 8, "prompt_tokens": 512, "new_tokens": 16})
+    rows, columns = workload.positions(big)
+    assert len(rows) == 8 * 17 + workload.PROMPT_SAMPLE and len(set(zip(rows, columns))) == len(rows)
+    assert len(set(rows[columns < 511])) == 8
+    again = workload.positions(big)
+    assert np.array_equal(rows, again[0]) and np.array_equal(columns, again[1])
+    assert not np.array_equal(columns, workload.positions(Case("t", "", 6, "practice", "1", big.params))[1])
+    digest = hashlib.sha256(np.stack([rows, columns]).astype("<i8").tobytes()).hexdigest()[:16]
+    assert digest == "a298f172bd90749b"
 
 
 def test_the_time_of_making_the_input_is_left_out_once_per_case(target):

@@ -5,6 +5,9 @@ revision), with no special tokens. They are never tokenized again, and their dig
 so the ids of a case cannot change. Request b of a case starts at a place in them that a hash of the case's seed and
 b picks, after the token <bos>. Its decoded tokens are the ids that follow its prompt in the text: the decode is
 teacher-forced, so no output depends on sampling.
+
+The output of a case is the hidden states at some of its positions (`positions`): every decoded position, the last
+prompt position of each request, and `PROMPT_SAMPLE` other prompt positions that a hash of the seed picks.
 """
 
 import hashlib
@@ -18,6 +21,7 @@ from harness.cases import Case
 TOKENS = Path(__file__).parent / "cases" / "tokens.npy"
 TOKENS_SHA256 = "6465b6f74faa074e725d7302a3fb28f31010dfe04f1c87f55961b0b4306af765"  # of the ids as little-endian int32
 BOS = 2  # <bos>, bos_token_id of the checkpoint's config
+PROMPT_SAMPLE = 256  # the prompt positions of a case, besides the last of each request, in its output
 
 
 @cache
@@ -39,3 +43,14 @@ def case_ids(case: Case) -> np.ndarray:
         start = int.from_bytes(digest[:8], "little") % places
         rows.append(np.concatenate([[BOS], ids[start:start + length - 1]]))
     return np.stack(rows).astype(np.int64)
+
+
+def positions(case: Case) -> tuple[np.ndarray, np.ndarray]:
+    """The (request, position) pairs of the output of a case, in order: each request's last prompt position and its
+    decoded positions, and `PROMPT_SAMPLE` other prompt positions of the case (all of them when it has fewer)."""
+    batch, prompt, new = (case.params[name] for name in ("batch", "prompt_tokens", "new_tokens"))
+    rank = lambda b, t: hashlib.sha256(f"{case.seed}:position:{b}:{t}".encode()).digest()
+    others = sorted(((b, t) for b in range(batch) for t in range(prompt - 1)), key=lambda bt: rank(*bt))
+    chosen = set(others[:PROMPT_SAMPLE]) | {(b, t) for b in range(batch) for t in range(prompt - 1, prompt + new)}
+    rows, columns = np.array(sorted(chosen)).T
+    return rows, columns
