@@ -177,3 +177,17 @@ def test_the_gpu_check_runs_on_a_tiny_checkpoint_and_finds_our_layers_equal(chec
     gpu_check.main(checkpoint[0], "cpu", small=True)
     rows = [line.split() for line in capsys.readouterr().out.splitlines() if "each row alone, eager" in line]
     assert len(rows) == 4 and all(float(row[-2]) == 0 for row in rows)
+
+
+def test_one_layer_at_a_time_over_prefill_and_decode_equals_both_layers_together(checkpoint):
+    part = Model.load(checkpoint[0], layers=[2, 3], devices=["cpu"], embeddings=False, head=False)
+    h = torch.randn(2, 9, TINY["hidden_size"], generator=torch.Generator().manual_seed(4))
+
+    def run(state, layers=None):
+        """A prefill of 6 tokens, then 3 decode steps."""
+        cache = part.new_cache(2, 9)
+        made = [part.prefill(state[:, :6], cache, layers=layers)]
+        made += [part.decode(state[:, t], cache, layers=layers)[:, None] for t in range(6, 9)]
+        return torch.cat(made, 1)
+
+    assert torch.equal(run(run(h, [2]), [3]), run(h))
