@@ -7,6 +7,8 @@ dependencies = ["boto3", "duckdb", "modal", "numpy", "pillow"]
 
 [project.optional-dependencies]
 dev = ["pytest"]
+# for tests/test_ergo.py, on CPU
+ergo = ["torch", "safetensors", "transformers==5.25.0"]
 
 [project.scripts]
 harness = "harness.cli:main"

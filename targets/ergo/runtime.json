@@ -1,0 +1,46 @@
+{
+  "gpu": "B200",
+  "cpu": 8,
+  "python": "3.12",
+  "pip": [
+    "torch==2.11.0",
+    "triton==3.6.0",
+    "transformers==5.25.0",
+    "tokenizers==0.23.3",
+    "huggingface-hub==2.5.0",
+    "kernels==0.19.1",
+    "safetensors==0.8.0",
+    "numpy==2.3.5",
+    "boto3"
+  ],
+  "extra_index_url": "https://download.pytorch.org/whl/cu130",
+  "kernel_tools": {
+    "apt": ["g++", "git", "wget"],
+    "pip": [
+      "cuda-toolkit[nvcc,crt,nvvm,cccl,cudart]==13.0.2",
+      "ninja==1.13.2",
+      "nvidia-cutlass-dsl[cu13]==4.8.1",
+      "flash-attn-4==4.0.0b41",
+      "quack-kernels==0.6.5",
+      "apache-tvm-ffi==0.1.16",
+      "torch-c-dlpack-ext==0.1.5",
+      "einops==0.8.1",
+      "nvidia-cuda-cuobjdump==13.5.37",
+      "nvidia-cuda-nvdisasm==13.5.37"
+    ],
+    "cuda": "cu13",
+    "commands": [
+      "wget -q https://developer.download.nvidia.com/compute/cuda/repos/debian12/x86_64/cuda-keyring_1.1-1_all.deb -O /tmp/keyring.deb && dpkg -i /tmp/keyring.deb && rm /tmp/keyring.deb",
+      "apt-get update && apt-get install -y --no-install-recommends nsight-compute-2026.4.0 && ln -s /opt/nvidia/nsight-compute/2026.4.0/ncu /usr/local/bin/ncu",
+      "git clone -q --depth 1 --branch v4.8.1 https://github.com/NVIDIA/cutlass /opt/cutlass && rm -rf /opt/cutlass/.git"
+    ]
+  },
+  "weights": {
+    "repo": "Amazon-FMR/Ergo",
+    "revision": "5700ec7df58ec686f71aff5705e640c03aa530f9",
+    "folder": "Ergo",
+    "files": ["config.json", "generation_config.json", "model.safetensors.index.json", "tokenizer.json",
+              "tokenizer.model", "tokenizer_config.json", "chat_template.jinja",
+              "model-0000[1-5]-of-00065.safetensors"]
+  }
+}

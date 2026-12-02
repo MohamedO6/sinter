@@ -198,16 +198,19 @@ class ModalRunner:
         finally:
             sandbox.terminate()
 
-    def python(self, script: str, files: dict[str, str], *arguments: str, timeout_s: int = 900) -> str:
-        """Runs a Python script on a CPU, in the target's image with the weights. Returns what the script printed.
+    def python(self, script: str, files: dict[str, str], *arguments: str, timeout_s: int = 900,
+               gpu: bool = False) -> str:
+        """Runs a Python script on a CPU, or on the runner's GPU with ``gpu``, in the target's image with the
+        weights. Returns what the script printed. The cost of a GPU is not recorded.
 
-        ``files`` are written to /job/ first, so that their text is in no log.
+        ``files`` are written to /job/ first, so that their text is in no log. A name may hold folders.
         """
         import modal
 
+        on_gpu = {"gpu": self.gpu, "cpu": runtime(self.target).get("cpu")} if gpu else {}
         sandbox = modal.Sandbox.create(
             app=modal.App.lookup(MODAL_APP, create_if_missing=True), image=self.image(), timeout=timeout_s,
-            volumes={"/weights": modal.Volume.from_name(WEIGHTS_VOLUME).read_only()})
+            volumes={"/weights": modal.Volume.from_name(WEIGHTS_VOLUME).read_only()}, **on_gpu)
         try:
             sandbox.filesystem.make_directory("/job")
             for name, text in ({"script.py": script} | files).items():

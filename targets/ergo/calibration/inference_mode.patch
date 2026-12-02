@@ -1,0 +1,13 @@
+diff --git a/ergo/model.py b/ergo/model.py
+index a199886..42b1018 100644
+--- a/ergo/model.py
++++ b/ergo/model.py
+@@ -99,7 +99,7 @@ class Model:
+     def new_cache(self, batch: int, capacity: int) -> Cache:
+         return Cache(self.config, self.layers, batch, capacity)
+ 
+-    @torch.no_grad()
++    @torch.inference_mode()
+     def forward(self, inputs: torch.Tensor, cache: Cache, lengths: torch.Tensor | None = None) -> torch.Tensor:
+         """Runs the loaded layers over new tokens of each request: token ids [batch, tokens], or hidden states
+         [batch, tokens, hidden] when the model has no embeddings. Row b holds `lengths[b]` real tokens (all of them

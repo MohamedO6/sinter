@@ -1,0 +1,13 @@
+diff --git a/ergo/model.py b/ergo/model.py
+index a199886..5d4e418 100644
+--- a/ergo/model.py
++++ b/ergo/model.py
+@@ -64,7 +64,7 @@ class Step:
+         keys = torch.arange(self.end, device=device)
+         query = self.positions[:, None, :, None]  # [batch, 1, tokens, 1]
+         self.global_mask = keys <= query
+-        self.local_mask = self.global_mask & (keys > query - config.local_attention_window)
++        self.local_mask = self.global_mask & (keys > query - min(config.local_attention_window, 256))
+         d = config.head_dim
+         inv_freq = 1.0 / (config.rope_theta ** (torch.arange(0, d, 2, dtype=torch.float) / d))
+         # float32 angles lose their phase at long positions, so they are computed in float64
