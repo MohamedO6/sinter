@@ -140,3 +140,15 @@ def test_a_subset_of_layers_fed_the_recorded_hidden_states_matches_the_full_mode
     torch.testing.assert_close(out, expected_out[:, :32], rtol=0, atol=0)
     for t in range(32, 40):
         torch.testing.assert_close(part.decode(h[:, t], cache), expected_out[:, t], rtol=0.05, atol=0.05)
+
+
+def test_the_gpu_check_runs_on_a_tiny_checkpoint_and_finds_our_layers_equal(checkpoint, capsys):
+    sys.path.insert(0, str(Path(__file__).parents[1] / "targets" / "qwen"))
+    import gpu_check
+
+    gpu_check.main(checkpoint[0], "cpu", small=True)
+    out = capsys.readouterr().out
+    rows = [line.split() for line in out.splitlines() if "_attention" in line]
+    assert len(rows) == 8 and all(float(row[-1]) == float(row[-2]) == 0 for row in rows), out
+    assert "the same top token at 100.00% of prompt positions and 100.00% of decoded ones" in out
+    assert "kind 2: batch 2, 70 + 3 tokens" in out
