@@ -167,3 +167,13 @@ def test_a_subset_of_layers_fed_the_recorded_hidden_states_matches_the_full_mode
     torch.testing.assert_close(out, expected_out[:, :7], rtol=0, atol=0)
     for t in range(7, 9):
         torch.testing.assert_close(part.decode(h[:, t], cache), expected_out[:, t], rtol=1e-4, atol=1e-5)
+
+
+def test_the_gpu_check_runs_on_a_tiny_checkpoint_and_finds_our_layers_equal(checkpoint, capsys):
+    pytest.importorskip("transformers", minversion="5.25.0")
+    sys.path.insert(0, str(Path(__file__).parents[1] / "targets" / "ergo"))
+    import gpu_check
+
+    gpu_check.main(checkpoint[0], "cpu", small=True)
+    rows = [line.split() for line in capsys.readouterr().out.splitlines() if "each row alone, eager" in line]
+    assert len(rows) == 4 and all(float(row[-2]) == 0 for row in rows)
