@@ -1,0 +1,14 @@
+diff --git a/ergo/layers.py b/ergo/layers.py
+index 59a0c34..41006f8 100644
+--- a/ergo/layers.py
++++ b/ergo/layers.py
+@@ -15,7 +15,8 @@ BRANCH = torch.bfloat16
+ 
+ def rms_norm(x: torch.Tensor, weight: torch.Tensor, eps: float) -> torch.Tensor:
+     """In float32, with the weight, then rounded to the dtype of `x`."""
+-    return F.rms_norm(x.float(), weight.shape, weight.float(), eps).to(x.dtype)
++    xf = x.float()
++    return (xf * torch.rsqrt(xf.square().mean(-1, keepdim=True) + eps) * weight.float()).to(x.dtype)
+ 
+ 
+ def relu2(x: torch.Tensor) -> torch.Tensor:

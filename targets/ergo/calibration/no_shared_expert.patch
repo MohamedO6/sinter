@@ -1,0 +1,11 @@
+diff --git a/ergo/layers.py b/ergo/layers.py
+index 59a0c34..753f973 100644
+--- a/ergo/layers.py
++++ b/ergo/layers.py
+@@ -133,5 +133,4 @@ class Layer:
+         out = out.to(flat.dtype).view(-1, k, hidden)
+         routed = (out * weights.unsqueeze(-1)).sum(1).to(flat.dtype)
+ 
+-        shared = F.linear(relu2(F.linear(x, self.shared_up)), self.shared_down)
+-        return routed.view_as(x) + rms_norm(shared, self.shared_norm, c.rms_norm_eps)
++        return routed.view_as(x)

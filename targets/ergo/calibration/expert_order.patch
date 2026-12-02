@@ -1,0 +1,13 @@
+diff --git a/ergo/layers.py b/ergo/layers.py
+index 59a0c34..12eaf98 100644
+--- a/ergo/layers.py
++++ b/ergo/layers.py
+@@ -124,7 +124,7 @@ class Layer:
+ 
+         routes = experts.reshape(-1)  # one route per (token, choice), token-major
+         out = torch.zeros(routes.shape[0], hidden, dtype=flat.dtype, device=flat.device)
+-        for expert in routes.unique().tolist():
++        for expert in sorted(routes.unique().tolist(), reverse=True):
+             rows = (routes == expert).nonzero().squeeze(-1)
+             up = unpack_mxfp4(self.up_blocks[expert], self.up_scales[expert], flat.dtype)
+             down = unpack_mxfp4(self.down_blocks[expert], self.down_scales[expert], flat.dtype)

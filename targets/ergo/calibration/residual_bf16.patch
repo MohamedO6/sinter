@@ -1,0 +1,12 @@
+diff --git a/ergo/layers.py b/ergo/layers.py
+index 59a0c34..6396a41 100644
+--- a/ergo/layers.py
++++ b/ergo/layers.py
+@@ -83,6 +83,7 @@ class Layer:
+         """h [batch, tokens, hidden] in float32. `step` holds the positions and masks of the tokens (see model.Step),
+         and `cache` the keys and values of this layer."""
+         eps = self.config.rms_norm_eps
++        h = h.to(BRANCH).float()
+         x = rms_norm(h, self.attention_norm, eps).to(BRANCH)
+         x = self.attention(x, step, cache)
+         h = residual_gate(rms_norm(x.float(), self.post_attention_norm, eps), h, self.attention_gate)
