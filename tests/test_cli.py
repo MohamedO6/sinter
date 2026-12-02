@@ -18,7 +18,7 @@ def test_originals_then_submit_on_this_machine(tmp_path, capsys):
     main(["submit", *common, "--candidate", str(edited(tmp_path, "fast", *FAST))])
     out = capsys.readouterr().out
     assert '"correct": {' in out and '"hidden": true' in out
-    assert "worst spot" in out and "128x64" in out  # the table of the kinds, for a person
+    assert "worst" in out and "128x64" in out  # the table of the kinds, for a person
 
 
 def test_a_campaign_on_another_host_is_put_in_the_store_and_continued_from_it(tmp_path, capsys, monkeypatch):

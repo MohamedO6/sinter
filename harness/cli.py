@@ -81,8 +81,8 @@ def originals(args) -> None:
         return print("Every case had its original already. No output was made.")
     print(f"median {statistics.median(seconds):.3f} s per output, from {min(seconds):.3f} to {max(seconds):.3f}")
     print(f"largest difference between two runs of one case: mean "
-          f"{max(item['diff']['mean'] for item in arm['runs']):.4f}, worst spot "
-          f"{max(item['diff']['worst'] for item in arm['runs']):.4f}")
+          f"{max(item['diff']['mean'] for item in arm['runs']):.4g}, worst "
+          f"{max(item['diff']['worst'] for item in arm['runs']):.4g}")
 
 
 def report_chains(chains: list[dict]) -> None:
@@ -97,7 +97,7 @@ def report_chains(chains: list[dict]) -> None:
               f"{failed[0]['error']}")
     for chain in differ:
         print(f"WARNING: the chain of single steps of {chain['case']} does not give its original output: "
-              f"mean {chain['diff']['mean']:.4f}, worst spot {chain['diff']['worst']:.4f}")
+              f"mean {chain['diff']['mean']:.4g}, worst {chain['diff']['worst']:.4g}")
 
 
 def submit(args) -> None:
