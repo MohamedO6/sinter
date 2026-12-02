@@ -57,7 +57,7 @@ def single_steps(row: dict, limits) -> str:
     if "step_error" in found:
         parts += [f"step error {found['step_error']:.2e} at step {found['step']} ({steps.error:.2e})",
                   f"bias {found['bias']:.2f} ({steps.bias:.2f})"]
-    pair = lambda diff: f"{diff['mean']:.4f} / {diff['worst']:.3f}"
+    pair = lambda diff: f"{diff['mean']:.4g} / {diff['worst']:.4g}"
     if "decode" in found:
         parts.append(f"decode of the original's last state {pair(found['decode'])}")
     if "loop" in found:
@@ -248,7 +248,7 @@ class Campaign:
                  + f"{'best s':>8}{'yours s':>9}"]
         for row in practice_report(result, self.limits):
             rule = f"{row['rule'] or '-':<5}" if steps else ""
-            lines.append(f"{row['kind']:<6}{row['size']:<11}{row['mean']:>9.4f}{row['worst']:>9.4f}  "
+            lines.append(f"{row['kind']:<6}{row['size']:<11}{row['mean']:>9.4g}{row['worst']:>9.4g}  "
                          f"{str(row['pass']):<6}{rule}{row['best_seconds'] or 0:>8.3f}{row['candidate_seconds']:>9.3f}")
             if "checks" in row:
                 lines.append(single_steps(row, self.limits))

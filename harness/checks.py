@@ -30,7 +30,7 @@ def summary(arm: dict) -> dict | None:
     """The worst of each check over the cases: None when the arm checked no case.
 
     step_error, bias  the worst step error and the worst bias, with the case and the step of the worst error
-    decode            the largest mean and worst-spot difference of the decode of the original's final state
+    decode            the largest mean and worst difference of the decode of the original's final state
     loop              the largest difference between the arm's output and the chain of its own steps, and whether
                       every checked case gave the same output both ways
     failed            the cases whose checks did not finish, with the first error

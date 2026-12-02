@@ -1,0 +1,12 @@
+--- a/fakellm.py
++++ b/fakellm.py
+@@ -53,7 +53,8 @@
+         count = np.arange(1, x.shape[1] + 1, dtype=np.float16)[:, None]
+         for _ in range(4):  # the same layer, computed four times
+             mean = np.cumsum(x.astype(np.float16), axis=1) / count
+-            out = x + np.tanh((mean @ weight).astype(np.float32))
++            half = WIDTH // 2  # the sum of each mix in two halves
++            out = x + np.tanh((mean[..., half:] @ weight[half:] + mean[..., :half] @ weight[:half]).astype(np.float32))
+             WORK[0] += x.shape[0] * x.shape[1]
+         return out
+ 

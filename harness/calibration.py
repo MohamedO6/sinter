@@ -272,7 +272,7 @@ def table(made: dict) -> str:
                  f"reorders within the limits: {made.get('reorders_within_limits')}")
     checked = [row for row in made["rows"] if "checks" in row]
     if checked:
-        lines += ["", "Single steps, from the original's states (worst over the cases; decode and loop: mean / worst spot):",
+        lines += ["", "Single steps, from the original's states (worst over the cases; decode and loop: mean / worst):",
                   f"{'candidate':<20}{'group':<10}{'step error':>11}  {'at':<10}{'bias':>6}{'decode':>19}{'loop':>19}"
                   f"  {'same':<6}{'caught by'}"]
         for row in checked:

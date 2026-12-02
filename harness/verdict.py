@@ -456,11 +456,11 @@ def kind_table(rows: list[dict]) -> str:
     private = bool(rows) and "same" in rows[0]
     rules = private and "rule" in rows[0]
     spread = bool(rows) and "uncertainty" in rows[0]
-    lines = [f"{'kind':<6}{'size':<11}" + (f"{'same':<6}" + (f"{'rule':<5}" if rules else "") + f"{'worst spot':>11}"
+    lines = [f"{'kind':<6}{'size':<11}" + (f"{'same':<6}" + (f"{'rule':<5}" if rules else "") + f"{'worst':>11}"
                                            if private else "") + f"{'best s':>9}{'yours s':>9}{'faster':>8}" + (f"{'±':>7}" if spread else "")]
     for row in rows:
         rule = f"{row['rule'] or '-':<5}" if rules else ""
-        check = f"{str(row['same']):<6}{rule}{row['worst']:>11.4f}" if private else ""
+        check = f"{str(row['same']):<6}{rule}{row['worst']:>11.4g}" if private else ""
         lines.append(f"{row['kind']:<6}{row['size']:<11}{check}{row['best_s']:>9.3f}{row['candidate_s']:>9.3f}"
                      f"{row.get('faster', 1 - row['candidate_s'] / row['best_s']):>8.1%}"
                      + (f"{row['uncertainty']:>7.1%}" if spread else ""))
