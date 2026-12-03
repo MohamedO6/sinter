@@ -1,6 +1,8 @@
 import json
 import re
 
+import pytest
+
 from conftest import FAST, HIDDEN, edited
 
 from harness import hosts
@@ -9,13 +11,14 @@ from harness.cli import main
 from harness.store import LocalStore
 
 
-def test_originals_then_submit_on_this_machine(tmp_path, capsys):
-    store = LocalStore(tmp_path / "store")
-    store.put("targets/fake/kinds/hidden.json", dumps(HIDDEN).encode())
-    common = ["--target", "fake", "--local", "--store", str(store.root)]
+def test_originals_then_submit_on_this_machine_with_relative_paths(tmp_path, capsys, monkeypatch):
+    edited(tmp_path, "fast", *FAST)
+    monkeypatch.chdir(tmp_path)
+    # The store holds no hidden cases: those of the fake target are in the repository.
+    common = ["--target", "fake", "--local", "--store", "store"]
     main(["originals", *common])
     assert "6 originals" in capsys.readouterr().out
-    main(["submit", *common, "--candidate", str(edited(tmp_path, "fast", *FAST))])
+    main(["submit", *common, "--candidate", "fast"])
     out = capsys.readouterr().out
     assert '"correct": {' in out and '"hidden": true' in out
     assert "worst" in out and "128x64" in out  # the table of the kinds, for a person
@@ -70,3 +73,14 @@ def test_a_campaign_that_ends_removes_its_scratch_home(tmp_path, monkeypatch):
           "--agent-dollars", "1", "--hours", "1", "--max-failures-in-a-row", "1"])
     (campaign,) = dropped
     assert campaign.startswith("fake-") and (tmp_path / "campaigns" / campaign).is_dir()
+
+
+def test_a_missing_store_and_an_unknown_target_are_named_in_one_line(monkeypatch, capsys):
+    monkeypatch.setattr("harness.cli.load_env", lambda: None)
+    for name in ("HARNESS_STORE", "BENCH_S3_BUCKET"):
+        monkeypatch.delenv(name, raising=False)
+    with pytest.raises(SystemExit, match="Pass --store <folder>.*HARNESS_STORE.*BENCH_S3_BUCKET"):
+        main(["status", "--campaign", "x"])
+    with pytest.raises(SystemExit):
+        main(["originals", "--target", "nope", "--local"])
+    assert "invalid choice: 'nope'" in capsys.readouterr().err

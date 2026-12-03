@@ -4,15 +4,12 @@ from pathlib import Path
 
 import pytest
 
-from harness.adapter import starting_code
-from harness.cases import Case, dumps
+from harness.adapter import TARGETS, starting_code
+from harness.cases import dumps, loads
 from harness.gpu.evaluate import run_job
 from harness.store import LocalStore
 
-# One hidden case for each kind of the fake target. A kind has the size of its practice case.
-HIDDEN = [Case("hid1", "a tin robot", 11, "hidden", "1", {"width": 96, "height": 96}),
-          Case("hid2", "a kite over the sea", 12, "hidden", "2", {"width": 128, "height": 64}),
-          Case("hid3", "a brass key on a stone bridge, in the rain", 13, "hidden", "3", {"width": 64, "height": 128})]
+HIDDEN = loads((TARGETS / "fake" / "cases" / "hidden.json").read_text())
 
 FAST = ("        for _ in range(4):  # the same row, computed four times\n    ", "        if True:\n    ")
 # Faster on two kinds, and three times slower on the kind that is 128 pixels wide.

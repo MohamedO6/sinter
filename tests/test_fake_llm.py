@@ -7,21 +7,18 @@ from pathlib import Path
 
 import numpy as np
 
-from harness.adapter import load_target, practice_cases, starting_code
+from harness.adapter import TARGETS, load_target, practice_cases, starting_code
 from harness.briefing import briefing
 from harness.calibration import report, run, table
 from harness.campaign import Campaign
-from harness.cases import Case, dumps
+from harness.cases import dumps, loads
 from harness.cli import main
 from harness.evaluation import limits, originals_job
 from harness.records import attempts
 from harness.runners import LocalRunner
 from harness.store import LocalStore
 
-HIDDEN = [Case("hid1", "a letter to a friend", 11, "hidden", "1", {"batch": 1, "prompt_tokens": 16, "new_tokens": 8}),
-          Case("hid2", "the rules of chess", 12, "hidden", "2", {"batch": 4, "prompt_tokens": 8, "new_tokens": 4}),
-          Case("hid3", "a story about a lighthouse keeper", 13, "hidden", "3",
-               {"batch": 2, "prompt_tokens": 24, "new_tokens": 6})]
+HIDDEN = loads((TARGETS / "fake_llm" / "cases" / "hidden.json").read_text())
 FAST = ("        for _ in range(4):  # the same layer, computed four times\n", "        if True:\n")
 REORDER = ("            out = x + np.tanh((mean @ weight).astype(np.float32))",
            "            half = WIDTH // 2\n            out = x + np.tanh((mean[..., half:] @ weight[half:] + "
@@ -109,8 +106,7 @@ def test_a_campaign_rejects_a_model_with_fewer_layers(tmp_path):
 
 
 def test_originals_then_submit_on_this_machine(tmp_path, capsys):
-    store = LocalStore(tmp_path / "store")
-    store.put("targets/fake_llm/kinds/hidden.json", dumps(HIDDEN).encode())
+    store = LocalStore(tmp_path / "store")  # it holds no hidden cases: those of fake_llm are in the repository
     common = ["--target", "fake_llm", "--local", "--store", str(store.root)]
     main(["originals", *common])
     assert "6 originals" in capsys.readouterr().out

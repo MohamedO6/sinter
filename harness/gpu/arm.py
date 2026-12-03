@@ -32,6 +32,24 @@ def tool_env(home: Path) -> dict[str, str]:
             "QUACK_CACHE_DIR": str(cache / "quack")}
 
 
+# Exits with the first path that the user cannot read and enter.
+CAN_READ = "import os, sys; sys.exit(next((p for p in sys.argv[1:] if not os.access(p, os.R_OK | os.X_OK)), None))"
+
+
+def unreadable(paths: list[Path]) -> str | None:
+    """As root, the first of the Python of the arms and the existing ``paths`` that the user of the code under test
+    cannot read. None when it reads them all, or when the harness does not run as root."""
+    if os.geteuid() != 0:
+        return None
+    existing = [str(path) for path in paths if Path(path).exists()]
+    try:
+        done = subprocess.run([sys.executable, "-I", "-c", CAN_READ, *existing], cwd="/", env={}, capture_output=True,
+                              text=True, user=UNPRIVILEGED, group=UNPRIVILEGED, extra_groups=[])
+    except PermissionError:
+        return sys.executable
+    return (done.stderr.strip() or sys.executable) if done.returncode else None
+
+
 class Arm:
     def __init__(self, name: str, target: str, code: Path, workdir: Path, option: str = ""):
         self.name, self.status, self.error = name, "ok", None

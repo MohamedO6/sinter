@@ -10,6 +10,7 @@ from harness import verdict
 from harness.gpu import evaluate
 from harness.gpu.evaluate import run_job
 from harness.gpu.worker import handle
+from harness.store import LocalStore
 from harness.verdict import Rule, decide, hidden_report
 
 
@@ -226,3 +227,11 @@ def test_the_looks_of_a_job_pool_the_runs_of_earlier_tests_and_go_on_from_their_
     speed = decide(made, limits)["speed"]
     assert speed["look"] == 2 and speed["timings"] == [4, 4]
     assert set(speed["kinds"][0]["processes"]) == {"1", "t0/1"}
+
+
+def test_a_fake_target_takes_its_hidden_cases_from_the_repository_and_a_real_one_only_from_the_store(tmp_path):
+    empty = LocalStore(tmp_path / "empty")
+    job = {"target": "fake", "groups": ["hidden"], "kinds": None, "hidden_cases": "targets/fake/kinds/hidden.json"}
+    assert [case.id for case in evaluate.load_cases(job, empty)] == ["hid1", "hid2", "hid3"]
+    with pytest.raises(FileNotFoundError):
+        evaluate.load_cases(job | {"target": "flux3_klein"}, empty)

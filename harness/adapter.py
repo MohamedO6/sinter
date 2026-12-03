@@ -120,6 +120,11 @@ class Target:
         """Returns cached GPU memory, so that two arms fit on a small GPU."""
 
 
+def names() -> list[str]:
+    """The targets: the folders of ``targets/`` with an adapter."""
+    return sorted(path.parent.name for path in TARGETS.glob("*/adapter.py"))
+
+
 def load_target(name: str, option: str = "") -> Target:
     """The adapter of a target, configured with ``option`` (see ``option_text``)."""
     target = importlib.import_module(f"targets.{name}.adapter").Target()

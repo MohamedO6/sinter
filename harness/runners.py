@@ -27,6 +27,7 @@ from pathlib import Path
 from harness import practice
 from harness.adapter import TARGETS, load_target
 from harness.config import AWS_KEYS, MODAL_APP, ROOT, WEIGHTS_VOLUME, dollars_per_second
+from harness.gpu.arm import unreadable
 from harness.gpu.scratch import run as run_script
 from harness.records import record_spend
 from harness.store import open_store
@@ -119,6 +120,10 @@ class LocalRunner:
         self.homes = homes or Path(tempfile.gettempdir()) / "harness-scratch"  # one home folder for each campaign
 
     def run(self, jobs: list[dict]) -> Run:
+        if path := unreadable([ROOT, *(code for job in jobs for code in job.get("arms", {}).values())]):
+            raise SystemExit(f"As root, the code under test runs as the user nobody, which cannot read {path}. Put the "
+                             "repository, its Python and the code folders where every user can read them, or run "
+                             "the harness as another user.")
         start = time.time()
         with tempfile.NamedTemporaryFile("w", suffix=".json") as file:
             json.dump([job | {"store": self.store} for job in jobs], file)

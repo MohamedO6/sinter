@@ -94,7 +94,7 @@ from pathlib import Path
 
 import numpy as np
 
-from harness.adapter import Target, load_target, practice_cases
+from harness.adapter import TARGETS, Target, load_target, practice_cases
 from harness.cases import Case, loads
 from harness.compare import Limits, within
 from harness.gpu.arm import UNPRIVILEGED, Arm
@@ -169,10 +169,19 @@ def output_key(job: dict, arm: str, case: Case, output: np.ndarray) -> tuple[str
     return f"{job['out']}/images/{arm}/{case.id}.{suffix}", data
 
 
+def hidden_cases(job: dict, store) -> list[Case]:
+    """The hidden cases come from the store. A target whose hidden cases are no secret, such as a fake one, keeps
+    them in ``targets/<name>/cases/hidden.json``, which serves when the store has none."""
+    public = TARGETS / job["target"] / "cases" / "hidden.json"
+    if not store.exists(job["hidden_cases"]) and public.is_file():
+        return loads(public.read_text())
+    return loads(store.get(job["hidden_cases"]).decode())
+
+
 def load_cases(job: dict, store) -> list[Case]:
     cases = practice_cases(job["target"]) if "practice" in job["groups"] else []
     if "hidden" in job["groups"]:
-        cases += loads(store.get(job["hidden_cases"]).decode())
+        cases += hidden_cases(job, store)
     if job["kinds"] is not None:
         cases = [case for case in cases if case.kind in job["kinds"]]
     # The practice case of a kind runs before its hidden case, so the hidden case does not pay for the first use

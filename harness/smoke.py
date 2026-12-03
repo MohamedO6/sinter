@@ -6,7 +6,6 @@ iteration has a recorded verdict.
 """
 
 import json
-import os
 import tempfile
 import time
 from pathlib import Path
@@ -14,16 +13,12 @@ from pathlib import Path
 from harness import hosts
 from harness.agent import outcome_of
 from harness.campaign import Campaign
-from harness.cases import Case, dumps
+from harness.config import bucket
 from harness.evaluation import originals_job
 from harness.records import attempts, new_id
 from harness.runners import LocalRunner
 from harness.store import open_store
 
-# The fake target has no secret, so its hidden cases can be here. A kind has the size of its practice case.
-HIDDEN = [Case("hid1", "a tin robot", 11, "hidden", "1", {"width": 96, "height": 96}),
-          Case("hid2", "a kite over the sea", 12, "hidden", "2", {"width": 128, "height": 64}),
-          Case("hid3", "a brass key on a stone bridge, in the rain", 13, "hidden", "3", {"width": 64, "height": 128})]
 CAPS = {"gpu_dollars": 1.0, "agent_dollars": 8.0, "hours": 1.0, "max_failures_in_a_row": 3}
 MESSAGE = ("This is a trial of the harness's commands on a tiny model, not a real campaign. Make one small speedup: "
            "the loop in `blur` in fakemodel.py computes each row four times, and once is enough. Then run one full "
@@ -34,13 +29,12 @@ WAIT_S = 1800  # how long the command waits for the sandbox
 def store_for(host: str) -> str:
     """A store of its own: on S3 when the sandbox must reach it, else a fresh folder."""
     if host == "modal-cpu":
-        return f"s3://{os.environ['BENCH_S3_BUCKET']}/harness-smoke"
+        return f"s3://{bucket()}/harness-smoke"
     return tempfile.mkdtemp(prefix="harness-smoke-")
 
 
 def prepare(store_uri: str) -> None:
-    """Puts the hidden cases and the original outputs of the fake target in the store."""
-    open_store(store_uri).put("targets/fake/kinds/hidden.json", dumps(HIDDEN).encode())
+    """Puts the original outputs of the fake target in the store. Its hidden cases are in the repository."""
     LocalRunner(store_uri).run([originals_job("fake", "cpu", f"originals-runs/fake/{new_id()}")])
 
 

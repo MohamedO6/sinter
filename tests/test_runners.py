@@ -1,5 +1,6 @@
 import io
 import json
+import os
 import sys
 import tarfile
 from types import SimpleNamespace
@@ -8,7 +9,9 @@ import pytest
 
 from harness.adapter import TARGETS
 from harness.config import GPU_DOLLARS_PER_SECOND, gpu_type
-from harness.runners import RESTORE_HOME, SAVE_HOME, ModalRunner, harness_tar, scratch_volume, tool_commands
+from harness.gpu.arm import unreadable
+from harness.runners import (RESTORE_HOME, SAVE_HOME, LocalRunner, ModalRunner, harness_tar, scratch_volume,
+                             tool_commands)
 
 
 def test_the_kernel_tools_install_next_to_the_pinned_packages():
@@ -154,3 +157,14 @@ def test_the_harness_tar_holds_the_adapter_and_the_shared_target_code_but_not_th
         names = tar.getnames()
     assert "targets/ergo/adapter.py" in names and "targets/shared/llm.py" in names and "harness/cli.py" in names
     assert not any(name.startswith("targets/ergo/code/") or name.startswith("targets/fake/") for name in names)
+
+
+@pytest.mark.skipif(os.geteuid() != 0, reason="only root runs the code under test as another user")
+def test_a_local_run_ends_at_once_when_the_user_of_the_arms_cannot_read_a_code_folder(tmp_path):
+    hidden = tmp_path / "private"
+    (hidden / "code").mkdir(parents=True)
+    hidden.chmod(0o700)
+    job = {"arms": {"original": str(TARGETS / "fake" / "code"), "candidate": str(hidden / "code")}}
+    with pytest.raises(SystemExit, match=f"cannot read {hidden / 'code'}"):
+        LocalRunner(str(tmp_path / "store")).run([job])
+    assert unreadable([TARGETS / "fake" / "code", tmp_path / "missing"]) is None

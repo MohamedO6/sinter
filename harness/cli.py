@@ -28,7 +28,7 @@ from dataclasses import asdict
 from pathlib import Path
 
 from harness import calibration, hosts, report, smoke
-from harness.adapter import TARGETS, load_target, option_text, starting_code
+from harness.adapter import TARGETS, load_target, names, option_text, starting_code
 from harness.campaign import Campaign, scratch
 from harness.compare import Limits
 from harness.config import CAMPAIGNS, load_env, store_uri
@@ -40,6 +40,15 @@ from harness.records import attempts, new_id
 from harness.runners import LocalRunner, ModalRunner
 from harness.store import open_store
 from harness.verdict import decide, hidden_report, kind_table
+
+
+def folder(text: str) -> Path:
+    """A folder of the command line as an absolute path: the evaluator and the arms run in other folders."""
+    return Path(text).resolve()
+
+
+def store_argument(text: str) -> str:
+    return text if text.startswith("s3://") else str(folder(text))
 
 
 def runner(args):
@@ -82,7 +91,7 @@ def originals(args) -> None:
     report_run(run, result)
     arm = result.get("arms", {}).get("original")
     if not arm or arm["status"] != "ok":
-        raise SystemExit(f"no originals: {arm and arm['error']}\n{run.log[-3000:]}")
+        raise SystemExit(f"no originals: {arm['error'] if arm else 'the run failed'}\n{run.log[-3000:]}")
     seconds = [item["seconds"] for item in arm["runs"]]
     print(f"{len(result['cases'])} originals in {result['job']['originals']} from {arm['device']}")
     report_chains(arm.get("chains", []))
@@ -326,12 +335,12 @@ def main(argv: list[str] | None = None) -> None:
     def command(name, function, target=True):
         sub = commands.add_parser(name)
         sub.set_defaults(function=function)
-        sub.add_argument("--target", required=target, help="the model; a command that names a campaign reads it "
+        sub.add_argument("--target", required=target, choices=names(), help="the model; a command that names a campaign reads it "
                                                             "from the campaign")
         sub.add_argument("--gpu", help="the Modal GPU type, with a count for several, such as B200:8; the default is in "
                                          "the target's runtime.json")
         sub.add_argument("--local", action="store_true", help="run on this machine, for a target that needs no GPU")
-        sub.add_argument("--store", help="where outputs go; the default is the S3 bucket")
+        sub.add_argument("--store", type=store_argument, help="where outputs go; the default is the S3 bucket")
         sub.add_argument("--hidden-cases", help="the store key of another set of hidden cases")
         sub.add_argument("--kinds", help="the kinds of input to run, separated by commas; the default is every kind")
         sub.add_argument("--groups", help="the case groups to run, separated by commas; the default is both")
@@ -357,7 +366,7 @@ def main(argv: list[str] | None = None) -> None:
     sub = command("campaign", campaign, target=False)
     sub.add_argument("--host", choices=list(hosts.HOSTS), default="laptop",
                      help="where the campaign loop and the agent run")
-    sub.add_argument("--folder", type=Path, help="continue the campaign in this folder")
+    sub.add_argument("--folder", type=folder, help="continue the campaign in this folder")
     sub.add_argument("--resume", metavar="ID", help="continue this campaign from the store, in a new folder")
     sub.add_argument("--start-from", metavar="BRANCH", help="a branch of this repository that export made, for "
                      "example campaign/<id>: the new campaign starts from its kept commits")
@@ -380,13 +389,13 @@ def main(argv: list[str] | None = None) -> None:
     command("stop", stop, target=False).add_argument("--campaign", metavar="ID", required=True)
     sub = command("export", export, target=False)
     sub.add_argument("--campaign", metavar="ID", help="the campaign, read from the store")
-    sub.add_argument("--folder", type=Path, help="the folder of the campaign on this machine")
+    sub.add_argument("--folder", type=folder, help="the folder of the campaign on this machine")
     sub = command("profile", profile)
-    sub.add_argument("--candidate", type=Path, help="a folder of inference code")
+    sub.add_argument("--candidate", type=folder, help="a folder of inference code")
     sub.add_argument("--load", action="store_true", help="profile the load of the model, and not an output")
     sub = command("submit", submit)
-    sub.add_argument("--candidate", required=True, type=Path, help="a folder of inference code")
-    sub.add_argument("--best", type=Path, help="the folder of the current best; the default is the starting code")
+    sub.add_argument("--candidate", required=True, type=folder, help="a folder of inference code")
+    sub.add_argument("--best", type=folder, help="the folder of the current best; the default is the starting code")
     args = parser.parse_args(argv)
     args.function(args)
 
