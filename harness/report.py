@@ -18,7 +18,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
 
-from harness.agent import outcome_of
+from harness import backends
 from harness.verdict import kind_table, measured
 
 RUNS = ("attempts", "checks", "profiles")  # the prefixes of the runs that iterations start
@@ -80,6 +80,7 @@ def load(store, campaign_id: str) -> dict:
         spent = [key for key in listed[1] if key.split("/")[-1] >= since]
         files = [key for keys in listed[2:] for key in keys
                  if key.count("/") == 3 and key.endswith(("/result.json", "/record.json"))]
+        outcome_of = backends.get().outcome_of
         outcomes = list(pool.map(lambda key: outcome_of(store.get(key).decode(errors="replace")), sessions))
         entries = list(pool.map(read, spent))
         found = dict(zip(files, pool.map(read, files)))

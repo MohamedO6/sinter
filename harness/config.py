@@ -19,8 +19,9 @@ def default_campaigns(platform: str = sys.platform) -> Path:
 
 CAMPAIGNS = Path(os.environ.get("HARNESS_CAMPAIGNS") or default_campaigns())
 WEIGHTS_VOLUME = "hf-cache"
-AGENT_MODEL = "claude-fable-5-2[1m]"  # the agent's model, unless --model names another; [1m] is a context of 1M tokens
-AGENT_EFFORT = "high"  # the agent's effort level
+# The model and the effort level of the agent, for each backend in harness.backends. --model names another model.
+AGENT_MODEL = {"claude": "claude-fable-5-2[1m]"}  # [1m] is a context of 1M tokens
+AGENT_EFFORT = {"claude": "high"}
 QUICK_REPEATS = 3  # how many times a practice case runs in the quick stage of a test
 TIMED_PASSES = 3  # how many times the hidden case of each kind runs in each arm in the full stage of a test
 ITERATION_S = 3 * 3600  # the longest session of the agent

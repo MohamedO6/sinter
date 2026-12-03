@@ -10,6 +10,7 @@ from test_caches import CACHING
 
 from harness import workspace
 from harness.adapter import starting_code
+from harness.backends import claude
 from harness.campaign import Campaign, scratch
 from harness.cases import dumps
 from harness.cli import main
@@ -599,7 +600,7 @@ def test_a_session_that_ends_with_nothing_is_resumed_once_and_opens_a_project(ca
     first, second = sessions_of(campaign)
     assert first["argv"] == [] and second["argv"][0] == "--resume" and "Nobody reads this session" in second["argv"][2]
     assert "Project 'kernel' is open" in second["opened"] and "checkpoint is stored" in second["end"]
-    assert report["nudged"] and report["total_cost_usd"] == 0.75 and campaign.state["agent_dollars"] == 0.75
+    assert report["nudged"] and report["dollars"] == 0.75 and campaign.state["agent_dollars"] == 0.75
     assert campaign.state["projects"][0]["step"] == 1 and campaign.state["streak"] == 0
 
 
@@ -657,3 +658,12 @@ def test_a_handoff_or_else_the_closing_message_reaches_the_next_briefings(campai
     page = (campaign.folder / "sessions" / "005.briefing.md").read_text()
     assert "This iteration is a strategy session" in page and "## Iteration 4" in page
     assert "The session ended with no message." in page and "(1, 2, 3)" in page
+
+
+def test_a_session_may_spend_what_is_left_of_the_agent_dollars(campaign, monkeypatch):
+    caps, started = [], claude.start
+    monkeypatch.setattr(claude, "start",
+                        lambda *args, **kwargs: caps.append(kwargs["max_dollars"]) or started(*args, **kwargs))
+    campaign.state["agent_dollars"] = 2.5
+    campaign.iteration(arguments=[sys.executable, "-c", "print('{}')"])
+    assert caps[0] == campaign.state["caps"]["agent_dollars"] - 2.5

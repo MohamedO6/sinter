@@ -22,7 +22,7 @@ from harness.gpu.arm import CUDA_BIN
 from harness.runners import gpu_image, tar_bytes
 from harness.store import STORE_ENV
 
-CLAUDE_CODE = "2.1.310"  # the flags in harness/agent.py are those of this version
+CLAUDE_CODE = "2.1.310"  # the flags in harness/backends/claude.py are those of this version
 LOGIN_SECRET = "claude-code"  # the Modal secret that holds CLAUDE_CODE_OAUTH_TOKEN
 AGENT_USER = "agent"
 MAX_SANDBOX_S = 24 * 3600  # Modal ends a sandbox after this long
