@@ -20,6 +20,11 @@ COMMANDS = ("test", "profile", "kb", "note", "scratch", "directions", "direction
 # that opens every host to the sandbox.
 SHELL_DOMAINS = ["github.com", "*.github.com", "*.githubusercontent.com", "pypi.org", "files.pythonhosted.org",
                  "pytorch.org", "*.pytorch.org", "huggingface.co", "*.huggingface.co", "*.nvidia.com", "arxiv.org"]
+# The only variables of the user's shell that a session gets, with those that its backend names. Any other variable
+# can hold a key.
+KEPT = ("PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "TERM", "TMPDIR", "TZ",
+        "HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY", "https_proxy", "http_proxy", "no_proxy",
+        "NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE")
 USER_ENV = "HARNESS_AGENT_USER"
 
 
@@ -49,3 +54,28 @@ def give(workspace: Path) -> None:
     """Makes the session's user the owner of every file in the workspace, after the harness has written there."""
     if user := other_user():
         subprocess.run(["chown", "-R", f"{user.pw_uid}:{user.pw_gid}", str(workspace)], check=True)
+
+
+def environment(kept: tuple[str, ...] = ()) -> dict:
+    """The variables of a session: those of ``KEPT`` and ``kept`` in the user's shell, the session's user, and a git
+    that reads no settings."""
+    env = {key: value for key, value in os.environ.items() if key in KEPT or key in kept or key.startswith("LC_")}
+    if user := other_user():
+        env |= {"HOME": user.pw_dir, "USER": user.pw_name, "LOGNAME": user.pw_name}
+    # The sandbox cannot read the user's git settings, so git is told to use none.
+    return env | {"GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1"}
+
+
+def launch(line: list[str], workspace: Path, env: dict, log: Path, append: bool = False) -> subprocess.Popen:
+    """Runs the command ``line`` of a session in the workspace, as the session's user. Its output goes to the
+    transcript of ``log``, and with ``append`` adds to it."""
+    give(workspace)
+    user = other_user()
+    identity = {"user": user.pw_uid, "group": user.pw_gid, "extra_groups": []} if user else {}
+    return subprocess.Popen(line, cwd=workspace, env=env, stdin=subprocess.DEVNULL,
+                            stdout=transcript(log).open("a" if append else "w"), stderr=subprocess.STDOUT, **identity)
+
+
+def transcript(log: Path) -> Path:
+    """The file that holds the whole stream of the sessions whose results ``log`` holds."""
+    return log.with_suffix(".transcript.jsonl")

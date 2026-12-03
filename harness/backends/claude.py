@@ -6,20 +6,17 @@ only the hosts in ``SHELL_DOMAINS``.
 """
 
 import json
-import os
 import subprocess
 from pathlib import Path
 
-from harness.agent import SHELL_DOMAINS, give, other_user
+from harness import agent
+from harness.agent import SHELL_DOMAINS
 from harness.config import AGENT_EFFORT, AGENT_MODEL, ROOT
 
 TOOLS = "Bash,Read,Edit,Write,Grep,Glob,WebSearch,WebFetch"
 BASH_TIMEOUT_MS = 45 * 60 * 1000  # a test command waits for a whole evaluation
-# The only variables of the user's shell that the session gets. Any other variable can hold a key.
-KEPT = ("PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "TERM", "TMPDIR", "TZ", "CLAUDE_CONFIG_DIR",
-        "HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY", "https_proxy", "http_proxy", "no_proxy",
-        "NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE")
 LOGIN = "CLAUDE_CODE_OAUTH_TOKEN"  # the login of Claude Code, where it is not in the user's own Claude settings
+KEPT = ("CLAUDE_CONFIG_DIR", LOGIN)  # the variables of the user's shell that Claude Code needs besides agent.KEPT
 
 
 def settings(workspace: Path) -> dict:
@@ -62,13 +59,8 @@ def command(prompt: str, settings_file: Path, model: str | None, max_dollars: fl
 
 
 def environment() -> dict:
-    env = {key: value for key, value in os.environ.items() if key in KEPT or key == LOGIN or key.startswith("LC_")}
-    if user := other_user():
-        env |= {"HOME": user.pw_dir, "USER": user.pw_name, "LOGNAME": user.pw_name}
-    # The sandbox cannot read the user's git settings, so git is told to use none.
-    env |= {"GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1"}
     # The scrub keeps Claude Code's own login out of the shell commands.
-    return env | {"CLAUDE_CODE_SUBPROCESS_ENV_SCRUB": "1", "CLAUDE_CODE_DISABLE_CLAUDE_MDS": "1",
+    return agent.environment(KEPT) | {"CLAUDE_CODE_SUBPROCESS_ENV_SCRUB": "1", "CLAUDE_CODE_DISABLE_CLAUDE_MDS": "1",
                   "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1", "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS": "1", "BASH_DEFAULT_TIMEOUT_MS": str(BASH_TIMEOUT_MS),
                   "BASH_MAX_TIMEOUT_MS": str(BASH_TIMEOUT_MS)}
 
@@ -85,16 +77,7 @@ def start(workspace: Path, prompt: str, log: Path, model: str | None = None, max
         line = arguments + (["--resume", session, prompt] if resume else [])
     else:
         line = command(prompt, settings_file, model, max_dollars, session, resume)
-    give(workspace)
-    user = other_user()
-    identity = {"user": user.pw_uid, "group": user.pw_gid, "extra_groups": []} if user else {}
-    return subprocess.Popen(line, cwd=workspace, env=environment(), stdin=subprocess.DEVNULL,
-                            stdout=transcript(log).open("a" if resume else "w"), stderr=subprocess.STDOUT, **identity)
-
-
-def transcript(log: Path) -> Path:
-    """The file that holds the whole stream of the sessions whose results ``log`` holds."""
-    return log.with_suffix(".transcript.jsonl")
+    return agent.launch(line, workspace, environment(), log, resume)
 
 
 def results_of(text: str) -> str:
@@ -113,7 +96,7 @@ def results_of(text: str) -> str:
 
 def finish(log: Path) -> list[dict]:
     """Writes the results of the transcript to ``log``, and returns them, oldest first."""
-    text = results_of(transcript(log).read_text(errors="replace"))
+    text = results_of(agent.transcript(log).read_text(errors="replace"))
     log.write_text(text)
     found = []
     for line in text.splitlines():
