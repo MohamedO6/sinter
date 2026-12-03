@@ -52,5 +52,5 @@ def limits(target: str, gpu: str, option: str = "") -> Limits:
     known = json.loads(path.read_text()) if path.exists() else {}
     key = limits_key(gpu, option)
     if key not in known:
-        raise SystemExit(f"No allowed difference is set for {target} on {key}. Run `harness calibrate --write` first.")
+        raise SystemExit(f"No allowed difference is set for {target} on {key}. Run `sinter calibrate --write` first.")
     return Limits.of(known[key])

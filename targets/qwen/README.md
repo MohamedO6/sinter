@@ -9,7 +9,7 @@
 - `cases/text.txt` and `cases/tokens.npy`: the text that the requests are cut from (the text of the Ergo cases), and its token ids.
 - `make_cases.py`: the kinds, and the command that writes both sets of cases.
 - `agent_notes.md`: what the briefing tells the agent about this model.
-- `calibration/`: the candidates of `harness calibrate`.
+- `calibration/`: the candidates of `sinter calibrate`.
 - `gpu_check.py`: the check of the starting code against transformers on the real weights, and the time of each kind. `knowledge/models/qwen3.8-27b.md` has the facts and what the checks found.
 
 The weights have the Apache 2.0 license. The Hub repository is not gated.

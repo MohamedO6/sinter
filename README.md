@@ -16,20 +16,20 @@ Runs on CPU, no accounts.
 ```
 python3 -m venv .venv && . .venv/bin/activate
 pip install -e .
-harness originals --target fake --local --store store
-harness submit --target fake --local --store store --candidate targets/fake/code   # rejected: not faster
+sinter originals --target fake --local --store store
+sinter submit --target fake --local --store store --candidate targets/fake/code   # rejected: not faster
 cp -r targets/fake/code fast && patch -s -d fast -p1 < targets/fake/calibration/fast.patch
-harness submit --target fake --local --store store --candidate fast                # kept
+sinter submit --target fake --local --store store --candidate fast                # kept
 ```
 
 ## Run a campaign
 
 ```
-harness weights --target <name>
-harness originals --target <name>
-harness campaign --target <name> --gpu-dollars G --agent-dollars A --hours H --max-failures-in-a-row N
-harness status --campaign <id>
-harness export --campaign <id>      # kept commits on branch campaign/<id>
+sinter weights --target <name>
+sinter originals --target <name>
+sinter campaign --target <name> --gpu-dollars G --agent-dollars A --hours H --max-failures-in-a-row N
+sinter status --campaign <id>
+sinter export --campaign <id>      # kept commits on branch campaign/<id>
 ```
 
 Paid commands show the price and ask first.

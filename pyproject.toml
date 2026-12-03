@@ -1,5 +1,5 @@
 [project]
-name = "inference-harness"
+name = "sinter-harness"
 version = "0.1.0"
 description = "A loop that lets a coding agent make a model run faster without changing its output"
 requires-python = ">=3.11"
@@ -11,7 +11,7 @@ dev = ["pytest"]
 torch = ["torch", "safetensors", "transformers==5.25.0"]
 
 [project.scripts]
-harness = "harness.cli:main"
+sinter = "harness.cli:main"
 
 [build-system]
 requires = ["setuptools>=64"]

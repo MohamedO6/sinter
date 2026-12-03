@@ -1,4 +1,4 @@
-"""Where the campaign loop and the agent run. ``harness campaign --host <name>`` picks one.
+"""Where the campaign loop and the agent run. ``sinter campaign --host <name>`` picks one.
 
   laptop      this machine
   modal-cpu   one Modal CPU sandbox, which the command starts and then leaves
@@ -64,7 +64,7 @@ def image(target: str):
 def modal_cpu(campaign_id: str, arguments: list[str], hours: float, target: str) -> str:
     """Starts the sandbox that continues the campaign from the store. Returns the id of the sandbox.
 
-    ``arguments`` are added to ``harness campaign --resume <id>`` in the sandbox.
+    ``arguments`` are added to ``sinter campaign --resume <id>`` in the sandbox.
     """
     import modal
 

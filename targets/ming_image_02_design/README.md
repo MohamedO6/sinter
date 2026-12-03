@@ -6,7 +6,7 @@
 - `cases/practice.json`: one practice case for each kind of input. The hidden cases are only in the store, at `targets/ming_image_02_design/kinds/hidden.json`.
 - `make_cases.py`: writes both sets of cases.
 - `agent_notes.md`: what the briefing tells the agent about this model.
-- `calibration/`: the candidates of `harness calibrate`.
+- `calibration/`: the candidates of `sinter calibrate`.
 - `limits.json`: the allowed difference on the B200, with step limits, from the calibration run `20261201-070000-full`.
 
 The weights have the MIT license. The Hub repository is not gated.

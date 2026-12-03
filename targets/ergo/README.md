@@ -9,7 +9,7 @@
 - `cases/text.txt` and `cases/tokens.npy`: the text that the requests are cut from, and its token ids.
 - `make_cases.py`: writes both sets of cases.
 - `agent_notes.md`: what the briefing tells the agent about this model.
-- `calibration/`: the candidates of `harness calibrate`.
+- `calibration/`: the candidates of `sinter calibrate`.
 - `check_headers.py`, `check_unpacking.py`, `gpu_check.py`: the checks of the starting code against the checkpoint, the BF16 release and transformers. `knowledge/models/ergo.md` has what they found.
 - `full_check.py`: a campaign's code against the starting code on all 64 layers on 8 GPUs, one version loaded at a time: the error of the outputs, the same top tokens, the speedup of the practice cases, and the candidate's timing of every kind.
 
@@ -21,7 +21,7 @@ The full model is 64 layers on 8 GPUs. A test runs layers 2 and 3 on one GPU: la
 
 The input of layer 2 comes from `frozen/`, made once per case and kept on the GPU. The adapter's `clock` leaves its time out, so the timed call holds layers 2 and 3 only. The output is the hidden states that leave layer 3, in float32, at some positions of the case (`positions` in `targets/shared/llm.py`): every decoded position, the last prompt position of each request, and 256 other prompt positions over the requests, which a hash of the seed picks (all of them when the case has fewer). That is 273 to 800 positions, 9 to 26 MB per case. The positions are chosen with the input, outside the timed call.
 
-`--option layers=<first>-<last>` (or `all`) runs other layers, in order across the GPUs of the run (`--gpu B200:8`), with the layers before them in `frozen/`. From layer 0 the embeddings run too. Every weight file is then downloaded (`harness weights --target ergo --option layers=all`, 626 GB). The output is the hidden states that leave the last selected layer, before the final norm. For two outputs of layer 63, `python -m targets.shared.top_token --target ergo made.npy original.npy` gives the share of positions with the same top token. The memory rule counts 21 GB per selected layer at rest over all GPUs, and 80 GiB of peak on each GPU.
+`--option layers=<first>-<last>` (or `all`) runs other layers, in order across the GPUs of the run (`--gpu B200:8`), with the layers before them in `frozen/`. From layer 0 the embeddings run too. Every weight file is then downloaded (`sinter weights --target ergo --option layers=all`, 626 GB). The output is the hidden states that leave the last selected layer, before the final norm. For two outputs of layer 63, `python -m targets.shared.top_token --target ergo made.npy original.npy` gives the share of positions with the same top token. The memory rule counts 21 GB per selected layer at rest over all GPUs, and 80 GiB of peak on each GPU.
 
 The target has no single steps: with two layers, the check of the output covers what they would.
 

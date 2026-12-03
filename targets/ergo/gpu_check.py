@@ -3,7 +3,7 @@ time, and times layers 2 and 3. A paid GPU run: start it from this machine with
 
     .venv/bin/python targets/ergo/gpu_check.py --modal [--gpu H100] [--yes]
 
-after `harness weights --target ergo` has put weight files 1 to 5 on the weights volume. It runs in the target's
+after `sinter weights --target ergo` has put weight files 1 to 5 on the weights volume. It runs in the target's
 image, on the runner's GPU (`ModalRunner.python`), and prints what it found. Nothing is saved.
 
 The check:
