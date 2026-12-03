@@ -2,18 +2,27 @@
 
 [![tests](https://github.com/lucasliao0403/inference-testing/actions/workflows/tests.yml/badge.svg)](https://github.com/lucasliao0403/inference-testing/actions/workflows/tests.yml)
 
-A coding agent (headless Claude Code) makes a model's inference faster without changing its output. The harness keeps a change only when every output on hidden cases, which the agent never sees, matches the original model within limits calibrated for that model, and the gain is larger than the timing noise.
+A coding agent (headless Claude Code) edits a model's inference code to make it faster without changing its output. At the end you get the kept changes as commits on a git branch, and each one passed the harness's judge.
 
-| Model | Speedup | GPU cost |
-| --- | --- | --- |
-| FLUX 3 Image Klein (FP8) | 4.41x, 1.94 s to 0.44 s per image | about $260 |
-| Ming-Image-0.2-Design | 2.63x | about $32 |
+## Your model
 
-Both are timed on one B200 at batch size 1, as the mean over the kinds of input: 24 for FLUX, 7 for Ming.
+A model is a target: a folder `targets/<name>/` with the starting code, an adapter that loads it and makes the output of one case, practice and hidden cases, and calibration patches that set how far an output may move. [Add a target](docs/add-a-target.md) lists the files. Image models and language models work today. The output of a case can be any numpy array, and the adapter says how to measure the difference between two outputs.
 
-## Try it free
+The targets in `targets/` serve as examples. `flux3_klein` and `ming_image_02_design` are image models, `qwen` and `ergo` are language models, and `fake` and `fake_llm` are tiny models that run on a CPU.
 
-The `fake` target is a tiny model that runs on this machine's CPU. It needs Python 3.11 or later and no accounts or settings. From a fresh clone:
+## The judge
+
+A change is kept only when every output on hidden cases, which the agent never sees, is within limits calibrated for that model and GPU, and the time per output falls by more than the timing noise of paired runs against the current best. [How it works](docs/how-it-works.md) gives the full rule.
+
+## What you need and what it costs
+
+A [Modal](https://modal.com) account for the GPUs, an S3 bucket and an AWS key for the store, a Claude Code login for the agent, and a Hugging Face token for gated weights. Copy [`.env.example`](.env.example) to `.env` and fill it in.
+
+Every campaign needs four caps: GPU dollars, agent dollars, hours, and failures in a row. Each command that starts a paid GPU run first prints the GPU and its price per hour, and the caps for a campaign, and asks before it starts.
+
+## Check the install
+
+The `fake` target runs on this machine's CPU with Python 3.11 or later, and needs no accounts:
 
 ```
 python3 -m venv .venv && . .venv/bin/activate
@@ -22,41 +31,30 @@ pip install -e .
 harness originals --target fake --local --store store
 # judge the starting code against itself: rejected, it is not faster
 harness submit --target fake --local --store store --candidate targets/fake/code
-# a patch that computes each row once instead of four times, with the same output
+# a patch that does less work for the same output
 cp -r targets/fake/code fast && patch -s -d fast -p1 < targets/fake/calibration/fast.patch
-# judge the patched code: kept, every output is the same and each kind is 75% faster
+# judge the patched code: kept
 harness submit --target fake --local --store store --candidate fast
 # set up a campaign and stop before the agent's first session
 harness campaign --target fake --local --store store --gpu-dollars 1 --agent-dollars 1 --hours 1 --max-failures-in-a-row 1 --max-iterations 0
 ```
 
-Without `--max-iterations 0` the agent works on the code. That needs a Claude Code login and spends up to `--agent-dollars` of Claude budget. Delete `store` and `fast` when you are done.
-
-## Run on a real target
-
-A real target needs a [Modal](https://modal.com) account for the GPUs, an S3 bucket and an AWS key for the store, a Claude Code login for the agent, and a Hugging Face token for gated weights. Copy [`.env.example`](.env.example) to `.env` and fill it in. Modal bills the GPU time, and each command that starts a paid run says the GPU and its price and asks first.
-
-For FLUX 3 Image Klein on its B200:
+## Run a campaign
 
 ```
-harness weights --target flux3_klein     # put the weights on the Modal volume
-harness originals --target flux3_klein   # make the original outputs
-harness campaign --target flux3_klein --gpu-dollars G --agent-dollars A --hours H --max-failures-in-a-row N
-harness status --campaign <id>           # follow it; report prints what happened
-harness export --campaign <id>           # put the kept commits on the branch campaign/<id>
+harness weights --target <name>     # put the weights on the Modal volume
+harness originals --target <name>   # make the original outputs
+harness campaign --target <name> --gpu-dollars G --agent-dollars A --hours H --max-failures-in-a-row N
+harness status --campaign <id>      # follow it
+harness export --campaign <id>      # put the kept commits on the branch campaign/<id>
 ```
 
-The four caps are required, and `campaign` prints the id. With `--host modal-cpu` the loop and the agent run in a Modal CPU sandbox and the command returns.
+`campaign` prints the id. A target also needs its hidden cases in the store and its limits on your GPU type ([Make it ready](docs/add-a-target.md#make-it-ready)). [Commands](docs/commands.md) lists every command and option.
 
-The store must hold the target's hidden cases; for a store that has none, run `python -m targets.<name>.make_cases` once. Each real target's `limits.json` holds the allowed difference on the B200. For another GPU, run `originals` and then `calibrate --write` with that `--gpu`.
+## Safety
 
-The other targets are `ming_image_02_design`, `qwen` and `ergo`, and `fake_llm` for tests.
+The agent runs code and reads the web, so its shell runs in a sandbox that reads and writes only its workspace, a copy of the target's code, and reaches only listed hosts; the code under test runs without the harness's keys ([the agent's workspace](docs/modal-and-store.md#the-agents-workspace)).
 
 ## Docs
 
-- [How it works](docs/how-it-works.md): the keep rule, tests, sessions and projects.
-- [Commands](docs/commands.md): every command and its options.
-- [Modal, hosts and the store](docs/modal-and-store.md): where a campaign runs and what it saves.
-- [Add a target](docs/add-a-target.md): the files of a target and its adapter.
-- [Layout](docs/layout.md): the folders, and where features, issues and run results live.
-- [`FEATURES.md`](FEATURES.md): the features of the harness, and the ones it removed.
+[How it works](docs/how-it-works.md), [Commands](docs/commands.md), [Modal, hosts and the store](docs/modal-and-store.md), [Add a target](docs/add-a-target.md), [Layout](docs/layout.md) and [`FEATURES.md`](FEATURES.md), the features of the harness and the ones it removed.
