@@ -91,7 +91,7 @@ def originals(args) -> None:
     report_run(run, result)
     arm = result.get("arms", {}).get("original")
     if not arm or arm["status"] != "ok":
-        raise SystemExit(f"no originals: {arm and arm['error']}\n{run.log[-3000:]}")
+        raise SystemExit(f"no originals: {arm['error'] if arm else 'the run failed'}\n{run.log[-3000:]}")
     seconds = [item["seconds"] for item in arm["runs"]]
     print(f"{len(result['cases'])} originals in {result['job']['originals']} from {arm['device']}")
     report_chains(arm.get("chains", []))
