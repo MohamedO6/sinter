@@ -20,6 +20,7 @@ from itertools import takewhile
 from pathlib import Path
 
 from harness import agent, kb, strategy, workspace
+from harness.backends import claude
 from harness.adapter import load_target, practice_cases
 from harness.briefing import FILE as BRIEFING, briefing, strategy_briefing
 from harness.config import (GRACE_S, ITERATION_S, PROJECT_MISSES, QUICK_REPEATS, SCRATCH_SECONDS, STEPS_PER_PROJECT,
@@ -914,18 +915,18 @@ class Campaign:
         # The session ends at the latest after ITERATION_S, or GRACE_S after the time of the campaign is used.
         left = max(0.0, self.state["caps"]["hours"] * 3600 - self.seconds())
         session, deadline = str(uuid.uuid4()), time.time() + min(ITERATION_S, left + GRACE_S)
-        self.watch(agent.start(self.workspace, page, log, model, max_dollars=left, arguments=arguments,
+        self.watch(claude.start(self.workspace, page, log, model, max_dollars=left, arguments=arguments,
                                session=session), deadline)
-        results = agent.finish(log)
+        results = claude.finish(log)
         report = results[-1]
         self.state["agent_dollars"] += report.get("total_cost_usd") or 0.0
         if message := self.nudge(report, deadline):
             # The session ended with nothing to show. It is resumed once, with the same caps, and its log gets both
             # results.
             left = self.state["caps"]["agent_dollars"] - self.state["agent_dollars"]
-            self.watch(agent.start(self.workspace, message, log, model, max_dollars=left, arguments=arguments,
+            self.watch(claude.start(self.workspace, message, log, model, max_dollars=left, arguments=arguments,
                                    session=session, resume=True), deadline)
-            again = agent.finish(log)
+            again = claude.finish(log)
             first, report = report, (again[-1] if len(again) > len(results) else
                                      {"is_error": True, "result": "the resumed session gave no result",
                                       "total_cost_usd": 0.0})

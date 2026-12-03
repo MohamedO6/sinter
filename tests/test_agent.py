@@ -1,15 +1,16 @@
 import pwd
 
 from harness import agent
+from harness.backends import claude
 from harness.config import AGENT_EFFORT, AGENT_MODEL
 
 
 def test_the_result_is_the_last_json_line_of_the_log(tmp_path):
     log = tmp_path / "session.json"
     log.write_text('[claude-code:warning] {"model": "x"}\n{"total_cost_usd": 0.5, "result": "done"}\n')
-    assert agent.outcome(log) == {"total_cost_usd": 0.5, "result": "done"}
+    assert claude.outcome(log) == {"total_cost_usd": 0.5, "result": "done"}
     log.write_text("no login\n")
-    assert agent.outcome(log)["is_error"] and "no login" in agent.outcome(log)["result"]
+    assert claude.outcome(log)["is_error"] and "no login" in claude.outcome(log)["result"]
 
 
 def test_the_session_gets_no_keys_and_no_user_settings(tmp_path, monkeypatch):
@@ -20,13 +21,13 @@ def test_the_session_gets_no_keys_and_no_user_settings(tmp_path, monkeypatch):
     monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", "login")
     monkeypatch.setenv("HARNESS_AGENT_USER", "agent")  # it counts only when the harness is root
     monkeypatch.setattr("os.geteuid", lambda: 1000)
-    env = agent.environment()
+    env = claude.environment()
     assert "secret" not in env.values() and env["CLAUDE_CODE_OAUTH_TOKEN"] == "login" and agent.other_user() is None
     assert env["PATH"] and env["LC_ALL"] == "C"
-    made = agent.settings(tmp_path)
+    made = claude.settings(tmp_path)
     assert made["sandbox"]["enabled"] and made["sandbox"]["network"]["allowedDomains"] == agent.SHELL_DOMAINS
     assert "*" not in agent.SHELL_DOMAINS and not made["sandbox"]["allowUnsandboxedCommands"]
-    line = agent.command("prompt", tmp_path / "s.json", None, 1.0)
+    line = claude.command("prompt", tmp_path / "s.json", None, 1.0)
     assert "--restricted" in line and "dontAsk" in line and "--max-turns" not in line
     assert "WebFetch" in line[line.index("--tools") + 1] and "WebFetch" not in line[line.index("--disallowedTools"):]
 
@@ -36,13 +37,13 @@ def test_as_root_the_session_runs_as_the_named_user(monkeypatch):
     monkeypatch.setenv("HARNESS_AGENT_USER", "agent")
     monkeypatch.setattr("os.geteuid", lambda: 0)
     monkeypatch.setattr("pwd.getpwnam", lambda name: {"agent": user}[name])
-    env = agent.environment()
+    env = claude.environment()
     assert agent.other_user() == user and (env["HOME"], env["USER"], env["LOGNAME"]) == ("/home/agent", "agent", "agent")
 
 
 def test_a_session_has_an_id_and_a_resume_sends_a_new_message_to_it(tmp_path):
-    first = agent.command("briefing", tmp_path / "s.json", None, 1.0, "1b4e28ba-2fa1-11d2-883f-0016d3cca427")
-    again = agent.command("go on", tmp_path / "s.json", None, 1.0, "1b4e28ba-2fa1-11d2-883f-0016d3cca427", True)
+    first = claude.command("briefing", tmp_path / "s.json", None, 1.0, "1b4e28ba-2fa1-11d2-883f-0016d3cca427")
+    again = claude.command("go on", tmp_path / "s.json", None, 1.0, "1b4e28ba-2fa1-11d2-883f-0016d3cca427", True)
     assert first[first.index("--session-id") + 1] == "1b4e28ba-2fa1-11d2-883f-0016d3cca427" and "--resume" not in first
     assert again[again.index("--resume") + 1] == "1b4e28ba-2fa1-11d2-883f-0016d3cca427" and "--session-id" not in again
     assert again[:3] == ["claude", "-p", "go on"] and again[5:] == first[5:]  # the same settings
@@ -54,18 +55,18 @@ def test_the_log_of_a_session_holds_its_results_and_the_transcript_holds_its_str
               '{"type": "result", "total_cost_usd": 0.5, "num_turns": 3, "result": "first"}',
               '{"type": "user", "message": {"content": "go on"}}',
               '{"type": "result", "total_cost_usd": 0.25, "result": "second"}']
-    agent.transcript(log).write_text("\n".join(stream) + "\n")
-    assert [found["result"] for found in agent.finish(log)] == ["first", "second"]
-    assert agent.outcome(log)["result"] == "second" and len(log.read_text().splitlines()) == 2
-    assert "assistant" in agent.transcript(log).read_text()
-    agent.transcript(log).write_text("Claude Code could not start\n")
-    assert agent.finish(log)[0]["is_error"] and "could not start" in log.read_text()
-    line = agent.command("prompt", tmp_path / "s.json", None, 1.0)
+    claude.transcript(log).write_text("\n".join(stream) + "\n")
+    assert [found["result"] for found in claude.finish(log)] == ["first", "second"]
+    assert claude.outcome(log)["result"] == "second" and len(log.read_text().splitlines()) == 2
+    assert "assistant" in claude.transcript(log).read_text()
+    claude.transcript(log).write_text("Claude Code could not start\n")
+    assert claude.finish(log)[0]["is_error"] and "could not start" in log.read_text()
+    line = claude.command("prompt", tmp_path / "s.json", None, 1.0)
     assert line[line.index("--output-format") + 1] == "stream-json" and "--verbose" in line
 
 
 def test_the_agent_runs_on_the_default_model_at_the_default_effort_unless_a_model_is_named(tmp_path):
-    line = agent.command("prompt", tmp_path / "s.json", None, 1.0)
+    line = claude.command("prompt", tmp_path / "s.json", None, 1.0)
     assert line[line.index("--model") + 1] == AGENT_MODEL and line[line.index("--effort") + 1] == AGENT_EFFORT
-    named = agent.command("prompt", tmp_path / "s.json", "another-model", 1.0)
+    named = claude.command("prompt", tmp_path / "s.json", "another-model", 1.0)
     assert named[named.index("--model") + 1] == "another-model" and named[named.index("--effort") + 1] == AGENT_EFFORT

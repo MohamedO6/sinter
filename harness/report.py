@@ -18,7 +18,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
 
-from harness.agent import outcome_of
+from harness.backends.claude import outcome_of
 from harness.verdict import kind_table, measured
 
 RUNS = ("attempts", "checks", "profiles")  # the prefixes of the runs that iterations start
