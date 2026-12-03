@@ -10,8 +10,7 @@ from harness.store import LocalStore
 
 
 def test_originals_then_submit_on_this_machine(tmp_path, capsys):
-    store = LocalStore(tmp_path / "store")
-    store.put("targets/fake/kinds/hidden.json", dumps(HIDDEN).encode())
+    store = LocalStore(tmp_path / "store")  # it holds no hidden cases: those of the fake target are in the repository
     common = ["--target", "fake", "--local", "--store", str(store.root)]
     main(["originals", *common])
     assert "6 originals" in capsys.readouterr().out
