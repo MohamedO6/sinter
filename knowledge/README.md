@@ -1,6 +1,6 @@
 # Knowledge base
 
-Pages that the optimization agent reads before it chooses a change. The Notion spec that [`README.md`](../README.md) links to describes the whole knowledge base.
+Pages that the optimization agent reads before it chooses a change.
 
 - `hardware/`: one page per GPU.
 - `models/`: one page per model, with what the harness measured on it.
@@ -14,4 +14,4 @@ The folder holds what the agent cannot read on the web: facts about our copy of 
 - State what a source says or measured. Give no opinion and no advice.
 - Write "not measured" or "not stated" where a source has no number. Do not estimate.
 - Do not copy a value that its source changes over time, such as a price or the state of an open issue. Link to the source.
-- The agent in a campaign cannot edit this folder. Lucas approves each change in a pull request.
+- The agent in a campaign cannot edit this folder. The maintainers approve each change in a pull request.

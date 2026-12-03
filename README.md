@@ -41,11 +41,9 @@ A campaign folder holds the agent's workspace. It is in `/var/tmp/inference-camp
 
 A real target runs on rented Modal GPUs, B200s by default. `weights`, `originals`, `calibrate`, `profile`, `submit` and `campaign` start paid runs at once: no command asks for confirmation. A campaign stops at its caps, and then measures its final best once more on the GPU. `harness smoke` spends up to $8 of Claude budget.
 
-The spec is in Notion: [Spec: General-purpose inference optimization harness](https://app.notion.com/p/41d046be18798173b5d5eb69fe15106e).
-
 ## How it works
 
-A campaign is a loop. A coding agent (headless Claude Code) changes the inference code of a model. The harness runs the change and the current best on the same GPU, compares the outputs to the original outputs, and keeps the change only if the outputs match and it is faster. The spec has the design.
+A campaign is a loop. A coding agent (headless Claude Code) changes the inference code of a model. The harness runs the change and the current best on the same GPU, compares the outputs to the original outputs, and keeps the change only if the outputs match and it is faster.
 
 A target has kinds of input. A case of a kind is a prompt with the target's own parameters: an image size for an image model, or a batch, a number of prompt tokens and a number of new tokens for a language model. A change is kept when all of these hold:
 
@@ -172,23 +170,14 @@ The agent works in the `workspace/` folder of the campaign. Its briefing is also
 - The CPU sandbox runs the image of the target's GPU box, without the GPU, so the agent reads the source of its packages and runs its `python`, `nvcc` and `g++` there. The harness runs in a Python of its own, in `/opt/harness-python`, so its packages change none of the image. A target with no GPU box, such as the fake target, gets a plain Python image.
 - In the CPU sandbox, the harness runs as root and holds the keys. The agent runs as the user `agent`, which owns only the workspace: it cannot write the harness's files or read the harness's environment. Its Claude Code login is the Modal secret `claude-code`. Make it with `claude setup-token`, then `modal secret create claude-code CLAUDE_CODE_OAUTH_TOKEN=<the token>`.
 
-## Compute
+## Modal and the store
 
-- Modal ($500 in credits): use for runs on one GPU. Runs on 8 GPUs use all the credits in a short time.
-- AWS (large pool of credits): use for all work with 8 GPUs.
-
-## Infrastructure
-
-- Modal app `inference-testing`.
-  - Volume `hf-cache`: keeps the weights between runs.
-  - A run gets its keys from `.env` on this machine. The Modal secrets `inference-testing-hf` and `inference-testing-aws` exist, and the harness does not use them.
-  - Secret `claude-code`: the Claude Code login of the agent, for `--host modal-cpu`.
-- S3 bucket for run outputs, under the prefix `harness/`. `BENCH_S3_BUCKET` names it. It holds the hidden prompts, the original outputs, every attempt, every paid run and every campaign.
-- Local keys are in `.env`, which git ignores.
+- The harness reads its keys from `.env` on this machine, which git ignores. [`.env.example`](.env.example) lists them.
+- On Modal the harness uses the app `inference-testing` and the volume `hf-cache`, which keeps the weights between runs; it makes both when they are missing, and uses a volume of that name that the account already has. `--host modal-cpu` also needs the secret `claude-code` (see above).
+- The store is the folder or `s3://<bucket>/<prefix>` that `--store` or `HARNESS_STORE` names, or else `s3://$BENCH_S3_BUCKET/harness`. It holds the hidden cases, the original outputs, every attempt, every paid run and every campaign.
 
 ## Where things live
 
 - Features of the harness, and the ones it removed: [`FEATURES.md`](FEATURES.md).
 - Bugs and future features: GitHub issues.
-- Run results: S3.
-- Notes and specs: Notion.
+- Run results: the store.
