@@ -1,12 +1,14 @@
 import io
 import json
 import re
+import runpy
 
 import pytest
 
 from conftest import FAST, HIDDEN, edited
 
 from harness import hosts
+from harness.adapter import TARGETS
 from harness.cases import dumps
 from harness.cli import main
 from harness.runners import ModalRunner
@@ -144,3 +146,21 @@ def test_a_paid_run_starts_on_yes_or_with_yes_and_stops_with_no_terminal(tmp_pat
     with pytest.raises(Started):
         main([*command, "-y"])
     assert capsys.readouterr().out.endswith("Paid Modal run on 1x H100 at $3.95 per hour.\n")
+
+
+@pytest.mark.parametrize("script, arguments", [
+    ("qwen/gpu_check.py", []), ("qwen/diagnose_layer.py", []), ("ergo/gpu_check.py", []),
+    ("ergo/full_check.py", ["--candidate", str(TARGETS / "ergo" / "code")])])
+def test_a_target_script_asks_before_its_paid_modal_run(script, arguments, capsys, monkeypatch):
+    def python(self, *args, **kwargs):
+        raise Started(self.gpu)
+
+    monkeypatch.setattr(ModalRunner, "python", python)
+    monkeypatch.setattr("sys.stdin", io.StringIO())
+    command = [script, "--modal", "--gpu", "L40S", *arguments]
+    monkeypatch.setattr("sys.argv", command)
+    with pytest.raises(SystemExit, match=r"1x L40S at \$1.95 per hour. No terminal to ask on: pass --yes"):
+        runpy.run_path(str(TARGETS / script), run_name="__main__")
+    monkeypatch.setattr("sys.argv", [*command, "--yes"])
+    with pytest.raises(Started):
+        runpy.run_path(str(TARGETS / script), run_name="__main__")

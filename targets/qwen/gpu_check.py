@@ -1,7 +1,7 @@
 """Checks the start code of Qwen 3.8 27B against transformers 5.25.0 on the real weights, and times each kind of
 workload. A paid GPU run: start it from this machine with
 
-    .venv/bin/python targets/qwen/gpu_check.py --modal [--gpu H200]
+    .venv/bin/python targets/qwen/gpu_check.py --modal [--gpu H200] [--yes]
 
 after `harness weights --target qwen` has put the weight files on the weights volume. It runs in the target's image,
 on the runner's GPU (`ModalRunner.python`), and prints what it found. Nothing is saved.
@@ -33,11 +33,11 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 
 
-def launch(gpu: str | None) -> None:
+def launch(gpu: str | None, yes: bool) -> None:
     """Runs this script on a Modal GPU with the weights, and prints what it printed."""
     sys.path.insert(0, str(HERE.parents[1]))
     from harness.config import load_env
-    from harness.runners import ModalRunner, runtime
+    from harness.runners import ModalRunner, confirm, runtime
     from targets.qwen.make_cases import KINDS
 
     load_env()
@@ -47,6 +47,7 @@ def launch(gpu: str | None) -> None:
     files["kinds.json"] = json.dumps(KINDS)
     folder = f"/weights/{runtime('qwen')['weights']['folder']}"
     runner = ModalRunner("qwen", "", gpu=gpu)
+    confirm(runner.gpu, yes)
     print(f"running on {runner.gpu}; the output comes when the script ends")
     print(runner.python(Path(__file__).read_text(), files, folder, timeout_s=3600, gpu=True))
 
@@ -186,11 +187,12 @@ if __name__ == "__main__":
     parser.add_argument("folder", nargs="?", type=Path, help="the checkpoint folder, where the script runs")
     parser.add_argument("--modal", action="store_true", help="run on a Modal GPU with the weights volume")
     parser.add_argument("--gpu", help="the Modal GPU type; the default is the runtime's")
+    parser.add_argument("--yes", "-y", action="store_true", help="start the paid Modal run without asking")
     parser.add_argument("--device", default="cuda")
     parser.add_argument("--small", action="store_true", help="tiny sizes, for a CPU trial on a tiny checkpoint")
     args = parser.parse_args()
     if args.modal:
-        launch(args.gpu)
+        launch(args.gpu, args.yes)
     else:
         try:
             main(args.folder, args.device, args.small)

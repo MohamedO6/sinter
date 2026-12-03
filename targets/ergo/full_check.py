@@ -1,7 +1,7 @@
 """Checks a campaign's Ergo code against the starting code on the full model, all 64 layers on 8 GPUs, and times it.
 A paid GPU run: start it from this machine with
 
-    .venv/bin/python targets/ergo/full_check.py --modal --candidate <folder that holds ergo/> [--gpu B200:8]
+    .venv/bin/python targets/ergo/full_check.py --modal --candidate <folder that holds ergo/> [--gpu B200:8] [--yes]
         [--layers all] [--kinds 1,2,4] [--time-kinds 1,2,3,4,5,6,7] [--timeout 3600]
 
 It runs in the target's image (`ModalRunner.python`) with the weights volume, and prints what it found. Nothing is
@@ -95,7 +95,7 @@ def launch(args) -> None:
     """Runs this script on Modal GPUs with the weights, and prints what it printed."""
     sys.path.insert(0, str(HERE.parents[1]))
     from harness.config import load_env
-    from harness.runners import ModalRunner, runtime
+    from harness.runners import ModalRunner, confirm, runtime
 
     load_env()
     kinds, time_kinds = kind_list(args.kinds), kind_list(args.time_kinds)
@@ -103,6 +103,7 @@ def launch(args) -> None:
     files["cases.json"] = json.dumps(make_cases(sorted(set(kinds) | set(time_kinds)), small=False))
     folder = f"/weights/{runtime('ergo')['weights']['folder']}"
     runner = ModalRunner("ergo", "", gpu=args.gpu)
+    confirm(runner.gpu, args.yes)
     say(f"running on {runner.gpu}; the output comes when the script ends")
     say(runner.python(Path(__file__).read_text(), files, folder, "--layers", args.layers, "--kinds", args.kinds,
                       "--time-kinds", args.time_kinds, timeout_s=args.timeout, gpu=True))
@@ -266,6 +267,7 @@ if __name__ == "__main__":
     parser.add_argument("--kinds", default="1,2,4", help="the kinds that both versions run and that are compared")
     parser.add_argument("--time-kinds", default="1,2,3,4,5,6,7", help="the kinds that the candidate runs, for timing")
     parser.add_argument("--timeout", type=int, default=3600, help="seconds of the sandbox")
+    parser.add_argument("--yes", "-y", action="store_true", help="start the paid Modal run without asking")
     parser.add_argument("--device", default="cuda")
     parser.add_argument("--small", action="store_true", help="tiny cases on a CPU, on a tiny checkpoint")
     parser.add_argument("--child", type=Path, help=argparse.SUPPRESS)
