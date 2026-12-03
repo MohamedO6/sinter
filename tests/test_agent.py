@@ -66,7 +66,8 @@ def test_the_log_of_a_session_holds_its_results_and_the_transcript_holds_its_str
 
 
 def test_the_agent_runs_on_the_default_model_at_the_default_effort_unless_a_model_is_named(tmp_path):
+    model, effort = AGENT_MODEL["claude"], AGENT_EFFORT["claude"]
     line = claude.command("prompt", tmp_path / "s.json", None, 1.0)
-    assert line[line.index("--model") + 1] == AGENT_MODEL and line[line.index("--effort") + 1] == AGENT_EFFORT
+    assert line[line.index("--model") + 1] == model and line[line.index("--effort") + 1] == effort
     named = claude.command("prompt", tmp_path / "s.json", "another-model", 1.0)
-    assert named[named.index("--model") + 1] == "another-model" and named[named.index("--effort") + 1] == AGENT_EFFORT
+    assert named[named.index("--model") + 1] == "another-model" and named[named.index("--effort") + 1] == effort

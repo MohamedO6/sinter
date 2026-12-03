@@ -13,6 +13,7 @@ from harness import agent
 from harness.agent import SHELL_DOMAINS
 from harness.config import AGENT_EFFORT, AGENT_MODEL, ROOT
 
+NAME = "claude"
 TOOLS = "Bash,Read,Edit,Write,Grep,Glob,WebSearch,WebFetch"
 BASH_TIMEOUT_MS = 45 * 60 * 1000  # a test command waits for a whole evaluation
 LOGIN = "CLAUDE_CODE_OAUTH_TOKEN"  # the login of Claude Code, where it is not in the user's own Claude settings
@@ -55,7 +56,7 @@ def command(prompt: str, settings_file: Path, model: str | None, max_dollars: fl
                  "--settings", str(settings_file), "--permission-mode", "dontAsk", "--permission-prompts", "none",
                  # The whole stream of the session: what the agent wrote, its tool calls and their results.
                  "--output-format", "stream-json", "--verbose", "--max-budget-usd", str(max_dollars)]
-    return arguments + ["--model", model or AGENT_MODEL, "--effort", AGENT_EFFORT]
+    return arguments + ["--model", model or AGENT_MODEL[NAME], "--effort", AGENT_EFFORT[NAME]]
 
 
 def environment() -> dict:
