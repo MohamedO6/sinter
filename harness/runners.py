@@ -26,7 +26,7 @@ from pathlib import Path
 
 from harness import practice
 from harness.adapter import TARGETS, load_target
-from harness.config import AWS_KEYS, MODAL_APP, ROOT, WEIGHTS_VOLUME, dollars_per_second
+from harness.config import AWS_KEYS, MODAL_APP, ROOT, WEIGHTS_VOLUME, dollars_per_second, gpu_type
 from harness.gpu.arm import unreadable
 from harness.gpu.scratch import run as run_script
 from harness.records import record_spend
@@ -39,6 +39,24 @@ class Run:
     seconds: float
     dollars: float
     log: str
+
+
+def confirm(gpu: str | None, yes: bool, more: str | None = None) -> None:
+    """Says what a paid Modal run costs, on ``gpu`` or on a CPU when it is None, and asks the person at the terminal
+    to go on. ``yes`` skips the question. With no terminal to ask on, and no ``yes``, the command stops."""
+    if gpu is None:
+        line = "Paid Modal run on a CPU"
+    else:
+        name, count = gpu_type(gpu)
+        line = f"Paid Modal run on {count}x {name} at ${dollars_per_second(gpu) * 3600:.2f} per hour"
+    line += f"; {more}." if more else "."
+    if yes:
+        return print(line, flush=True)
+    if not sys.stdin.isatty():
+        raise SystemExit(f"{line} No terminal to ask on: pass --yes to start it.")
+    print(line)
+    if input("Continue? [y/N] ").strip().lower() not in ("y", "yes"):
+        raise SystemExit("Nothing was started.")
 
 
 def scratch_volume(campaign: str) -> str:

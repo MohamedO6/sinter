@@ -142,6 +142,7 @@ Campaign ids in the evidence are shortened to their last part: `063b` is `flux3_
 
 | Feature | What it is | Where | Added | Evidence |
 | --- | --- | --- | --- | --- |
+| Ask before a paid run | `weights`, `originals`, `calibrate`, `profile`, `submit` and `campaign` without `--local`, and the target scripts that run on Modal, print the GPU, its price per hour and a campaign's caps, and ask `Continue? [y/N]`. `--yes` skips the question; with no terminal and no `--yes` the command stops. Runs inside a campaign do not ask. | `confirm` in `harness/runners.py`, `paid` in `harness/cli.py` | 9ea930c, 10b834e (2026-12-03) | Audit for outside users (issue 114): a typo or a copy-paste started B200 runs with no warning |
 | Arms run as an unprivileged user | The code under test runs without the harness's secrets, as the user `nobody` when the harness is root, with nothing about hidden cases in its sandbox. | `harness/gpu/` | 9255ff0 (2026-11-19) | not recorded |
 | Agent sandbox | The agent reads and writes only the workspace; reads of the repo, keys and Claude settings are denied. | `settings` in `harness/agent.py` | 632da75 (2026-11-19) | not recorded |
 | Fixed environment | The agent's session gets only a fixed list of environment variables. | `KEPT` in `harness/agent.py` | 896405d, merge 30a8837 (2026-11-19) | A key with an unknown prefix reached the agent's shell |

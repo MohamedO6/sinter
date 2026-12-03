@@ -1,7 +1,7 @@
 """Finds the first tensor of one linear-attention layer where the start code of Qwen 3.8 and transformers 5.25.0 differ,
 on the real weights. A paid GPU run of a few minutes: start it from this machine with
 
-    .venv/bin/python targets/qwen/diagnose_layer.py --modal [--gpu B200]
+    .venv/bin/python targets/qwen/diagnose_layer.py --modal [--gpu B200] [--yes]
 
 after `harness weights --target qwen`. It prints what it found. Nothing is saved.
 
@@ -33,10 +33,10 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 
 
-def launch(gpu: str | None, layer: int) -> None:
+def launch(gpu: str | None, layer: int, yes: bool) -> None:
     sys.path.insert(0, str(HERE.parents[1]))
     from harness.config import load_env
-    from harness.runners import ModalRunner, runtime
+    from harness.runners import ModalRunner, confirm, runtime
 
     load_env()
     code = HERE / "code" / "qwen"
@@ -44,6 +44,7 @@ def launch(gpu: str | None, layer: int) -> None:
              if path.is_file() and "__pycache__" not in path.parts}
     folder = f"/weights/{runtime('qwen')['weights']['folder']}"
     runner = ModalRunner("qwen", "", gpu=gpu)
+    confirm(runner.gpu, yes)
     print(f"running on {runner.gpu}; the output comes when the script ends")
     print(runner.python(Path(__file__).read_text(), files, folder, "--layer", str(layer), timeout_s=1800, gpu=True))
 
@@ -368,12 +369,13 @@ if __name__ == "__main__":
     parser.add_argument("folder", nargs="?", type=Path, help="the checkpoint folder, where the script runs")
     parser.add_argument("--modal", action="store_true", help="run on a Modal GPU with the weights volume")
     parser.add_argument("--gpu", help="the Modal GPU type; the default is the runtime's")
+    parser.add_argument("--yes", "-y", action="store_true", help="start the paid Modal run without asking")
     parser.add_argument("--device", default="cuda")
     parser.add_argument("--layer", type=int, default=0, help="a linear-attention layer")
     parser.add_argument("--small", action="store_true", help="tiny sizes, for a CPU trial on a tiny checkpoint")
     parsed = parser.parse_args()
     if parsed.modal:
-        launch(parsed.gpu, parsed.layer)
+        launch(parsed.gpu, parsed.layer, parsed.yes)
     else:
         try:
             for hub_kernels in (False,) if parsed.small else (True, False):
