@@ -12,6 +12,7 @@ its workspace. ``harness/agent.py`` makes that separation.
 """
 
 import os
+import re
 import shlex
 import tomllib
 
@@ -36,14 +37,22 @@ def sandbox_name(campaign_id: str) -> str:
     return f"campaign-{campaign_id}"
 
 
+def harness_packages() -> list[str]:
+    """The packages of pyproject.toml, with Modal pinned to the version on this machine."""
+    import modal
+
+    packages = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]["dependencies"]
+    return [f"modal=={modal.__version__}" if re.match(r"[\w.-]+", package)[0] == "modal" else package
+            for package in packages]
+
+
 def image(target: str):
     """The image of the target's GPU box, without the GPU, so that the agent can read and run its packages; a plain
     Python for a target with no GPU box. On top: a Python of the harness's own, with its packages, so that they
     change no package of the target; git, Node and Claude Code; and the user of the agent."""
     import modal
 
-    packages = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]["dependencies"]
-    packages = [f"modal=={modal.__version__}" if name == "modal" else name for name in packages]
+    packages = harness_packages()
     base = gpu_image(target) if (TARGETS / target / "runtime.json").exists() else \
         modal.Image.debian_slim(python_version="3.12")
     return (base.apt_install("git", "nodejs", "npm", "bubblewrap", "socat", "ripgrep")
