@@ -1,6 +1,45 @@
 # inference-testing
 
-Goal: a loop that lets a coding agent make an open-weight model run faster without changing what the model outputs. The first model is FLUX 3 Image Klein (FP8), and the second is Ming-Image-0.2-Design.
+A coding agent (headless Claude Code) makes the inference of an open-weight model faster without changing its output. It changes the inference code in a loop, and the harness judges each change on hidden cases that the agent never sees. A change is kept only when every output matches the original model's output within limits calibrated for the target, and when it is faster by more than the noise of the timing explains. The targets are FLUX 3 Image Klein (FP8), Ming-Image-0.2-Design, Amazon Ergo and Qwen 3.8 27B, plus two tiny models that run on a CPU, `fake` and `fake_llm`, for tests of the harness.
+
+Results: FLUX 3 Image Klein runs 4.41x faster on one B200, from 1.94 s to 0.44 s per image (the mean over its 24 kinds of input, batch size 1), for about $260 of GPU time. Ming-Image-0.2-Design runs 2.63x faster, for about $32.
+
+## Requirements
+
+- Python 3.11 or later.
+- For a real target:
+  - a Modal account, which runs the GPUs;
+  - an S3 bucket and an AWS key that can read and write it, for the store;
+  - a Claude Code login, for the agent;
+  - a Hugging Face token, for a gated model.
+
+[`.env.example`](.env.example) lists every setting that the harness reads. Copy it to `.env` and fill in what you need.
+
+## Try it free
+
+The `fake` target runs on this machine's CPU, needs no settings and costs nothing. From a fresh clone:
+
+```
+python3 -m venv .venv && . .venv/bin/activate
+pip install -e .
+harness originals --target fake --local --store store
+harness submit --target fake --local --store store --candidate targets/fake/code
+cp -r targets/fake/code fast && patch -s -d fast -p1 < targets/fake/calibration/fast.patch
+harness submit --target fake --local --store store --candidate fast
+harness campaign --target fake --local --store store --gpu-dollars 1 --agent-dollars 1 --hours 1 --max-failures-in-a-row 1 --max-iterations 0
+```
+
+- `originals` makes the original outputs of the starting code and keeps them in the folder `store`.
+- The first `submit` judges the starting code against itself. The verdict is `rejected`: it is not faster.
+- The patch computes each row of the fake model once instead of four times, with the same output.
+- The second `submit` judges the patched code. The verdict is `kept`: every output is the same, and each kind is 75% faster.
+- `campaign` with `--max-iterations 0` sets up a campaign and stops before the agent's first session. Without it, the agent works on the code; that needs a Claude Code login and spends Claude budget, up to `--agent-dollars`.
+
+A campaign folder holds the agent's workspace. It is in `/var/tmp/inference-campaigns` on Linux and `/Users/Shared/inference-campaigns` on macOS; `HARNESS_CAMPAIGNS` names another. As root, the harness runs the code under test as the user `nobody`, so the clone must be in a folder that `nobody` can read. Delete `store` and `fast` when you are done.
+
+## Costs
+
+A real target runs on rented Modal GPUs, B200s by default. `weights`, `originals`, `calibrate`, `profile`, `submit` and `campaign` start paid runs at once: no command asks for confirmation. A campaign stops at its caps, and then measures its final best once more on the GPU. `harness smoke` spends up to $8 of Claude budget.
 
 The spec is in Notion: [Spec: General-purpose inference optimization harness](https://app.notion.com/p/41d046be18798173b5d5eb69fe15106e).
 
