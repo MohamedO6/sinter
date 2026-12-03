@@ -9,7 +9,7 @@ A coding agent (headless Claude Code) makes a model's inference faster without c
 | FLUX 3 Image Klein (FP8) | 4.41x, 1.94 s to 0.44 s per image | about $260 |
 | Ming-Image-0.2-Design | 2.63x | about $32 |
 
-FLUX 3 Image Klein is timed on one B200 at batch size 1, as the mean over its 24 kinds of input.
+Both are timed on one B200 at batch size 1, as the mean over the kinds of input: 24 for FLUX, 7 for Ming.
 
 ## Try it free
 
