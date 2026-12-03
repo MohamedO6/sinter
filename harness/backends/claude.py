@@ -43,7 +43,7 @@ def settings(workspace: Path) -> dict:
 
 
 def command(prompt: str, settings_file: Path, model: str | None, max_dollars: float, session: str | None = None,
-            resume: bool = False) -> list[str]:
+            resume: bool = False, effort: str | None = None) -> list[str]:
     """``session`` names the session, a UUID. With ``resume``, the prompt is a new message in that session. The session
     has no limit on its turns: ``max_dollars`` and the campaign's deadline for the iteration bound it."""
     named = (["--resume", session] if resume else ["--session-id", session]) if session else []
@@ -56,7 +56,7 @@ def command(prompt: str, settings_file: Path, model: str | None, max_dollars: fl
                  "--settings", str(settings_file), "--permission-mode", "dontAsk", "--permission-prompts", "none",
                  # The whole stream of the session: what the agent wrote, its tool calls and their results.
                  "--output-format", "stream-json", "--verbose", "--max-budget-usd", str(max_dollars)]
-    return arguments + ["--model", model or AGENT_MODEL[NAME], "--effort", AGENT_EFFORT[NAME]]
+    return arguments + ["--model", model or AGENT_MODEL[NAME], "--effort", effort or AGENT_EFFORT[NAME]]
 
 
 def environment() -> dict:
@@ -66,8 +66,9 @@ def environment() -> dict:
                   "BASH_MAX_TIMEOUT_MS": str(BASH_TIMEOUT_MS)}
 
 
-def start(workspace: Path, prompt: str, log: Path, model: str | None = None, max_dollars: float = 20.0,
-          arguments: list[str] | None = None, session: str | None = None, resume: bool = False) -> subprocess.Popen:
+def start(workspace: Path, prompt: str, log: Path, model: str | None = None, effort: str | None = None,
+          max_dollars: float = 20.0, session: str | None = None, resume: bool = False,
+          arguments: list[str] | None = None) -> subprocess.Popen:
     """Starts the session, or with ``resume`` sends ``prompt`` to the session ``session`` again. The session writes
     its stream to the transcript of ``log``, and a resumed session adds to it. ``finish`` then writes the results to
     ``log``. ``arguments`` replaces the Claude Code command line, for tests: a resumed one gets
@@ -77,7 +78,7 @@ def start(workspace: Path, prompt: str, log: Path, model: str | None = None, max
     if arguments:
         line = arguments + (["--resume", session, prompt] if resume else [])
     else:
-        line = command(prompt, settings_file, model, max_dollars, session, resume)
+        line = command(prompt, settings_file, model, max_dollars, session, resume, effort)
     return agent.launch(line, workspace, environment(), log, resume)
 
 
@@ -107,21 +108,23 @@ def finish(log: Path) -> list[dict]:
             continue
         if isinstance(event, dict):
             found.append(event)
-    return found or [outcome_of(text)]
-
-
-def outcome(log: Path) -> dict:
-    """The result object that Claude Code printed: the last line of the log that is a JSON object."""
-    return outcome_of(log.read_text())
+    return [result(event) for event in found] or [outcome_of(text)]
 
 
 def outcome_of(text: str) -> dict:
-    """``outcome`` of the text of a log."""
+    """The last result object that Claude Code printed in the text of a log: its last line that is a JSON object."""
     for line in reversed(text.splitlines()):
         try:
             found = json.loads(line)
         except ValueError:
             continue
         if isinstance(found, dict):
-            return found
-    return {"is_error": True, "result": text[-2000:], "total_cost_usd": 0.0}
+            return result(found)
+    return {"is_error": True, "result": text[-2000:], "dollars": 0.0}
+
+
+def result(event: dict) -> dict:
+    """A result object of Claude Code as a result of any backend."""
+    return {key: value for key, value in event.items() if key != "total_cost_usd"} | {
+        "is_error": bool(event.get("is_error")), "result": str(event.get("result") or ""),
+        "dollars": float(event.get("total_cost_usd") or 0.0)}

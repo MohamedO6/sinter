@@ -19,8 +19,7 @@ from dataclasses import asdict
 from itertools import takewhile
 from pathlib import Path
 
-from harness import agent, kb, strategy, workspace
-from harness.backends import claude
+from harness import agent, backends, kb, strategy, workspace
 from harness.adapter import load_target, practice_cases
 from harness.briefing import FILE as BRIEFING, briefing, strategy_briefing
 from harness.config import (GRACE_S, ITERATION_S, PROJECT_MISSES, QUICK_REPEATS, SCRATCH_SECONDS, STEPS_PER_PROJECT,
@@ -911,28 +910,28 @@ class Campaign:
         log.parent.mkdir(exist_ok=True)
         log.with_suffix(".briefing.md").write_text(page)
         (self.workspace / BRIEFING).write_text(page)
+        backend = backends.get()
         left = max(0.5, self.state["caps"]["agent_dollars"] - self.state["agent_dollars"])
         # The session ends at the latest after ITERATION_S, or GRACE_S after the time of the campaign is used.
         left = max(0.0, self.state["caps"]["hours"] * 3600 - self.seconds())
         session, deadline = str(uuid.uuid4()), time.time() + min(ITERATION_S, left + GRACE_S)
-        self.watch(claude.start(self.workspace, page, log, model, max_dollars=left, arguments=arguments,
-                               session=session), deadline)
-        results = claude.finish(log)
+        self.watch(backend.start(self.workspace, page, log, model, max_dollars=left, arguments=arguments,
+                                 session=session), deadline)
+        results = backend.finish(log)
         report = results[-1]
-        self.state["agent_dollars"] += report.get("total_cost_usd") or 0.0
+        self.state["agent_dollars"] += report["dollars"]
         if message := self.nudge(report, deadline):
             # The session ended with nothing to show. It is resumed once, with the same caps, and its log gets both
             # results.
             left = self.state["caps"]["agent_dollars"] - self.state["agent_dollars"]
-            self.watch(claude.start(self.workspace, message, log, model, max_dollars=left, arguments=arguments,
-                                   session=session, resume=True), deadline)
-            again = claude.finish(log)
+            self.watch(backend.start(self.workspace, message, log, model, max_dollars=left, arguments=arguments,
+                                     session=session, resume=True), deadline)
+            again = backend.finish(log)
             first, report = report, (again[-1] if len(again) > len(results) else
                                      {"is_error": True, "result": "the resumed session gave no result",
-                                      "total_cost_usd": 0.0})
-            self.state["agent_dollars"] += report.get("total_cost_usd") or 0.0
-            report = first | report | {"nudged": True,
-                               "total_cost_usd": (first.get("total_cost_usd") or 0.0) + (report.get("total_cost_usd") or 0.0)}
+                                      "dollars": 0.0})
+            self.state["agent_dollars"] += report["dollars"]
+            report = first | report | {"nudged": True, "dollars": first["dollars"] + report["dollars"]}
         if self.strategy:
             self.directions(final=True)
             stored = self.listed(self.state.get("strategies", []))

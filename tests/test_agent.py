@@ -1,16 +1,17 @@
 import pwd
 
-from harness import agent
+from harness import agent, backends
 from harness.backends import claude
 from harness.config import AGENT_EFFORT, AGENT_MODEL
 
 
 def test_the_result_is_the_last_json_line_of_the_log(tmp_path):
     log = tmp_path / "session.json"
-    log.write_text('[claude-code:warning] {"model": "x"}\n{"total_cost_usd": 0.5, "result": "done"}\n')
-    assert claude.outcome(log) == {"total_cost_usd": 0.5, "result": "done"}
+    log.write_text('[claude-code:warning] {"model": "x"}\n{"total_cost_usd": 0.5, "result": "done", "num_turns": 3}\n')
+    assert claude.outcome_of(log.read_text()) == {"is_error": False, "result": "done", "dollars": 0.5, "num_turns": 3}
     log.write_text("no login\n")
-    assert claude.outcome(log)["is_error"] and "no login" in claude.outcome(log)["result"]
+    found = claude.outcome_of(log.read_text())
+    assert found["is_error"] and "no login" in found["result"] and found["dollars"] == 0.0
 
 
 def test_the_session_gets_no_keys_and_no_user_settings(tmp_path, monkeypatch):
@@ -56,8 +57,8 @@ def test_the_log_of_a_session_holds_its_results_and_the_transcript_holds_its_str
               '{"type": "user", "message": {"content": "go on"}}',
               '{"type": "result", "total_cost_usd": 0.25, "result": "second"}']
     agent.transcript(log).write_text("\n".join(stream) + "\n")
-    assert [found["result"] for found in claude.finish(log)] == ["first", "second"]
-    assert claude.outcome(log)["result"] == "second" and len(log.read_text().splitlines()) == 2
+    assert [(found["result"], found["dollars"]) for found in claude.finish(log)] == [("first", 0.5), ("second", 0.25)]
+    assert claude.outcome_of(log.read_text())["result"] == "second" and len(log.read_text().splitlines()) == 2
     assert "assistant" in agent.transcript(log).read_text()
     agent.transcript(log).write_text("Claude Code could not start\n")
     assert claude.finish(log)[0]["is_error"] and "could not start" in log.read_text()
@@ -71,3 +72,8 @@ def test_the_agent_runs_on_the_default_model_at_the_default_effort_unless_a_mode
     assert line[line.index("--model") + 1] == model and line[line.index("--effort") + 1] == effort
     named = claude.command("prompt", tmp_path / "s.json", "another-model", 1.0)
     assert named[named.index("--model") + 1] == "another-model" and named[named.index("--effort") + 1] == effort
+
+
+def test_the_backend_has_its_own_default_effort_unless_one_is_named(tmp_path):
+    line = claude.command("prompt", tmp_path / "s.json", None, 1.0, effort="max")
+    assert line[line.index("--effort") + 1] == "max" and backends.get() is backends.get("claude") is claude

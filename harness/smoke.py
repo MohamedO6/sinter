@@ -10,8 +10,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from harness import hosts
-from harness.backends.claude import outcome_of
+from harness import backends, hosts
 from harness.campaign import Campaign
 from harness.config import bucket
 from harness.evaluation import originals_job
@@ -43,7 +42,7 @@ def verdict(store, campaign_id: str) -> tuple[bool, str, dict]:
     key = f"campaigns/{campaign_id}/sessions/001.json"
     if not store.exists(key):
         return False, "the campaign saved no session", {}
-    session = outcome_of(store.get(key).decode(errors="replace"))
+    session = backends.get().outcome_of(store.get(key).decode(errors="replace"))
     found = [record for record in attempts(store, "fake")
              if record.get("campaign") == campaign_id and record["verdict"] in ("kept", "rejected")]
     if session.get("is_error"):
