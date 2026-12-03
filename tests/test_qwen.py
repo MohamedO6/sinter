@@ -1,6 +1,7 @@
 """The Qwen start code against transformers' Qwen3_5ForCausalLM, on a tiny random checkpoint with the released names.
 
-Needs torch and safetensors, and transformers 5.25.0 to make the checkpoint and compare with it. Skipped without them.
+Needs torch and safetensors, and transformers 5.25.0 to make the checkpoint and compare with it
+(`pip install -e ".[torch]"`). Skipped without them.
 """
 
 import json
