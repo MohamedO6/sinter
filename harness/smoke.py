@@ -6,7 +6,6 @@ iteration has a recorded verdict.
 """
 
 import json
-import os
 import tempfile
 import time
 from pathlib import Path
@@ -14,6 +13,7 @@ from pathlib import Path
 from harness import hosts
 from harness.agent import outcome_of
 from harness.campaign import Campaign
+from harness.config import bucket
 from harness.evaluation import originals_job
 from harness.records import attempts, new_id
 from harness.runners import LocalRunner
@@ -29,7 +29,7 @@ WAIT_S = 1800  # how long the command waits for the sandbox
 def store_for(host: str) -> str:
     """A store of its own: on S3 when the sandbox must reach it, else a fresh folder."""
     if host == "modal-cpu":
-        return f"s3://{os.environ['BENCH_S3_BUCKET']}/harness-smoke"
+        return f"s3://{bucket()}/harness-smoke"
     return tempfile.mkdtemp(prefix="harness-smoke-")
 
 

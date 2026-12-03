@@ -28,7 +28,7 @@ from dataclasses import asdict
 from pathlib import Path
 
 from harness import calibration, hosts, report, smoke
-from harness.adapter import TARGETS, load_target, option_text, starting_code
+from harness.adapter import TARGETS, load_target, names, option_text, starting_code
 from harness.campaign import Campaign, scratch
 from harness.compare import Limits
 from harness.config import CAMPAIGNS, load_env, store_uri
@@ -335,7 +335,7 @@ def main(argv: list[str] | None = None) -> None:
     def command(name, function, target=True):
         sub = commands.add_parser(name)
         sub.set_defaults(function=function)
-        sub.add_argument("--target", required=target, help="the model; a command that names a campaign reads it "
+        sub.add_argument("--target", required=target, choices=names(), help="the model; a command that names a campaign reads it "
                                                             "from the campaign")
         sub.add_argument("--gpu", help="the Modal GPU type, with a count for several, such as B200:8; the default is in "
                                          "the target's runtime.json")
