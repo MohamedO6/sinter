@@ -3,12 +3,12 @@ name = "inference-harness"
 version = "0.1.0"
 description = "A loop that lets a coding agent make a model run faster without changing its output"
 requires-python = ">=3.11"
-dependencies = ["boto3", "duckdb", "modal", "numpy", "pillow"]
+dependencies = ["boto3>=1.26.0", "duckdb>=0.7.1", "modal>=1.6.2", "numpy>=1.23.2", "pillow>=9.2.0"]
 
 [project.optional-dependencies]
 dev = ["pytest"]
-# for tests/test_ergo.py, on CPU
-ergo = ["torch", "safetensors", "transformers==5.25.0"]
+# for the tests of the language-model targets, on CPU; they are skipped without it
+torch = ["torch", "safetensors", "transformers==5.25.0"]
 
 [project.scripts]
 harness = "harness.cli:main"

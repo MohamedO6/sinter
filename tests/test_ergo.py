@@ -1,6 +1,6 @@
 """The Ergo start code against transformers' ErgoForCausalLM, on a tiny random checkpoint in the released layout.
 
-Needs torch and safetensors, and transformers 5.25.0 for the comparisons with it (`pip install -e ".[ergo]"`).
+Needs torch and safetensors, and transformers 5.25.0 for the comparisons with it (`pip install -e ".[torch]"`).
 Skipped without them.
 """
 
