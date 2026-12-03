@@ -67,46 +67,6 @@ An adapter (`harness/adapter.py`) loads the code and makes the output of a case 
   - `targets/fake/`: a tiny model that runs on a CPU, for tests of the harness. It takes 8 steps from seeded noise, and it offers them as single steps. Its step limits come from its calibration, against hand-set pixel limits that a reordering leaves. It times an image by counting the pixels that it computes, so a time is the same on every run.
 - `tests/`: run them with `.venv/bin/python -m pytest`.
 
-## Commands
-
-Install with `python -m venv .venv && .venv/bin/pip install -e ".[dev]"`. Each command takes `--target`. Add `--local --store <folder>` to run a fake target (`fake` or `fake_llm`) on this machine. A real target's hidden cases are in the store, at `targets/<name>/kinds/hidden.json`; a fake target keeps its own in the repository, in `targets/<name>/cases/hidden.json`. `--gpu` picks another Modal GPU type, and `--gpu B200:8` puts 8 of them in one sandbox, paid as 8. `--option NAME=VALUE` sets an option of the target, such as `--option layers=0-7` for a language model in `targets/shared/llm.py`; a run with options has its own originals and limits (the limits under the key `<gpu> <options>` of `limits.json`), and a campaign keeps the options it started with.
-
-| Command | What it does |
-| --- | --- |
-| `harness weights` | Puts the weights on the Modal volume, at the Hub revision that the target's `runtime.json` pins. It passes `HF_TOKEN` when it is set, for a gated repository. |
-| `harness originals` | Makes the original outputs, once for each GPU type. |
-| `harness calibrate` | Runs the calibration candidates. `--write` saves the allowed difference to `limits.json`. For a target with single steps it also runs the single-step checks of each candidate and derives the step limits; `--write` saves them too when they separate the candidates, and `--write-steps` saves only them and keeps the pixel limits in the file. `--reuse <run id>` reports on an earlier run and runs nothing. `--attempt <group>:<attempt id>` adds a stored attempt of a past campaign as a candidate. |
-| `harness submit --candidate <folder>` | Evaluates one folder of code by hand and prints the verdict. |
-| `harness profile` | Profiles one output of each kind of the starting code, or of the folder given with `--candidate`, and prints the time of each stage. `--load` profiles the load of the model instead. |
-| `harness campaign --gpu-dollars G --agent-dollars A --hours H --max-failures-in-a-row N` | Starts a campaign. The four caps are required. `--message "..."` adds your own instructions to every briefing. `--host` picks where it runs. `--start-from campaign/<id>` starts from the kept commits of an earlier campaign. |
-| `harness campaign --resume <id>` | Continues a campaign from what the store holds, in a new folder or a new sandbox. `--folder` continues one in its folder on this machine. |
-| `harness status --campaign <id>` | Prints the state, the attempts, the strategy sessions and projects, and the cost of a campaign, from the store. The counts go up to the last save; the attempts after it are counted apart. |
-| `harness report --campaign <id>` | Prints what happened in a campaign, from the store: the outcomes, the time and the cost of an iteration, how the tests ended, the scratch runs, the rejected changes by their gain, the strategy sessions and the projects with their steps, the kept changes and the errors. It works on a campaign that is still running: it counts up to the last save, at the end of an iteration, and lists the runs of the iteration in progress apart. `--compare <other id>` adds the time per output of the two final bests, kind by kind. |
-| `harness smoke --host <host>` | Runs one iteration of a campaign on the fake target with the real agent, and prints PASS or FAIL. It uses no GPU and needs a Claude login. Its store is a fresh folder, or `s3://$BENCH_S3_BUCKET/harness-smoke` with `--host modal-cpu`. Run it after a change to `harness/agent.py`, `harness/client.py`, `harness/hosts.py` or the briefing: the tests use a scripted agent, so they pass even when Claude Code cannot run the commands. |
-| `harness stop --campaign <id>` | Ends the sandbox of a campaign. The iteration in progress is lost. |
-| `harness export --campaign <id>` | Puts the kept commits on a branch `campaign/<id>` for review. |
-
-`--host` sets where the campaign loop and the agent run. A later host is one more function in `harness/hosts.py`.
-
-| `--host` | Campaign loop and agent | Evaluations |
-| --- | --- | --- |
-| `laptop` (default) | This machine. It must stay awake and online. | A fresh Modal GPU sandbox for each |
-| `modal-cpu` | One Modal CPU sandbox, with the image of the target's GPU box and no GPU. The command starts it and returns, and the sandbox ends when the campaign ends. | A fresh Modal GPU sandbox for each, started from the CPU sandbox |
-
-After every iteration a campaign saves its state, its commits and its sessions to the store, under `campaigns/<id>/`. For each iteration `sessions/<n>.json` holds Claude Code's result objects, one for each run of the session, and `sessions/<n>.transcript.jsonl` holds the whole stream of the session: what the agent wrote, its tool calls and their results. The transcript holds only what the agent saw, so nothing about a hidden case. Modal ends a sandbox after 24 hours at most, and `--resume` continues the campaign from the last saved iteration.
-
-The agent works in the `workspace/` folder of the campaign. Its briefing is also the file `.harness/briefing.md` there, so the agent can read it again, for example after Claude Code has compacted the session. The agent reads the web with its search and fetch tools, and its shell runs in the Claude Code sandbox: it reads and writes only the workspace and reaches only the hosts in `SHELL_DOMAINS` in `harness/agent.py`.
-
-- On the laptop, a campaign folder is in `/var/tmp/inference-campaigns/` on Linux and `/Users/Shared/inference-campaigns/` on macOS, or in the folder that `HARNESS_CAMPAIGNS` names.
-- The CPU sandbox runs the image of the target's GPU box, without the GPU, so the agent reads the source of its packages and runs its `python`, `nvcc` and `g++` there. The harness runs in a Python of its own, in `/opt/harness-python`, so its packages change none of the image. A target with no GPU box, such as the fake target, gets a plain Python image.
-- In the CPU sandbox, the harness runs as root and holds the keys. The agent runs as the user `agent`, which owns only the workspace: it cannot write the harness's files or read the harness's environment. Its Claude Code login is the Modal secret `claude-code`. Make it with `claude setup-token`, then `modal secret create claude-code CLAUDE_CODE_OAUTH_TOKEN=<the token>`.
-
-## Modal and the store
-
-- The harness reads its keys from `.env` on this machine, which git ignores. [`.env.example`](.env.example) lists them.
-- On Modal the harness uses the app `inference-testing` and the volume `hf-cache`, which keeps the weights between runs; it makes both when they are missing, and uses a volume of that name that the account already has. `--host modal-cpu` also needs the secret `claude-code` (see above).
-- The store is the folder or `s3://<bucket>/<prefix>` that `--store` or `HARNESS_STORE` names, or else `s3://$BENCH_S3_BUCKET/harness`. It holds the hidden cases, the original outputs, every attempt, every paid run and every campaign.
-
 ## Where things live
 
 - Features of the harness, and the ones it removed: [`FEATURES.md`](FEATURES.md).
@@ -116,3 +76,5 @@ The agent works in the `workspace/` folder of the campaign. Its briefing is also
 ## More
 
 - [How it works](docs/how-it-works.md): the keep rule, a test, sessions, profiles, scratch runs, projects, strategy sessions and single steps.
+- [Commands](docs/commands.md): every command and its options.
+- [Modal, hosts and the store](docs/modal-and-store.md): where a campaign runs, what it saves, the agent's workspace, and what Modal and the store hold.
