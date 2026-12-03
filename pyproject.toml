@@ -3,6 +3,8 @@ name = "sinter-harness"
 version = "0.1.0"
 description = "A loop that lets a coding agent make a model run faster without changing its output"
 requires-python = ">=3.11"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
 dependencies = ["boto3>=1.26.0", "duckdb>=0.7.1", "modal>=1.6.2", "numpy>=1.23.2", "pillow>=9.2.0"]
 
 [project.optional-dependencies]
@@ -14,7 +16,7 @@ torch = ["torch", "safetensors", "transformers==5.25.0"]
 sinter = "harness.cli:main"
 
 [build-system]
-requires = ["setuptools>=64"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [tool.setuptools.packages.find]
