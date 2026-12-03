@@ -1,22 +1,22 @@
 """The commands of a person who runs the harness by hand.
 
-  harness weights   --target T                  put the weights on the Modal volume
-  harness originals --target T                  make the original outputs
-  harness calibrate --target T                  run the calibration candidates and print the allowed difference and
-                                                the step limits
-  harness submit    --target T --candidate DIR  evaluate one candidate and print the verdict
-  harness profile   --target T                  profile the starting code, or the folder given with --candidate
-                    --load                      profile the load, and not an output
-  harness campaign  --target T --gpu-dollars G --agent-dollars A --hours H --max-failures-in-a-row N
-                                                start a campaign of the agent
-  harness campaign  --resume ID                 continue a campaign from what the store holds
-                    --host modal-cpu            run the campaign in a Modal sandbox, and not on this machine
-  harness status    --campaign ID               the state, the attempts and the cost of a campaign
-  harness report    --campaign ID               what happened in a campaign: outcomes, times, costs and tests
-                    --compare ID                and the time per output of its final best against another's
-  harness stop      --campaign ID               end the sandbox of a campaign
-  harness smoke     --host H                    one iteration on the fake target with the real agent: PASS or FAIL
-  harness export    --campaign ID               put the kept commits of a campaign on a branch of this repository
+  sinter weights   --target T                  put the weights on the Modal volume
+  sinter originals --target T                  make the original outputs
+  sinter calibrate --target T                  run the calibration candidates and print the allowed difference and
+                                               the step limits
+  sinter submit    --target T --candidate DIR  evaluate one candidate and print the verdict
+  sinter profile   --target T                  profile the starting code, or the folder given with --candidate
+                   --load                      profile the load, and not an output
+  sinter campaign  --target T --gpu-dollars G --agent-dollars A --hours H --max-failures-in-a-row N
+                                               start a campaign of the agent
+  sinter campaign  --resume ID                 continue a campaign from what the store holds
+                   --host modal-cpu            run the campaign in a Modal sandbox, and not on this machine
+  sinter status    --campaign ID               the state, the attempts and the cost of a campaign
+  sinter report    --campaign ID               what happened in a campaign: outcomes, times, costs and tests
+                   --compare ID                and the time per output of its final best against another's
+  sinter stop      --campaign ID               end the sandbox of a campaign
+  sinter smoke     --host H                    one iteration on the fake target with the real agent: PASS or FAIL
+  sinter export    --campaign ID               put the kept commits of a campaign on a branch of this repository
 
 A command that starts a paid Modal run says what it costs and asks first; --yes skips the question.
 """
@@ -250,7 +250,7 @@ def smoke_command(args) -> None:
 
 def stop(args) -> None:
     print("The sandbox is stopped." if hosts.stop(args.campaign) else "No sandbox of this campaign is running.")
-    print(f"Continue the campaign with: harness campaign --host modal-cpu --resume {args.campaign}")
+    print(f"Continue the campaign with: sinter campaign --host modal-cpu --resume {args.campaign}")
 
 
 def new_campaign(args, parent: Path) -> Campaign:
@@ -284,7 +284,7 @@ def start_on_host(args) -> None:
         passed += [name, str(value)] if value is not None else []
     sandbox = hosts.HOSTS[args.host](state["id"], passed, state["caps"]["hours"], state["target"])
     print(f"campaign {state['id']} runs in the sandbox {sandbox}. This machine can go offline.")
-    print(f"harness status --campaign {state['id']}\nharness stop --campaign {state['id']}")
+    print(f"sinter status --campaign {state['id']}\nharness stop --campaign {state['id']}")
 
 
 def campaign(args) -> None:
@@ -354,7 +354,8 @@ def export(args) -> None:
 
 def main(argv: list[str] | None = None) -> None:
     load_env()
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser = argparse.ArgumentParser(prog="sinter", description=__doc__,
+                                     formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(dest="command", required=True)
 
     def command(name, function, target=True, asks=False):

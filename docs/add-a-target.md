@@ -12,7 +12,7 @@ A target is one model, in the folder `targets/<name>/`. The harness finds every 
 - `cases/practice.json`: one practice prompt for each kind of input.
 - the hidden cases: in the store, at `targets/<name>/kinds/hidden.json`. A target whose hidden cases are no secret, such as a fake one, keeps them in the repository, in `cases/hidden.json`, which serves when the store has none.
 - `calibration/`: the candidates that set the allowed difference: `candidates.json` lists them with their group, and `<name>.patch` is each one's change to the starting code (see `harness/calibration.py`).
-- `limits.json`: the allowed difference for each GPU type (`cpu` for `fake`), and the step limits when the target has single steps. `harness calibrate --write` writes it.
+- `limits.json`: the allowed difference for each GPU type (`cpu` for `fake`), and the step limits when the target has single steps. `sinter calibrate --write` writes it.
 
 A target that runs on a GPU adds:
 
@@ -34,4 +34,4 @@ For a language model, `targets/shared/llm.py` is the adapter of a model served a
 
 ## Make it ready
 
-A target on a GPU needs its hidden cases in the store (`python -m targets.<name>.make_cases`, once for each store), its weights (`harness weights`), its originals on each GPU type (`harness originals`) and its limits there (`harness calibrate --write`) before a test can judge a change. The `limits.json` of each real target in the repository holds the limits on the B200; for another GPU type, run `originals` and then `calibrate --write` with that `--gpu`. See [Commands](commands.md).
+A target on a GPU needs its hidden cases in the store (`python -m targets.<name>.make_cases`, once for each store), its weights (`sinter weights`), its originals on each GPU type (`sinter originals`) and its limits there (`sinter calibrate --write`) before a test can judge a change. The `limits.json` of each real target in the repository holds the limits on the B200; for another GPU type, run `originals` and then `calibrate --write` with that `--gpu`. See [Commands](commands.md).

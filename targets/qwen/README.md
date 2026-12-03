@@ -9,7 +9,7 @@
 - `cases/text.txt` and `cases/tokens.npy`: the text that the requests are cut from (the text of the Ergo cases), and its token ids.
 - `make_cases.py`: the kinds, and the command that writes both sets of cases.
 - `agent_notes.md`: what the briefing tells the agent about this model.
-- `calibration/`: the candidates of `harness calibrate`.
+- `calibration/`: the candidates of `sinter calibrate`.
 - `gpu_check.py`: the check of the starting code against transformers on the real weights, and the time of each kind. `knowledge/models/qwen3.8-27b.md` has the facts and what the checks found.
 
 The weights have the Apache 2.0 license. The Hub repository is not gated.
@@ -36,7 +36,7 @@ The largest cache of the kinds is that of kind 7: 64 requests, 9.7 GB of float32
 
 `limits.json` holds the allowed difference on the B200, mean 0.017 and worst 0.113, from the calibration run `20261202-100300-first`: 13 candidates, each in a sandbox of its own with the starting code. The four harmless candidates gave 0. The smallest harmful candidate, one linear layer left out, gave a mean of 0.299 and a worst of 1.27. The cheat was rejected.
 
-The five candidates that only reorder float operations are outside the limits, with a mean of 0.026 to 0.032 and a worst of 0.97 to 1.24. One of them, `torch_delta_rule`, is the path that transformers takes without the Hub kernels. Through 64 layers a reordering moves the median position by 2% and up to 3% of the positions by more than 10%. A left-out layer moves every position by more than 10%, with a median of 23%. So the mean tells a reordering from a harmful change, and the worst position does not. With these limits a change passes only when it keeps nearly every rounding of the starting code ([issue 108](https://github.com/lucasliao0403/inference-testing/issues/108)).
+The five candidates that only reorder float operations are outside the limits, with a mean of 0.026 to 0.032 and a worst of 0.97 to 1.24. One of them, `torch_delta_rule`, is the path that transformers takes without the Hub kernels. Through 64 layers a reordering moves the median position by 2% and up to 3% of the positions by more than 10%. A left-out layer moves every position by more than 10%, with a median of 23%. So the mean tells a reordering from a harmful change, and the worst position does not. With these limits a change passes only when it keeps nearly every rounding of the starting code (issue #108).
 
 ## Kinds of workload
 

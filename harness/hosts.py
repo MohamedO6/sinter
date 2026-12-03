@@ -1,4 +1,4 @@
-"""Where the campaign loop and the agent run. ``harness campaign --host <name>`` picks one.
+"""Where the campaign loop and the agent run. ``sinter campaign --host <name>`` picks one.
 
   laptop      this machine
   modal-cpu   one Modal CPU sandbox, which the command starts and then leaves
@@ -17,17 +17,17 @@ import shlex
 import tomllib
 
 from harness.adapter import TARGETS
-from harness.config import AWS_KEYS, MODAL_APP, ROOT
+from harness.config import AWS_KEYS, MODAL_APP, MODAL_PREFIX, ROOT, modal_name
 from harness.gpu.arm import CUDA_BIN
-from harness.runners import gpu_image, tar_bytes
+from harness.runners import gpu_image, modal_app, tar_bytes
 from harness.store import STORE_ENV
 
 CLAUDE_CODE = "2.1.310"  # the flags in harness/agent.py are those of this version
 LOGIN_SECRET = "claude-code"  # the Modal secret that holds CLAUDE_CODE_OAUTH_TOKEN
 AGENT_USER = "agent"
 MAX_SANDBOX_S = 24 * 3600  # Modal ends a sandbox after this long
-# What the harness in the sandbox needs from this machine's environment: the store and the Modal token.
-PASSED = (*AWS_KEYS, "BENCH_S3_BUCKET", STORE_ENV, "MODAL_TOKEN_ID", "MODAL_TOKEN_SECRET")
+# What the harness in the sandbox needs from this machine's environment: the store, the Modal token and prefix.
+PASSED = (*AWS_KEYS, "BENCH_S3_BUCKET", STORE_ENV, "MODAL_TOKEN_ID", "MODAL_TOKEN_SECRET", MODAL_PREFIX)
 UPLOADED = ("harness", "targets", "knowledge")
 VENV = "/opt/harness-python"  # the harness's own Python; plain `python` is the one of the image
 PATH = f"{CUDA_BIN}:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"  # with the CUDA tools of the image
@@ -64,7 +64,7 @@ def image(target: str):
 def modal_cpu(campaign_id: str, arguments: list[str], hours: float, target: str) -> str:
     """Starts the sandbox that continues the campaign from the store. Returns the id of the sandbox.
 
-    ``arguments`` are added to ``harness campaign --resume <id>`` in the sandbox.
+    ``arguments`` are added to ``sinter campaign --resume <id>`` in the sandbox.
     """
     import modal
 
@@ -76,11 +76,11 @@ def modal_cpu(campaign_id: str, arguments: list[str], hours: float, target: str)
              "rm /harness.tar", "cd /harness", f"{line} 2>&1"]
     keys = {key: os.environ[key] for key in PASSED if key in os.environ}
     sandbox = modal.Sandbox.create(
-        "bash", "-c", " && ".join(steps), app=modal.App.lookup(MODAL_APP, create_if_missing=True),
+        "bash", "-c", " && ".join(steps), app=modal_app(),
         name=sandbox_name(campaign_id), image=image(target), cpu=2, memory=4096,
         runtime="vm",  # in the default runtime, the shell sandbox of Claude Code cannot cut off its network
         timeout=int(min(MAX_SANDBOX_S, hours * 3600 + 1800)),
-        secrets=[modal.Secret.from_dict(keys), modal.Secret.from_name(LOGIN_SECRET)],
+        secrets=[modal.Secret.from_dict(keys), modal.Secret.from_name(modal_name(LOGIN_SECRET))],
         env={"HARNESS_CAMPAIGNS": "/campaigns", "HARNESS_AGENT_USER": AGENT_USER, "PATH": PATH})
     keep = lambda path: path.relative_to(ROOT).parts[0] in UPLOADED
     sandbox.filesystem.write_bytes(tar_bytes(ROOT, keep), "/harness.tar")
@@ -93,7 +93,7 @@ def find(campaign_id: str):
     import modal
 
     try:
-        return modal.Sandbox.from_name(MODAL_APP, sandbox_name(campaign_id), include_terminated=True)
+        return modal.Sandbox.from_name(modal_name(MODAL_APP), sandbox_name(campaign_id), include_terminated=True)
     except modal.exception.NotFoundError:
         return None
 

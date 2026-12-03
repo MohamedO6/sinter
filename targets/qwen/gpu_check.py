@@ -3,7 +3,7 @@ workload. A paid GPU run: start it from this machine with
 
     .venv/bin/python targets/qwen/gpu_check.py --modal [--gpu H200] [--yes]
 
-after `harness weights --target qwen` has put the weight files on the weights volume. It runs in the target's image,
+after `sinter weights --target qwen` has put the weight files on the weights volume. It runs in the target's image,
 on the runner's GPU (`ModalRunner.python`), and prints what it found. Nothing is saved.
 
 The check:

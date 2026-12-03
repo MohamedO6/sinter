@@ -3,7 +3,7 @@ on the real weights. A paid GPU run of a few minutes: start it from this machine
 
     .venv/bin/python targets/qwen/diagnose_layer.py --modal [--gpu B200] [--yes]
 
-after `harness weights --target qwen`. It prints what it found. Nothing is saved.
+after `sinter weights --target qwen`. It prints what it found. Nothing is saved.
 
 transformers' Qwen3_5ForCausalLM runs a prefill of 2 random prompts of 2,048 tokens with `use_cache=True`, as
 gpu_check.py does, then one decode step, with hooks that keep every intermediate of the layer (layer 0 by default). Our
