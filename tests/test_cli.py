@@ -9,12 +9,14 @@ from harness.cli import main
 from harness.store import LocalStore
 
 
-def test_originals_then_submit_on_this_machine(tmp_path, capsys):
-    store = LocalStore(tmp_path / "store")  # it holds no hidden cases: those of the fake target are in the repository
-    common = ["--target", "fake", "--local", "--store", str(store.root)]
+def test_originals_then_submit_on_this_machine_with_relative_paths(tmp_path, capsys, monkeypatch):
+    edited(tmp_path, "fast", *FAST)
+    monkeypatch.chdir(tmp_path)
+    # The store holds no hidden cases: those of the fake target are in the repository.
+    common = ["--target", "fake", "--local", "--store", "store"]
     main(["originals", *common])
     assert "6 originals" in capsys.readouterr().out
-    main(["submit", *common, "--candidate", str(edited(tmp_path, "fast", *FAST))])
+    main(["submit", *common, "--candidate", "fast"])
     out = capsys.readouterr().out
     assert '"correct": {' in out and '"hidden": true' in out
     assert "worst" in out and "128x64" in out  # the table of the kinds, for a person
