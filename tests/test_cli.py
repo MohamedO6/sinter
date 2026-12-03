@@ -1,3 +1,4 @@
+import io
 import json
 import re
 
@@ -8,12 +9,44 @@ from conftest import FAST, HIDDEN, edited
 from harness import hosts
 from harness.cases import dumps
 from harness.cli import main
+from harness.runners import ModalRunner
 from harness.store import LocalStore
+
+
+class Terminal(io.StringIO):
+    def isatty(self):
+        return True
+
+
+def at_a_terminal(monkeypatch, answer: str | None) -> list[str]:
+    """A terminal on stdin. With no ``answer``, a question fails the test. Returns the questions asked."""
+    asked = []
+    monkeypatch.setattr("sys.stdin", Terminal())
+
+    def ask(question):
+        assert answer is not None, f"asked {question!r}"
+        return asked.append(question) or answer
+
+    monkeypatch.setattr("builtins.input", ask)
+    return asked
+
+
+class Started(Exception):
+    pass
+
+
+def no_modal(monkeypatch) -> None:
+    """A Modal run raises Started, so a test sees that the command went past the question and Modal is never called."""
+    def run(self, jobs):
+        raise Started(self.gpu)
+
+    monkeypatch.setattr(ModalRunner, "run", run)
 
 
 def test_originals_then_submit_on_this_machine_with_relative_paths(tmp_path, capsys, monkeypatch):
     edited(tmp_path, "fast", *FAST)
     monkeypatch.chdir(tmp_path)
+    at_a_terminal(monkeypatch, None)  # --local never asks
     # The store holds no hidden cases: those of the fake target are in the repository.
     common = ["--target", "fake", "--local", "--store", "store"]
     main(["originals", *common])
@@ -29,13 +62,14 @@ def test_a_campaign_on_another_host_is_put_in_the_store_and_continued_from_it(tm
     monkeypatch.setitem(hosts.HOSTS, "modal-cpu", lambda *arguments: started.append(arguments) or "sb-1")
     monkeypatch.setattr("harness.cli.CAMPAIGNS", tmp_path / "campaigns")
     monkeypatch.setattr(hosts, "find", lambda campaign_id: None)
+    at_a_terminal(monkeypatch, None)
     common = ["--local", "--store", str(tmp_path / "store")]
     main(["campaign", "--host", "modal-cpu", "--target", "fake", *common, "--gpu-dollars", "1", "--agent-dollars", "2",
           "--hours", "3", "--max-failures-in-a-row", "4", "--max-iterations", "0", "--message", "Try it."])
     (campaign_id, passed, hours, target), = started
     assert campaign_id.startswith("fake-") and hours == 3 and target == "fake" and f"campaign {campaign_id} runs in the sandbox sb-1" in \
         capsys.readouterr().out
-    assert passed == [*common, "--max-iterations", "0"] and not (tmp_path / "campaigns").exists()
+    assert passed == ["--yes", *common, "--max-iterations", "0"] and not (tmp_path / "campaigns").exists()
 
     main(["campaign", "--resume", campaign_id, *passed])  # what the host runs
     main(["status", "--campaign", campaign_id, *common])
@@ -84,3 +118,29 @@ def test_a_missing_store_and_an_unknown_target_are_named_in_one_line(monkeypatch
     with pytest.raises(SystemExit):
         main(["originals", "--target", "nope", "--local"])
     assert "invalid choice: 'nope'" in capsys.readouterr().err
+
+
+def test_a_paid_campaign_says_its_price_and_caps_and_starts_nothing_without_a_yes(tmp_path, capsys, monkeypatch):
+    asked = at_a_terminal(monkeypatch, "")
+    monkeypatch.setattr("harness.cli.CAMPAIGNS", tmp_path / "campaigns")
+    with pytest.raises(SystemExit, match="Nothing was started."):
+        main(["campaign", "--target", "flux3_klein", "--gpu", "B200:8", "--store", str(tmp_path / "store"),
+              "--gpu-dollars", "50", "--agent-dollars", "20", "--hours", "10", "--max-failures-in-a-row", "3"])
+    assert capsys.readouterr().out == ("Paid Modal run on 8x B200 at $50.00 per hour; caps: GPU $50.00, agent $20.00, "
+                                       "10 hours; the final measurement runs after the caps.\n")
+    assert asked == ["Continue? [y/N] "] and not (tmp_path / "campaigns").exists()
+
+
+def test_a_paid_run_starts_on_yes_or_with_yes_and_stops_with_no_terminal(tmp_path, capsys, monkeypatch):
+    no_modal(monkeypatch)
+    command = ["originals", "--target", "flux3_klein", "--gpu", "H100", "--store", str(tmp_path / "store")]
+    at_a_terminal(monkeypatch, "y")
+    with pytest.raises(Started):
+        main(command)
+    monkeypatch.setattr("sys.stdin", io.StringIO())  # no terminal, as in a script
+    with pytest.raises(SystemExit, match=r"Paid Modal run on 1x H100 at \$3.95 per hour. No terminal to ask on: "
+                                         r"pass --yes to start it."):
+        main(command)
+    with pytest.raises(Started):
+        main([*command, "-y"])
+    assert capsys.readouterr().out.endswith("Paid Modal run on 1x H100 at $3.95 per hour.\n")

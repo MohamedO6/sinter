@@ -17,6 +17,8 @@
   harness stop      --campaign ID               end the sandbox of a campaign
   harness smoke     --host H                    one iteration on the fake target with the real agent: PASS or FAIL
   harness export    --campaign ID               put the kept commits of a campaign on a branch of this repository
+
+A command that starts a paid Modal run says what it costs and asks first; --yes skips the question.
 """
 
 import argparse
@@ -37,7 +39,7 @@ from harness.evaluation import evaluation_job, limits, limits_key, originals_job
 from harness.profiler import (kinds_table, load_profile_job, load_summary, profile_job, read_profile, read_profiles,
                               summary)
 from harness.records import attempts, new_id
-from harness.runners import LocalRunner, ModalRunner
+from harness.runners import LocalRunner, ModalRunner, confirm
 from harness.store import open_store
 from harness.verdict import decide, hidden_report, kind_table
 
@@ -54,6 +56,14 @@ def store_argument(text: str) -> str:
 def runner(args):
     store = args.store or store_uri()
     return LocalRunner(store) if args.local else ModalRunner(args.target, store, args.gpu)
+
+
+def paid(args, gpu: str, caps: dict | None = None) -> None:
+    """Asks before a run on Modal GPUs, and not before one on this machine."""
+    if args.local:
+        return
+    confirm(gpu, args.yes, caps and f"caps: GPU ${caps['gpu_dollars']:.2f}, agent ${caps['agent_dollars']:.2f}, "
+                           f"{caps['hours']:g} hours; the final measurement runs after the caps")
 
 
 def target_option(args) -> str:
@@ -78,8 +88,14 @@ def report_run(run, result: dict) -> None:
         print(result["harness_error"])
 
 
+def weights(args) -> None:
+    confirm(None, args.yes)
+    ModalRunner(args.target, "").download_weights(target_option(args))
+
+
 def originals(args) -> None:
     run_on = runner(args)
+    paid(args, run_on.gpu)
     out = f"originals-runs/{args.target}/{new_id()}"
     run = run_on.run([originals_job(args.target, run_on.gpu, out, target_option(args), repeats=args.repeats,
                                     **options(args))])
@@ -120,6 +136,7 @@ def report_chains(chains: list[dict]) -> None:
 
 def submit(args) -> None:
     run_on = runner(args)
+    paid(args, run_on.gpu)
     out = f"attempts/{args.target}/{new_id()}"
     option = target_option(args)
     best, allowed = args.best or starting_code(args.target), limits(args.target, run_on.gpu, option)
@@ -140,6 +157,7 @@ def calibrate(args) -> None:
     if args.reuse:
         results = calibration.read(args.target, run_on.store, args.reuse, extra)
     else:
+        paid(args, run_on.gpu)
         with scratch() as workdir:  # an arm that runs as another user must read the candidates
             results = calibration.run(args.target, run_on, Path(workdir), new_id(), args.arms_per_job,
                                       args.only and args.only.split(","), extra, option=option, **options(args))
@@ -242,7 +260,9 @@ def new_campaign(args, parent: Path) -> Campaign:
         raise SystemExit("A new campaign needs --target, --gpu-dollars, --agent-dollars, --hours and "
                          "--max-failures-in-a-row.")
     start = code_patches(args.start_from, args.target) if args.start_from else ""
-    return Campaign.create(parent / f"{args.target}-{new_id()}", args.target, runner(args), caps,
+    run_on = runner(args)
+    paid(args, run_on.gpu, caps)
+    return Campaign.create(parent / f"{args.target}-{new_id()}", args.target, run_on, caps,
                            message=args.message or "", host=args.host, start=start, option=target_option(args))
 
 
@@ -252,12 +272,13 @@ def start_on_host(args) -> None:
         raise SystemExit("--folder continues a campaign on this machine. With --host, use --resume.")
     if args.resume:
         state = stored_state(args, args.resume)
+        paid(args, args.gpu, state["caps"])
     else:
         with tempfile.TemporaryDirectory() as parent:
             current = new_campaign(args, Path(parent))
             current.backup()
             state = current.state
-    passed = [name for name, on in (("--local", args.local),) if on]
+    passed = ["--yes"] + (["--local"] if args.local else [])  # the person was asked here; the sandbox has no terminal
     for name, value in (("--store", args.store), ("--model", args.model), ("--max-iterations", args.max_iterations),
                         ("--message", args.message if args.resume else None)):
         passed += [name, str(value)] if value is not None else []
@@ -272,12 +293,15 @@ def campaign(args) -> None:
     if (args.resume or args.folder) and args.option:
         raise SystemExit("A campaign keeps the options it started with: --option goes only with a new campaign.")
     if args.resume:
-        stored_state(args, args.resume)
+        state = stored_state(args, args.resume)
         if (CAMPAIGNS / args.resume).exists():
             raise SystemExit(f"{CAMPAIGNS / args.resume} exists. Continue it with --folder.")
+        paid(args, args.gpu, state["caps"])
         current = Campaign.restore(CAMPAIGNS / args.resume, runner(args))
     else:
         current = Campaign(args.folder, runner(args)) if args.folder else new_campaign(args, CAMPAIGNS)
+        if args.folder:
+            paid(args, current.runner.gpu, current.state["caps"])
     if (args.folder or args.resume) and args.message is not None:
         current.state["message"] = args.message
         current.save()
@@ -292,6 +316,7 @@ def campaign(args) -> None:
 
 def profile(args) -> None:
     run_on = runner(args)
+    paid(args, run_on.gpu)
     out = f"profiles/{args.target}/{new_id()}"
     job = load_profile_job if args.load else profile_job
     run = run_on.run([job(args.target, run_on.gpu, out, args.candidate or starting_code(args.target),
@@ -332,7 +357,7 @@ def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(dest="command", required=True)
 
-    def command(name, function, target=True):
+    def command(name, function, target=True, asks=False):
         sub = commands.add_parser(name)
         sub.set_defaults(function=function)
         sub.add_argument("--target", required=target, choices=names(), help="the model; a command that names a campaign reads it "
@@ -349,11 +374,13 @@ def main(argv: list[str] | None = None) -> None:
                               "with options has originals and limits of its own. A campaign keeps its options")
         sub.add_argument("--release-memory", action="store_true",
                          help="return cached GPU memory after each output, for a GPU that is too small for two arms")
+        if asks:
+            sub.add_argument("--yes", "-y", action="store_true", help="start the paid Modal run without asking")
         return sub
 
-    command("weights", lambda args: ModalRunner(args.target, "").download_weights(target_option(args)))
-    command("originals", originals).add_argument("--repeats", type=int, default=2)
-    sub = command("calibrate", calibrate)
+    command("weights", weights, asks=True)
+    command("originals", originals, asks=True).add_argument("--repeats", type=int, default=2)
+    sub = command("calibrate", calibrate, asks=True)
     sub.add_argument("--arms-per-job", type=int, default=2, help="the current best plus this many candidates, less one")
     sub.add_argument("--only", help="candidate names, separated by commas")
     sub.add_argument("--reuse", help="the id of an earlier calibration run: report on it and run nothing")
@@ -363,7 +390,7 @@ def main(argv: list[str] | None = None) -> None:
                                                           "step limits when rule B separates the candidates")
     sub.add_argument("--write-steps", action="store_true", help="write only the step limits, derived against the "
                                                                 "tight limits that limits.json holds, and keep those")
-    sub = command("campaign", campaign, target=False)
+    sub = command("campaign", campaign, target=False, asks=True)
     sub.add_argument("--host", choices=list(hosts.HOSTS), default="laptop",
                      help="where the campaign loop and the agent run")
     sub.add_argument("--folder", type=folder, help="continue the campaign in this folder")
@@ -390,10 +417,10 @@ def main(argv: list[str] | None = None) -> None:
     sub = command("export", export, target=False)
     sub.add_argument("--campaign", metavar="ID", help="the campaign, read from the store")
     sub.add_argument("--folder", type=folder, help="the folder of the campaign on this machine")
-    sub = command("profile", profile)
+    sub = command("profile", profile, asks=True)
     sub.add_argument("--candidate", type=folder, help="a folder of inference code")
     sub.add_argument("--load", action="store_true", help="profile the load of the model, and not an output")
-    sub = command("submit", submit)
+    sub = command("submit", submit, asks=True)
     sub.add_argument("--candidate", required=True, type=folder, help="a folder of inference code")
     sub.add_argument("--best", type=folder, help="the folder of the current best; the default is the starting code")
     args = parser.parse_args(argv)

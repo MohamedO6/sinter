@@ -39,7 +39,7 @@ A campaign folder holds the agent's workspace. It is in `/var/tmp/inference-camp
 
 ## Costs
 
-A real target runs on rented Modal GPUs, B200s by default. `weights`, `originals`, `calibrate`, `profile`, `submit` and `campaign` start paid runs at once: no command asks for confirmation. A campaign stops at its caps, and then measures its final best once more on the GPU. `harness smoke` spends up to $8 of Claude budget.
+A real target runs on rented Modal GPUs, B200s by default. `weights`, `originals`, `calibrate`, `profile`, `submit` and `campaign` start paid runs: each first says the GPU, its price per hour and, for a campaign, the caps, and asks to continue; `--yes` skips the question. A campaign stops at its caps, and then measures its final best once more on the GPU. `harness smoke` spends up to $8 of Claude budget.
 
 ## How it works
 
