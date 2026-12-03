@@ -34,4 +34,4 @@ For a language model, `targets/shared/llm.py` is the adapter of a model served a
 
 ## Make it ready
 
-A target on a GPU needs its weights (`harness weights`), its originals on each GPU type (`harness originals`) and its limits there (`harness calibrate --write`) before a test can judge a change. See [Commands](commands.md).
+A target on a GPU needs its hidden cases in the store (`python -m targets.<name>.make_cases`, once for each store), its weights (`harness weights`), its originals on each GPU type (`harness originals`) and its limits there (`harness calibrate --write`) before a test can judge a change. The `limits.json` of each real target in the repository holds the limits on the B200; for another GPU type, run `originals` and then `calibrate --write` with that `--gpu`. See [Commands](commands.md).
