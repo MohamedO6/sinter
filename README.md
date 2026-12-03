@@ -1,12 +1,49 @@
 # inference-testing
 
-Goal: a loop that lets a coding agent make an open-weight model run faster without changing what the model outputs. The first model is FLUX 3 Image Klein (FP8), and the second is Ming-Image-0.2-Design.
+A coding agent (headless Claude Code) makes the inference of an open-weight model faster without changing its output. It changes the inference code in a loop, and the harness judges each change on hidden cases that the agent never sees. A change is kept only when every output matches the original model's output within limits calibrated for the target, and when it is faster by more than the noise of the timing explains. The targets are FLUX 3 Image Klein (FP8), Ming-Image-0.2-Design, Amazon Ergo and Qwen 3.8 27B, plus two tiny models that run on a CPU, `fake` and `fake_llm`, for tests of the harness.
 
-The spec is in Notion: [Spec: General-purpose inference optimization harness](https://app.notion.com/p/41d046be18798173b5d5eb69fe15106e).
+Results: FLUX 3 Image Klein runs 4.41x faster on one B200, from 1.94 s to 0.44 s per image (the mean over its 24 kinds of input, batch size 1), for about $260 of GPU time. Ming-Image-0.2-Design runs 2.63x faster, for about $32.
+
+## Requirements
+
+- Python 3.11 or later.
+- For a real target:
+  - a Modal account, which runs the GPUs;
+  - an S3 bucket and an AWS key that can read and write it, for the store;
+  - a Claude Code login, for the agent;
+  - a Hugging Face token, for a gated model.
+
+[`.env.example`](.env.example) lists every setting that the harness reads. Copy it to `.env` and fill in what you need.
+
+## Try it free
+
+The `fake` target runs on this machine's CPU, needs no settings and costs nothing. From a fresh clone:
+
+```
+python3 -m venv .venv && . .venv/bin/activate
+pip install -e .
+harness originals --target fake --local --store store
+harness submit --target fake --local --store store --candidate targets/fake/code
+cp -r targets/fake/code fast && patch -s -d fast -p1 < targets/fake/calibration/fast.patch
+harness submit --target fake --local --store store --candidate fast
+harness campaign --target fake --local --store store --gpu-dollars 1 --agent-dollars 1 --hours 1 --max-failures-in-a-row 1 --max-iterations 0
+```
+
+- `originals` makes the original outputs of the starting code and keeps them in the folder `store`.
+- The first `submit` judges the starting code against itself. The verdict is `rejected`: it is not faster.
+- The patch computes each row of the fake model once instead of four times, with the same output.
+- The second `submit` judges the patched code. The verdict is `kept`: every output is the same, and each kind is 75% faster.
+- `campaign` with `--max-iterations 0` sets up a campaign and stops before the agent's first session. Without it, the agent works on the code; that needs a Claude Code login and spends Claude budget, up to `--agent-dollars`.
+
+A campaign folder holds the agent's workspace. It is in `/var/tmp/inference-campaigns` on Linux and `/Users/Shared/inference-campaigns` on macOS; `HARNESS_CAMPAIGNS` names another. As root, the harness runs the code under test as the user `nobody`, so the clone must be in a folder that `nobody` can read. Delete `store` and `fast` when you are done.
+
+## Costs
+
+A real target runs on rented Modal GPUs, B200s by default. `weights`, `originals`, `calibrate`, `profile`, `submit` and `campaign` start paid runs at once: no command asks for confirmation. A campaign stops at its caps, and then measures its final best once more on the GPU. `harness smoke` spends up to $8 of Claude budget.
 
 ## How it works
 
-A campaign is a loop. A coding agent (headless Claude Code) changes the inference code of a model. The harness runs the change and the current best on the same GPU, compares the outputs to the original outputs, and keeps the change only if the outputs match and it is faster. The spec has the design.
+A campaign is a loop. A coding agent (headless Claude Code) changes the inference code of a model. The harness runs the change and the current best on the same GPU, compares the outputs to the original outputs, and keeps the change only if the outputs match and it is faster.
 
 A target has kinds of input. A case of a kind is a prompt with the target's own parameters: an image size for an image model, or a batch, a number of prompt tokens and a number of new tokens for a language model. A change is kept when all of these hold:
 
@@ -101,7 +138,7 @@ An adapter (`harness/adapter.py`) loads the code and makes the output of a case 
 
 ## Commands
 
-Install with `python -m venv .venv && .venv/bin/pip install -e ".[dev]"`. Each command takes `--target`. Add `--local --store <folder>` to run a fake target (`fake` or `fake_llm`) on this machine; the store holds its hidden cases at `targets/<name>/kinds/hidden.json`. `--gpu` picks another Modal GPU type, and `--gpu B200:8` puts 8 of them in one sandbox, paid as 8. `--option NAME=VALUE` sets an option of the target, such as `--option layers=0-7` for a language model in `targets/shared/llm.py`; a run with options has its own originals and limits (the limits under the key `<gpu> <options>` of `limits.json`), and a campaign keeps the options it started with.
+Install with `python -m venv .venv && .venv/bin/pip install -e ".[dev]"`. Each command takes `--target`. Add `--local --store <folder>` to run a fake target (`fake` or `fake_llm`) on this machine. A real target's hidden cases are in the store, at `targets/<name>/kinds/hidden.json`; a fake target keeps its own in the repository, in `targets/<name>/cases/hidden.json`. `--gpu` picks another Modal GPU type, and `--gpu B200:8` puts 8 of them in one sandbox, paid as 8. `--option NAME=VALUE` sets an option of the target, such as `--option layers=0-7` for a language model in `targets/shared/llm.py`; a run with options has its own originals and limits (the limits under the key `<gpu> <options>` of `limits.json`), and a campaign keeps the options it started with.
 
 | Command | What it does |
 | --- | --- |
@@ -109,6 +146,7 @@ Install with `python -m venv .venv && .venv/bin/pip install -e ".[dev]"`. Each c
 | `harness originals` | Makes the original outputs, once for each GPU type. |
 | `harness calibrate` | Runs the calibration candidates. `--write` saves the allowed difference to `limits.json`. For a target with single steps it also runs the single-step checks of each candidate and derives the step limits; `--write` saves them too when they separate the candidates, and `--write-steps` saves only them and keeps the pixel limits in the file. `--reuse <run id>` reports on an earlier run and runs nothing. `--attempt <group>:<attempt id>` adds a stored attempt of a past campaign as a candidate. |
 | `harness submit --candidate <folder>` | Evaluates one folder of code by hand and prints the verdict. |
+| `harness profile` | Profiles one output of each kind of the starting code, or of the folder given with `--candidate`, and prints the time of each stage. `--load` profiles the load of the model instead. |
 | `harness campaign --gpu-dollars G --agent-dollars A --hours H --max-failures-in-a-row N` | Starts a campaign. The four caps are required. `--message "..."` adds your own instructions to every briefing. `--host` picks where it runs. `--start-from campaign/<id>` starts from the kept commits of an earlier campaign. |
 | `harness campaign --resume <id>` | Continues a campaign from what the store holds, in a new folder or a new sandbox. `--folder` continues one in its folder on this machine. |
 | `harness status --campaign <id>` | Prints the state, the attempts, the strategy sessions and projects, and the cost of a campaign, from the store. The counts go up to the last save; the attempts after it are counted apart. |
@@ -128,27 +166,18 @@ After every iteration a campaign saves its state, its commits and its sessions t
 
 The agent works in the `workspace/` folder of the campaign. Its briefing is also the file `.harness/briefing.md` there, so the agent can read it again, for example after Claude Code has compacted the session. The agent reads the web with its search and fetch tools, and its shell runs in the Claude Code sandbox: it reads and writes only the workspace and reaches only the hosts in `SHELL_DOMAINS` in `harness/agent.py`.
 
-- On the laptop, a campaign folder is in `/Users/Shared/inference-campaigns/`.
+- On the laptop, a campaign folder is in `/var/tmp/inference-campaigns/` on Linux and `/Users/Shared/inference-campaigns/` on macOS, or in the folder that `HARNESS_CAMPAIGNS` names.
 - The CPU sandbox runs the image of the target's GPU box, without the GPU, so the agent reads the source of its packages and runs its `python`, `nvcc` and `g++` there. The harness runs in a Python of its own, in `/opt/harness-python`, so its packages change none of the image. A target with no GPU box, such as the fake target, gets a plain Python image.
 - In the CPU sandbox, the harness runs as root and holds the keys. The agent runs as the user `agent`, which owns only the workspace: it cannot write the harness's files or read the harness's environment. Its Claude Code login is the Modal secret `claude-code`. Make it with `claude setup-token`, then `modal secret create claude-code CLAUDE_CODE_OAUTH_TOKEN=<the token>`.
 
-## Compute
+## Modal and the store
 
-- Modal ($500 in credits): use for runs on one GPU. Runs on 8 GPUs use all the credits in a short time.
-- AWS (large pool of credits): use for all work with 8 GPUs.
-
-## Infrastructure
-
-- Modal app `inference-testing`.
-  - Volume `hf-cache`: keeps the weights between runs.
-  - A run gets its keys from `.env` on this machine. The Modal secrets `inference-testing-hf` and `inference-testing-aws` exist, and the harness does not use them.
-  - Secret `claude-code`: the Claude Code login of the agent, for `--host modal-cpu`.
-- S3 bucket for run outputs, under the prefix `harness/`. `BENCH_S3_BUCKET` names it. It holds the hidden prompts, the original outputs, every attempt, every paid run and every campaign.
-- Local keys are in `.env`, which git ignores.
+- The harness reads its keys from `.env` on this machine, which git ignores. [`.env.example`](.env.example) lists them.
+- On Modal the harness uses the app `inference-testing` and the volume `hf-cache`, which keeps the weights between runs; it makes both when they are missing, and uses a volume of that name that the account already has. `--host modal-cpu` also needs the secret `claude-code` (see above).
+- The store is the folder or `s3://<bucket>/<prefix>` that `--store` or `HARNESS_STORE` names, or else `s3://$BENCH_S3_BUCKET/harness`. It holds the hidden cases, the original outputs, every attempt, every paid run and every campaign.
 
 ## Where things live
 
 - Features of the harness, and the ones it removed: [`FEATURES.md`](FEATURES.md).
 - Bugs and future features: GitHub issues.
-- Run results: S3.
-- Notes and specs: Notion.
+- Run results: the store.
