@@ -1,15 +1,23 @@
 """Settings that are the same for every target."""
 
 import os
+import sys
 from pathlib import Path
 
 from harness.store import STORE_ENV
 
 ROOT = Path(__file__).resolve().parent.parent
 MODAL_APP = "inference-testing"
-# Campaign folders are outside the home folder: the agent's sandbox may read nothing under the home folder, and
-# tools such as git and Python fail in a folder whose parents they cannot read.
-CAMPAIGNS = Path(os.environ.get("HARNESS_CAMPAIGNS", "/Users/Shared/inference-campaigns"))
+
+
+def default_campaigns(platform: str = sys.platform) -> Path:
+    """Campaign folders are outside the home folder: the agent's sandbox may read nothing under the home folder, and
+    tools such as git and Python fail in a folder whose parents they cannot read. Every user can reach both folders,
+    and both outlive a restart."""
+    return Path("/Users/Shared/inference-campaigns" if platform == "darwin" else "/var/tmp/inference-campaigns")
+
+
+CAMPAIGNS = Path(os.environ.get("HARNESS_CAMPAIGNS") or default_campaigns())
 WEIGHTS_VOLUME = "hf-cache"
 AGENT_MODEL = "claude-fable-5-2[1m]"  # the agent's model, unless --model names another; [1m] is a context of 1M tokens
 AGENT_EFFORT = "high"  # the agent's effort level
