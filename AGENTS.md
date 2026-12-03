@@ -29,7 +29,7 @@ This applies to code, comments, docstrings, `README.md`, `AGENTS.md`, and skill 
 
 ## Runs
 
-The design is in the Notion spec that [`README.md`](README.md) links to.
+The design is in [`docs/how-it-works.md`](docs/how-it-works.md).
 
 - Never commit run outputs (logs, metrics, raw results) to git. They go to S3.
 - A real run uses paid GPUs. Confirm the setup before you start one.
