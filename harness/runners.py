@@ -26,7 +26,7 @@ from pathlib import Path
 
 from harness import practice
 from harness.adapter import TARGETS, load_target
-from harness.config import AWS_KEYS, MODAL_APP, ROOT, WEIGHTS_VOLUME, dollars_per_second, gpu_type
+from harness.config import AWS_KEYS, MODAL_APP, ROOT, WEIGHTS_VOLUME, dollars_per_second, gpu_type, modal_name
 from harness.gpu.arm import unreadable
 from harness.gpu.scratch import run as run_script
 from harness.records import record_spend
@@ -61,13 +61,20 @@ def confirm(gpu: str | None, yes: bool, more: str | None = None) -> None:
 
 def scratch_volume(campaign: str) -> str:
     """The Modal volume that holds the home folder of the scratch runs of a campaign."""
-    return f"scratch-{campaign}"
+    return modal_name(f"scratch-{campaign}")
+
+
+def modal_app():
+    """The Modal app of every sandbox. Modal makes it when it is missing."""
+    import modal
+
+    return modal.App.lookup(modal_name(MODAL_APP), create_if_missing=True)
 
 
 def practice_volume(originals: str) -> str:
     """The Modal volume that holds the practice part of the originals under the store prefix ``originals``
     (``harness.practice``). It lasts: the originals under one prefix never change."""
-    return "practice-" + re.sub(r"[^\w.-]", "-", originals.removeprefix("originals/"))
+    return modal_name("practice-" + re.sub(r"[^\w.-]", "-", originals.removeprefix("originals/")))
 
 
 PRACTICE_KEYS = "keys.json"  # in the practice volume: the keys that it holds, written after them
@@ -210,8 +217,8 @@ class ModalRunner:
         weights = load_target(self.target, option).weights(runtime(self.target)["weights"])
         token = {"HF_TOKEN": os.environ["HF_TOKEN"]} if os.environ.get("HF_TOKEN") else {}
         sandbox = modal.Sandbox.create(
-            app=modal.App.lookup(MODAL_APP, create_if_missing=True), image=self.image(), timeout=3600,
-            volumes={"/weights": modal.Volume.from_name(WEIGHTS_VOLUME, create_if_missing=True)},
+            app=modal_app(), image=self.image(), timeout=3600,
+            volumes={"/weights": modal.Volume.from_name(modal_name(WEIGHTS_VOLUME), create_if_missing=True)},
             secrets=[modal.Secret.from_dict(token)] if token else [])
         try:
             process = sandbox.exec("bash", "-c", 'python -c "$0" "$@" 2>&1 | tail -5 && sync /weights && du -sh "$3"',
@@ -233,8 +240,8 @@ class ModalRunner:
 
         on_gpu = {"gpu": self.gpu, "cpu": runtime(self.target).get("cpu")} if gpu else {}
         sandbox = modal.Sandbox.create(
-            app=modal.App.lookup(MODAL_APP, create_if_missing=True), image=self.image(), timeout=timeout_s,
-            volumes={"/weights": modal.Volume.from_name(WEIGHTS_VOLUME).read_only()}, **on_gpu)
+            app=modal_app(), image=self.image(), timeout=timeout_s,
+            volumes={"/weights": modal.Volume.from_name(modal_name(WEIGHTS_VOLUME)).read_only()}, **on_gpu)
         try:
             sandbox.filesystem.make_directory("/job")
             for name, text in ({"script.py": script} | files).items():
@@ -259,9 +266,9 @@ class ModalRunner:
                  "tar -xf /job/harness.tar -C /job/harness"]
         steps += [f"mkdir -p {path} && tar -xf {path}.tar -C {path}" for path in remote.values()]
         steps += ["cd /job/harness", "python -m harness.gpu.evaluate /job/jobs.json 2>&1"]
-        app = modal.App.lookup(MODAL_APP, create_if_missing=True)
+        app = modal_app()
         secret = modal.Secret.from_dict({key: os.environ[key] for key in AWS_KEYS})
-        volume = modal.Volume.from_name(WEIGHTS_VOLUME).read_only()
+        volume = modal.Volume.from_name(modal_name(WEIGHTS_VOLUME)).read_only()
         start = time.time()
         # Without a CPU request, Modal promises a sandbox an eighth of a core, and loading and the harness's own work
         # slow down when the host is busy.
@@ -360,7 +367,7 @@ class ModalRunner:
                    f"python -m harness.practice {shlex.quote(self.store)} {self.target} {shlex.quote(originals)} "
                    f"/practice && cp /job/{PRACTICE_KEYS} /practice/{PRACTICE_KEYS} && sync /practice")
         secret = modal.Secret.from_dict({key: os.environ[key] for key in AWS_KEYS})
-        sandbox = modal.Sandbox.create(app=modal.App.lookup(MODAL_APP, create_if_missing=True), image=self.image(),
+        sandbox = modal.Sandbox.create(app=modal_app(), image=self.image(),
                                        timeout=1800, volumes={"/practice": volume}, secrets=[secret])
         try:
             sandbox.filesystem.make_directory("/job")
@@ -379,9 +386,9 @@ class ModalRunner:
         import modal
 
         kept = modal.Volume.from_name(scratch_volume(campaign), create_if_missing=True, version=2)
-        volumes = {"/weights": modal.Volume.from_name(WEIGHTS_VOLUME).read_only(), "/scratch/kept": kept}
+        volumes = {"/weights": modal.Volume.from_name(modal_name(WEIGHTS_VOLUME)).read_only(), "/scratch/kept": kept}
         volumes |= {"/practice": volume.read_only()} if volume is not None else {}
-        box = modal.Sandbox.create(app=modal.App.lookup(MODAL_APP, create_if_missing=True), image=self.image(),
+        box = modal.Sandbox.create(app=modal_app(), image=self.image(),
                                    gpu=self.gpu, cpu=runtime(self.target).get("cpu"), timeout=3600,
                                    idle_timeout=60,  # in case the harness is gone
                                    volumes=volumes, env={"WEIGHTS_DIR": "/weights"}, block_network=True)

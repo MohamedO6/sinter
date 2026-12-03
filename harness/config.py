@@ -19,6 +19,7 @@ def default_campaigns(platform: str = sys.platform) -> Path:
 
 CAMPAIGNS = Path(os.environ.get("HARNESS_CAMPAIGNS") or default_campaigns())
 WEIGHTS_VOLUME = "hf-cache"
+MODAL_PREFIX = "HARNESS_MODAL_PREFIX"  # the variable whose value starts the name of every Modal app, volume and secret
 AGENT_MODEL = "claude-fable-5-2[1m]"  # the agent's model, unless --model names another; [1m] is a context of 1M tokens
 AGENT_EFFORT = "high"  # the agent's effort level
 QUICK_REPEATS = 3  # how many times a practice case runs in the quick stage of a test
@@ -32,6 +33,11 @@ SCRATCH_SECONDS = 900  # the time limit of one script; its GPU time counts towar
 AWS_KEYS = ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_DEFAULT_REGION")
 # Modal's price of one GPU, in dollars per second. Read from https://modal.com/pricing on 2026-11-19.
 GPU_DOLLARS_PER_SECOND = {"B200": 0.001736, "H200": 0.001261, "H100": 0.001097, "L40S": 0.000542, "cpu": 0.0}
+
+
+def modal_name(name: str) -> str:
+    """The name of a Modal app, volume or secret, after the prefix that ``HARNESS_MODAL_PREFIX`` sets, if any."""
+    return os.environ.get(MODAL_PREFIX, "") + name
 
 
 def gpu_type(gpu: str) -> tuple[str, int]:

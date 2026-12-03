@@ -8,7 +8,8 @@ from types import SimpleNamespace
 import pytest
 
 from harness.adapter import TARGETS
-from harness.config import GPU_DOLLARS_PER_SECOND, gpu_type
+from harness import hosts
+from harness.config import GPU_DOLLARS_PER_SECOND, MODAL_PREFIX, gpu_type
 from harness.gpu.arm import unreadable
 from harness.runners import (RESTORE_HOME, SAVE_HOME, LocalRunner, ModalRunner, harness_tar, scratch_volume,
                              tool_commands)
@@ -65,10 +66,23 @@ def fake_modal(made: list):
     volume = lambda name, **options: SimpleNamespace(name=name, options=options,
                                                      read_only=lambda: SimpleNamespace(name=name, read_only=True))
     deleted = lambda name, **options: made.append(("deleted", name, options))
-    return SimpleNamespace(App=SimpleNamespace(lookup=lambda *a, **k: "app"),
+    return SimpleNamespace(App=SimpleNamespace(lookup=lambda name, **k: name),
                            Volume=SimpleNamespace(from_name=volume, objects=SimpleNamespace(delete=deleted)),
                            Sandbox=SimpleNamespace(create=lambda **settings: FakeBox(made, **settings)))
 
+
+def test_a_modal_prefix_starts_the_name_of_the_app_and_of_every_volume(tmp_path, monkeypatch):
+    made = []
+    monkeypatch.setitem(sys.modules, "modal", fake_modal(made))
+    monkeypatch.setenv(MODAL_PREFIX, "me-")
+    runner = ModalRunner("fake", "store", gpu="L40S")
+    monkeypatch.setattr(runner, "image", lambda: "image")
+    monkeypatch.setattr("harness.runners.runtime", lambda target: {})
+    runner.open_box("fake-1").terminate()
+    settings = made[0].settings
+    assert settings["app"] == "me-inference-testing"
+    assert {volume.name for volume in settings["volumes"].values()} == {"me-hf-cache", "me-scratch-fake-1"}
+    assert MODAL_PREFIX in hosts.PASSED  # the harness in the CPU sandbox uses the same names
 
 def test_each_script_has_a_sandbox_of_its_own_with_the_campaigns_home_and_no_network(tmp_path, monkeypatch):
     made = []
@@ -84,7 +98,8 @@ def test_each_script_has_a_sandbox_of_its_own_with_the_campaigns_home_and_no_net
         assert result["exit_code"] == 0 and paid.seconds > 0 and paid.gpu == "L40S"
     assert len(made) == 2 and all(box.ended for box in made)  # no sandbox outlives its script
     settings = made[1].settings
-    assert settings["block_network"] and "secrets" not in settings
+    assert settings["block_network"] and "secrets" not in settings and settings["app"] == "inference-testing"
+    assert settings["volumes"]["/weights"].name == "hf-cache"
     assert settings["volumes"]["/scratch/kept"].name == scratch_volume("fake-1") == "scratch-fake-1"
     assert settings["volumes"]["/weights"].read_only
     command = made[1].commands[-1][-1]  # the home comes from the volume first and goes back to it last

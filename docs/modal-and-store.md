@@ -26,4 +26,5 @@ The agent works in the `workspace/` folder of the campaign. Its briefing is also
 
 - The harness reads its keys from `.env` on this machine, which git ignores. [`.env.example`](../.env.example) lists them.
 - On Modal the harness uses the app `inference-testing` and the volume `hf-cache`, which keeps the weights between runs; it makes both when they are missing, and uses a volume of that name that the account already has. `--host modal-cpu` also needs the secret `claude-code` (see above).
+- `HARNESS_MODAL_PREFIX` puts a prefix before the name of the app, of each volume and of the secret: with `HARNESS_MODAL_PREFIX=me-`, the app `me-inference-testing`, the volume `me-hf-cache` and the secret `me-claude-code`. Set it when the account already uses one of these names for something else.
 - The store is the folder or `s3://<bucket>/<prefix>` that `--store` or `HARNESS_STORE` names, or else `s3://$BENCH_S3_BUCKET/harness`. It holds the hidden cases, the original outputs, every attempt, every paid run and every campaign.
