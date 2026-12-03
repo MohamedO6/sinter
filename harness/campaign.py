@@ -913,8 +913,8 @@ class Campaign:
         backend = backends.get()
         left = max(0.5, self.state["caps"]["agent_dollars"] - self.state["agent_dollars"])
         # The session ends at the latest after ITERATION_S, or GRACE_S after the time of the campaign is used.
-        left = max(0.0, self.state["caps"]["hours"] * 3600 - self.seconds())
-        session, deadline = str(uuid.uuid4()), time.time() + min(ITERATION_S, left + GRACE_S)
+        seconds = max(0.0, self.state["caps"]["hours"] * 3600 - self.seconds())
+        session, deadline = str(uuid.uuid4()), time.time() + min(ITERATION_S, seconds + GRACE_S)
         self.watch(backend.start(self.workspace, page, log, model, max_dollars=left, arguments=arguments,
                                  session=session), deadline)
         results = backend.finish(log)
