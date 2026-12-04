@@ -74,6 +74,17 @@ def test_the_memory_rule_stops_a_model_that_holds_too_much(weights, monkeypatch)
         target.generate(CASE)
 
 
+def test_a_short_selection_from_layer_0_may_also_hold_the_share_of_the_embeddings_of_the_layers_left_out(
+        weights, monkeypatch):
+    target = tiny(weights, monkeypatch, "layers=0-1")
+    share = TINY["vocab_size"] * TINY["hidden_size"] * 2 * 6 // 8  # bfloat16 embeddings, 6 of 8 layers left out
+    monkeypatch.setattr(target, "allocated", lambda: 2 * adapter.Target.rest_bytes_per_layer + share)
+    target.check_rest("after the load")
+    monkeypatch.setattr(target, "allocated", lambda: 2 * adapter.Target.rest_bytes_per_layer + share + 1)
+    with pytest.raises(adapter.MemoryRule, match="for the embeddings of the layers left out"):
+        target.check_rest("after the load")
+
+
 def files(folder: Path) -> dict[str, bytes]:
     return {path.relative_to(folder).as_posix(): path.read_bytes() for path in sorted(folder.rglob("*"))
             if path.is_file() and "__pycache__" not in path.parts}
