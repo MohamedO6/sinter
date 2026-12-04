@@ -7,7 +7,7 @@ from pathlib import Path
 from harness.adapter import TARGETS, starting_code
 from harness.compare import Limits
 from harness.store import open_store
-from harness.workload import DEFAULT, hidden_key
+from harness.workload import DEFAULT, hidden_key, shares
 
 
 def code_hash(folder: Path) -> str:
@@ -21,11 +21,14 @@ def code_hash(folder: Path) -> str:
 def base_job(target: str, gpu: str, option: str = "", workload: str = DEFAULT) -> dict:
     """The originals belong to one target, one GPU type, one version of the starting code and one set of the
     target's options (``harness.adapter.option_text``; none for the default run). The cases are those of
-    ``workload`` (``harness.workload``); the originals of every workload share one prefix."""
+    ``workload`` (``harness.workload``), and the originals of every workload share one prefix. The job holds the
+    shares of the kinds when they differ; with none, each kind counts the same."""
     originals = f"originals/{target}/{gpu}/{code_hash(starting_code(target))}" + (f"/{option}" if option else "")
+    weights = shares(target, workload)
     return {"target": target, "gpu": gpu, "hidden_cases": hidden_key(target, workload),
             "originals": originals} | ({"option": option} if option else {}) | (
-        {"workload": workload} if workload != DEFAULT else {})
+        {"workload": workload} if workload != DEFAULT else {}) | (
+        {"shares": weights} if len(set(weights.values())) > 1 else {})
 
 
 def originals_job(target: str, gpu: str, out: str, option: str = "", workload: str = DEFAULT, **fields) -> dict:

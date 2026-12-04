@@ -53,7 +53,8 @@ def test_a_workload_file_gives_its_kinds_their_shares_and_its_cases_are_apart(ta
     job = base_job("fake", "cpu", workload="busy")
     assert job["hidden_cases"] == "targets/fake/kinds/busy/hidden.json" and job["workload"] == "busy"
     assert job["originals"] == base_job("fake", "cpu")["originals"]  # one prefix: keys name the case by its digest
-    assert "workload" not in base_job("fake", "cpu")
+    assert job["shares"] == {"a": 0.75, "b": 0.25}  # a job holds the shares when they differ
+    assert "workload" not in base_job("fake", "cpu") and "shares" not in base_job("fake", "cpu")
     empty = LocalStore(tmp_path / "empty")
     found = evaluate.load_cases(job | {"kinds": None, "groups": ["practice", "hidden"]}, empty)
     assert [c.id for c in found] == ["pa", "pb", "ha", "hb"]

@@ -1,6 +1,7 @@
 import json
 from dataclasses import asdict
 
+import numpy as np
 import pytest
 from conftest import FAST, FAST_BUT_ONE_KIND_SLOW, FEWER_STEPS, base_job, edited
 
@@ -236,3 +237,16 @@ def test_a_fake_target_takes_its_hidden_cases_from_the_repository_and_a_real_one
     assert [case.id for case in evaluate.load_cases(job, empty)] == ["hid1", "hid2", "hid3"]
     with pytest.raises(FileNotFoundError):
         evaluate.load_cases(job | {"target": "flux3_klein"}, empty)
+
+
+def test_the_looks_and_the_verdict_weigh_each_kind_by_the_share_of_the_job(store, tmp_path):
+    shares = {"1": 0.6, "2": 0.3, "3": 0.1}
+    candidate = str(edited(tmp_path, "fast", *FAST))
+    made = result(store, tmp_path, arms={"best": str(starting_code("fake")), "candidate": candidate}, stop=STOP,
+                  shares=shares)
+    decision = decide(made, Limits(**STOP["limits"]))
+    kinds = decision["speed"]["kinds"]
+    assert {row["kind"]: row["share"] for row in kinds} == shares
+    mean = sum(shares[row["kind"]] * verdict.change(row) for row in kinds)
+    assert decision["speed"]["improvement"] == pytest.approx(1 - np.exp(mean))
+    assert made["arms"]["candidate"]["looks"][0]["improvement"] == pytest.approx(decision["speed"]["improvement"])
