@@ -62,7 +62,7 @@ def test_report_and_status_of_a_running_campaign_count_up_to_its_last_save(campa
     campaign.backup = lambda: None  # the store keeps the state of the first iteration, and gets the runs of the second
     scripted(campaign, tmp_path, f"edit({FAST[0]!r}, {FAST[1]!r})\n"
              "out['tested'] = run('.harness/bin/test', '1', 'compute each row once')")
-    main(["report", "--campaign", "fake-1", "--local", "--store", str(campaign.store.root)])
+    main(["report", "--campaign", "fake-1", "--store", str(campaign.store.root)])
     text = capsys.readouterr().out
     (kept,) = [record for record in attempts(campaign.store, "fake") if record["verdict"] == "kept"]
     assert text.splitlines()[1].endswith(" 1 iterations, 0.0 hours")
@@ -76,7 +76,7 @@ def test_report_and_status_of_a_running_campaign_count_up_to_its_last_save(campa
     agent = int(section(text, "ITERATION")[1].split("agent ")[1].split(" s")[0])
     assert agent >= 0
 
-    main(["status", "--campaign", "fake-1", "--local", "--store", str(campaign.store.root)])
+    main(["status", "--campaign", "fake-1", "--store", str(campaign.store.root)])
     lines = capsys.readouterr().out.splitlines()
     none = "0 unfinished, 0 checkpoint, 0 error"
     assert lines[1] == (f"attempts: 0 kept, 0 rejected, {none}; after the last save: 1 kept, 0 rejected, {none}; "
@@ -92,7 +92,7 @@ def test_the_report_of_a_finished_campaign_compares_with_another(campaign, tmp_p
     assert campaign.run() == "2 evaluations in a row kept no change"
     campaign.finish(passes=1)
     store = str(campaign.store.root)
-    main(["report", "--campaign", "fake-1", "--compare", "fake-1", "--local", "--store", store])
+    main(["report", "--campaign", "fake-1", "--compare", "fake-1", "--store", store])
     text = capsys.readouterr().out
     assert text.splitlines()[1].startswith("stopped: 2 evaluations in a row kept no change")
     result = section(text, "RESULT")
@@ -138,7 +138,7 @@ def test_the_report_counts_strategy_sessions_and_projects_apart(campaign, tmp_pa
     step(campaign, tmp_path, 1, "run('.harness/bin/project', 'again', 'another plan')\n"  # closes 'rows'
          "run('.harness/bin/git', 'reset', '--hard')\nrun('.harness/bin/git', 'clean', '-fd')")
     store = str(campaign.store.root)
-    main(["report", "--campaign", "fake-1", "--local", "--store", store])
+    main(["report", "--campaign", "fake-1", "--store", store])
     text = capsys.readouterr().out
     assert section(text, "RESULT")[0] == "RESULT   0 kept, 0 rejected, 1 unfinished, 2 checkpoint, 0 error"
     assert section(text, "TESTS")[:2] == ["TESTS    1 quick only", "2 stored checkpoints of projects"]
@@ -147,7 +147,7 @@ def test_the_report_counts_strategy_sessions_and_projects_apart(campaign, tmp_pa
         "open: 'again', 1 steps done", "'rows': closed after 2 steps, 1 scratch runs ($0.00), project 'again' replaced it",
         "'again': open after 1 steps, 0 scratch runs ($0.00)"]
     assert section(text, "SCRATCH")[0].startswith("SCRATCH  1 runs")
-    main(["status", "--campaign", "fake-1", "--local", "--store", store])
+    main(["status", "--campaign", "fake-1", "--store", store])
     lines = capsys.readouterr().out.splitlines()
     assert lines[1].startswith("attempts: 0 kept, 0 rejected, 1 unfinished, 2 checkpoint, 0 error;")
     assert lines[2].startswith("1 strategy sessions, in iterations 1; 2 projects: 0 kept, 1 closed")
@@ -166,11 +166,11 @@ def test_report_and_status_read_the_records_of_an_older_campaign(campaign, tmp_p
                                          "step": 2}, "")
     write_attempt(campaign.store, old | {"id": "o2", "verdict": "abandoned", "project": "p", "step": 2}, "")
     store = str(campaign.store.root)
-    main(["report", "--campaign", "fake-1", "--local", "--store", store])
+    main(["report", "--campaign", "fake-1", "--store", store])
     text = capsys.readouterr().out
     assert section(text, "RESULT")[0] == "RESULT   0 kept, 0 rejected, 1 unfinished, 0 checkpoint, 0 error, 1 abandoned"
     assert "1 projects: 0 kept, 0 closed, 0 open, 1 abandoned" in text
-    main(["status", "--campaign", "fake-1", "--local", "--store", store])
+    main(["status", "--campaign", "fake-1", "--store", store])
     assert "1 unfinished, 0 checkpoint, 0 error, 1 abandoned;" in capsys.readouterr().out
     assert "o1\tunfinished" in campaign.answer({"command": "kb", "arguments": ["attempts"]})[0]
 

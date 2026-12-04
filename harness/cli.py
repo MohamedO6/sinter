@@ -1,25 +1,6 @@
-"""The commands of a person who runs the harness by hand.
+"""The commands of a person who runs the harness by hand. `sinter <command> -h` lists the flags of a command.
 
-  sinter weights   --target T                  put the weights on the Modal volume
-  sinter originals --target T                  make the original outputs
-  sinter calibrate --target T                  run the calibration candidates and print the allowed difference and
-                                               the step limits
-  sinter submit    --target T --candidate DIR  evaluate one candidate and print the verdict
-  sinter profile   --target T                  profile the starting code, or the folder given with --candidate
-                   --load                      profile the load, and not an output
-  sinter campaign  --target T --gpu-dollars G --agent-dollars A --hours H --max-failures-in-a-row N
-                                               start a campaign of the agent
-  sinter campaign  --resume ID                 continue a campaign from what the store holds
-                   --host modal-cpu            run the campaign in a Modal sandbox, and not on this machine
-  sinter status    --campaign ID               the state, the attempts and the cost of a campaign
-  sinter report    --campaign ID               what happened in a campaign: outcomes, times, costs and tests
-                   --compare ID                and the time per output of its final best against another's
-  sinter stop      --campaign ID               end the sandbox of a campaign
-  sinter smoke     --host H                    one iteration on the fake target with the real agent: PASS or FAIL
-  sinter export    --campaign ID               put the kept commits of a campaign on a branch of this repository
-
-A command that starts a paid Modal run says what it costs and asks first; --yes skips the question.
-"""
+A command that starts a paid Modal run says what it costs and asks first; --yes skips the question."""
 
 import argparse
 import json
@@ -73,11 +54,11 @@ def target_option(args) -> str:
 
 def options(args) -> dict:
     made = {"release_memory": True} if args.release_memory else {}
-    if getattr(args, "hidden_cases", None):
+    if args.hidden_cases:
         made["hidden_cases"] = args.hidden_cases
-    if getattr(args, "groups", None):
+    if args.groups:
         made["groups"] = args.groups.split(",")
-    if getattr(args, "kinds", None):
+    if args.kinds:
         made["kinds"] = args.kinds.split(",")
     return made
 
@@ -344,6 +325,8 @@ def export(args) -> None:
             current = Campaign.restore(Path(parent) / args.campaign, runner(args))
             branch = export_branch(current.state, current.workspace)
     elif args.folder:
+        state = json.loads((args.folder / "state.json").read_text())
+        args.target, args.gpu = state["target"], state["gpu"]
         current = Campaign(args.folder, runner(args))
         branch = export_branch(current.state, current.workspace)
     else:
@@ -356,33 +339,43 @@ def main(argv: list[str] | None = None) -> None:
     load_env()
     parser = argparse.ArgumentParser(prog="sinter", description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
-    commands = parser.add_subparsers(dest="command", required=True)
+    commands = parser.add_subparsers(dest="command", required=True, metavar="COMMAND")
+    # The flags that several commands share: each command takes those it reads, and the others keep their default.
+    shared = {
+        "target": (["--target"], {"choices": names(), "help": "the model; a command that names a campaign reads it "
+                                                              "from the campaign"}),
+        "gpu": (["--gpu"], {"help": "the Modal GPU type, with a count for several, such as B200:8; the default is in "
+                                    "the target's runtime.json"}),
+        "local": (["--local"], {"action": "store_true",
+                                "help": "run on this machine, for a target that needs no GPU"}),
+        "store": (["--store"], {"type": store_argument, "help": "where outputs go: a folder or "
+                                                                "s3://<bucket>/<prefix>; the default is HARNESS_STORE"}),
+        "option": (["--option"], {"action": "append", "metavar": "NAME=VALUE",
+                                  "help": "an option of the target, such as layers=0-7 for a language model; "
+                                          "repeatable. A run with options has originals and limits of its own. A "
+                                          "campaign keeps its options"}),
+        "hidden_cases": (["--hidden-cases"], {"help": "the store key of another set of hidden cases"}),
+        "kinds": (["--kinds"], {"help": "the kinds of input to run, separated by commas; the default is every kind"}),
+        "groups": (["--groups"], {"help": "the case groups to run, separated by commas; the default is both"}),
+        "release_memory": (["--release-memory"], {
+            "action": "store_true",
+            "help": "return cached GPU memory after each output, for a GPU that is too small for two arms"}),
+        "yes": (["--yes", "-y"], {"action": "store_true", "help": "start the paid Modal run without asking"}),
+    }
+    run = ("target", "gpu", "local", "store", "option", "hidden_cases", "kinds", "groups", "release_memory", "yes")
 
-    def command(name, function, target=True, asks=False):
-        sub = commands.add_parser(name)
-        sub.set_defaults(function=function)
-        sub.add_argument("--target", required=target, choices=names(), help="the model; a command that names a campaign reads it "
-                                                            "from the campaign")
-        sub.add_argument("--gpu", help="the Modal GPU type, with a count for several, such as B200:8; the default is in "
-                                         "the target's runtime.json")
-        sub.add_argument("--local", action="store_true", help="run on this machine, for a target that needs no GPU")
-        sub.add_argument("--store", type=store_argument,
-                         help="where outputs go: a folder or s3://<bucket>/<prefix>; the default is HARNESS_STORE")
-        sub.add_argument("--hidden-cases", help="the store key of another set of hidden cases")
-        sub.add_argument("--kinds", help="the kinds of input to run, separated by commas; the default is every kind")
-        sub.add_argument("--groups", help="the case groups to run, separated by commas; the default is both")
-        sub.add_argument("--option", action="append", metavar="NAME=VALUE",
-                         help="an option of the target, such as layers=0-7 for a language model; repeatable. A run "
-                              "with options has originals and limits of its own. A campaign keeps its options")
-        sub.add_argument("--release-memory", action="store_true",
-                         help="return cached GPU memory after each output, for a GPU that is too small for two arms")
-        if asks:
-            sub.add_argument("--yes", "-y", action="store_true", help="start the paid Modal run without asking")
+    def command(name, function, text, flags, target=True):
+        sub = commands.add_parser(name, help=text, description=text)
+        sub.set_defaults(function=function, **{dest: None for dest in shared if dest not in flags})
+        for dest in flags:
+            flag_names, settings = shared[dest]
+            sub.add_argument(*flag_names, **settings, **({"required": target} if dest == "target" else {}))
         return sub
 
-    command("weights", weights, asks=True)
-    command("originals", originals, asks=True).add_argument("--repeats", type=int, default=2)
-    sub = command("calibrate", calibrate, asks=True)
+    command("weights", weights, "put the weights of the target on the Modal volume", ("target", "option", "yes"))
+    command("originals", originals, "make the original outputs", run).add_argument("--repeats", type=int, default=2)
+    sub = command("calibrate", calibrate, "run the calibration candidates and print the allowed difference and the "
+                                          "step limits", run)
     sub.add_argument("--arms-per-job", type=int, default=2, help="the current best plus this many candidates, less one")
     sub.add_argument("--only", help="candidate names, separated by commas")
     sub.add_argument("--reuse", help="the id of an earlier calibration run: report on it and run nothing")
@@ -392,7 +385,14 @@ def main(argv: list[str] | None = None) -> None:
                                                           "step limits when rule B separates the candidates")
     sub.add_argument("--write-steps", action="store_true", help="write only the step limits, derived against the "
                                                                 "tight limits that limits.json holds, and keep those")
-    sub = command("campaign", campaign, target=False, asks=True)
+    sub = command("profile", profile, "profile the starting code, or the folder given with --candidate", run)
+    sub.add_argument("--candidate", type=folder, help="a folder of inference code")
+    sub.add_argument("--load", action="store_true", help="profile the load of the model, and not an output")
+    sub = command("submit", submit, "evaluate one candidate and print the verdict", run)
+    sub.add_argument("--candidate", required=True, type=folder, help="a folder of inference code")
+    sub.add_argument("--best", type=folder, help="the folder of the current best; the default is the starting code")
+    sub = command("campaign", campaign, "start a campaign of the agent, or continue one",
+                  ("target", "gpu", "local", "store", "option", "yes"), target=False)
     sub.add_argument("--host", choices=list(hosts.HOSTS), default="laptop",
                      help="where the campaign loop and the agent run")
     sub.add_argument("--folder", type=folder, help="continue the campaign in this folder")
@@ -408,23 +408,21 @@ def main(argv: list[str] | None = None) -> None:
                                        "or --resume, it replaces the message of the campaign")
     sub.add_argument("--model", help="the model of the agent; the default is AGENT_MODEL in harness/config.py")
     sub.add_argument("--max-iterations", type=int, help="stop after this many iterations, with no final measurement")
-    command("status", status, target=False).add_argument("--campaign", metavar="ID", required=True)
-    sub = command("report", report_command, target=False)
+    command("status", status, "the state, the attempts and the cost of a campaign", ("store",)).add_argument(
+        "--campaign", metavar="ID", required=True)
+    sub = command("report", report_command, "what happened in a campaign: outcomes, times, costs and tests",
+                  ("store",))
     sub.add_argument("--campaign", metavar="ID", required=True)
     sub.add_argument("--compare", metavar="ID", help="a second campaign, to compare the final bests")
-    sub = command("smoke", smoke_command, target=False)
+    sub = command("smoke", smoke_command, "one iteration on the fake target with the real agent: PASS or FAIL",
+                  ("store",))
     sub.add_argument("--host", choices=list(hosts.HOSTS), default="laptop", help="where the loop and the agent run")
     sub.add_argument("--model", help="the model of the agent; the default is AGENT_MODEL in harness/config.py")
-    command("stop", stop, target=False).add_argument("--campaign", metavar="ID", required=True)
-    sub = command("export", export, target=False)
+    command("stop", stop, "end the sandbox of a campaign", ()).add_argument("--campaign", metavar="ID", required=True)
+    sub = command("export", export, "put the kept commits of a campaign on a branch of this repository",
+                  ("store",))
     sub.add_argument("--campaign", metavar="ID", help="the campaign, read from the store")
     sub.add_argument("--folder", type=folder, help="the folder of the campaign on this machine")
-    sub = command("profile", profile, asks=True)
-    sub.add_argument("--candidate", type=folder, help="a folder of inference code")
-    sub.add_argument("--load", action="store_true", help="profile the load of the model, and not an output")
-    sub = command("submit", submit, asks=True)
-    sub.add_argument("--candidate", required=True, type=folder, help="a folder of inference code")
-    sub.add_argument("--best", type=folder, help="the folder of the current best; the default is the starting code")
     args = parser.parse_args(argv)
     args.function(args)
 

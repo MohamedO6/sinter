@@ -74,7 +74,7 @@ def test_a_campaign_on_another_host_is_put_in_the_store_and_continued_from_it(tm
     assert passed == ["--yes", *common, "--max-iterations", "0"] and not (tmp_path / "campaigns").exists()
 
     main(["campaign", "--resume", campaign_id, *passed])  # what the host runs
-    main(["status", "--campaign", campaign_id, *common])
+    main(["status", "--campaign", campaign_id, "--store", str(tmp_path / "store")])
     out = capsys.readouterr().out
     assert "stopped: 0 iterations are done" in out and "caps: GPU $1.00, agent $2.00, 3 hours" in out
     state = json.loads(LocalStore(tmp_path / "store").get(f"campaigns/{campaign_id}/state.json"))
@@ -164,3 +164,13 @@ def test_a_target_script_asks_before_its_paid_modal_run(script, arguments, capsy
     monkeypatch.setattr("sys.argv", [*command, "--yes"])
     with pytest.raises(Started):
         runpy.run_path(str(TARGETS / script), run_name="__main__")
+
+
+def test_each_command_shows_only_the_flags_it_reads(capsys):
+    with pytest.raises(SystemExit):
+        main(["-h"])
+    assert "end the sandbox of a campaign" in capsys.readouterr().out
+    with pytest.raises(SystemExit):
+        main(["status", "-h"])
+    out = capsys.readouterr().out
+    assert "--store" in out and "--gpu" not in out and "--local" not in out
