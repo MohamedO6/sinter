@@ -1,10 +1,12 @@
 import json
+from pathlib import Path
 from types import SimpleNamespace
 
 from conftest import base_job, edited
 
 from harness.adapter import starting_code
-from harness.gpu.evaluate import DEFAULTS, restore_caches, run_job, save_caches
+from harness.gpu.arm import tool_env
+from harness.gpu.evaluate import CACHE_FOLDERS, DEFAULTS, restore_caches, run_job, save_caches
 
 # The fake model with a kernel cache: it writes one file under the home folder when it is imported.
 CACHING = ("STEPS = 8", "STEPS = 8\nfrom pathlib import Path\nKERNEL = Path.home() / '.cache' / 'kernels' / 'blur'\n"
@@ -25,6 +27,13 @@ def test_a_cache_keeps_only_the_files_in_the_cache_folders(tmp_path, store):
     restore_caches([second], job, store)
     assert sorted(str(path.relative_to(second.out)) for path in second.out.rglob("*") if path.is_file()) == \
         ["home/.triton/cache/kernel.so"]
+
+
+def test_every_folder_of_a_kernel_tool_is_in_a_stored_cache_folder(tmp_path):
+    folders = {name: value for name, value in tool_env(tmp_path).items() if name.endswith("_DIR")}
+    assert "TORCHINDUCTOR_CACHE_DIR" in folders
+    for name, value in folders.items():
+        assert any(Path(value).is_relative_to(tmp_path / cache) for cache in CACHE_FOLDERS), name
 
 
 def test_only_a_run_with_no_hidden_case_writes_a_cache(store, tmp_path):

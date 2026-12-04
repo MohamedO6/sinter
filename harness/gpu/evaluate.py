@@ -68,6 +68,9 @@ A job is a JSON object, and the file holds one job or a list of jobs:
                    check ends the worker but fails no output: the check records the error, a job with ``stop`` stops,
                    and the arm's later checks do not run.
 
+While the arms start, the job reads the target's weight files once, in parallel parts, so that the loads find them
+in memory. Nothing is timed before that read ends.
+
 A compile cache holds the kernels that an arm compiled at load. With it, the next load of the same code compiles
 less. A cache never holds anything from a hidden prompt: a job with ``stop`` packs its caches before its first
 hidden case, and any other job writes a cache only when it runs no hidden case.
@@ -113,11 +116,12 @@ CHECKS = {"arms": ["candidate"], "steps": "all", "loop_cases": 3}
 # Where Triton and PyTorch keep compiled kernels, under the home folder of an arm. The cache of the CUDA driver in
 # .nv is left out: it is about 200 MB, and a load is not faster with it.
 CACHE_FOLDERS = (".triton", ".cache")
-CACHE_LIMIT = 32 * 2**20  # a larger cache is not stored
+CACHE_LIMIT = 256 * 2**20  # a larger cache is not stored
 
 
 SPENT = defaultdict(float)  # the wall time of each part of the job that runs now; result.json holds it
 THREADS = 8  # for reads and writes of the store
+READERS, PART = 16, 1 << 30  # the threads that read the weights ahead, and the bytes of one part of a file
 
 
 @contextmanager
@@ -187,6 +191,48 @@ def load_cases(job: dict, store) -> list[Case]:
     # The practice case of a kind runs before its hidden case, so the hidden case does not pay for the first use
     # of the shape.
     return sorted(cases, key=lambda case: case.group != "practice")
+
+
+def weight_files(job: dict) -> list[Path]:
+    """The weight files of the job's target and options under ``$WEIGHTS_DIR``, as its runtime.json names them. None
+    without ``$WEIGHTS_DIR`` or a runtime.json."""
+    spec = TARGETS / job["target"] / "runtime.json"
+    if not os.environ.get("WEIGHTS_DIR") or not spec.is_file():
+        return []
+    weights = load_target(job["target"], job.get("option", "")).weights(json.loads(spec.read_text())["weights"])
+    folder = Path(os.environ["WEIGHTS_DIR"]) / weights["folder"]
+    return sorted({path for pattern in weights["files"] for path in folder.glob(pattern) if path.is_file()})
+
+
+def read_part(path: Path, offset: int, length: int) -> int:
+    """Reads ``length`` bytes of a file from ``offset`` and returns how many it read."""
+    buffer, done = memoryview(bytearray(16 << 20)), 0
+    with open(path, "rb", buffering=0) as file:
+        file.seek(offset)
+        while done < length and (count := file.readinto(buffer[:min(len(buffer), length - done)])):
+            done += count
+    return done
+
+
+def read_ahead(job: dict) -> ThreadPoolExecutor:
+    """Starts to read the weight files in parts of ``PART`` bytes on ``READERS`` threads: a network volume serves
+    parallel reads faster than a loader that reads one file after the other. ``read_weights`` waits for the end."""
+    pool = ThreadPoolExecutor(READERS)
+    for path in weight_files(job):
+        size = path.stat().st_size
+        for offset in range(0, size, PART):
+            pool.submit(read_part, path, offset, min(PART, size - offset))
+    return pool
+
+
+AHEAD = []  # the reads that the job runs now
+
+
+def read_weights() -> None:
+    """Waits until the job has read its weight files ahead, so that the reads disturb no timing."""
+    with spent("read_ahead"):
+        while AHEAD:
+            AHEAD.pop().shutdown()
 
 
 def restore_caches(arms: list[Arm], job: dict, store, packed: dict[str, bytes] | None = None) -> None:
@@ -372,6 +418,7 @@ def make_originals(job: dict, store, workdir: Path) -> dict:
     (name, code), = job["arms"].items()
     arm = Arm(name, job["target"], Path(code), workdir, job.get("option", ""))
     load = arm.request({"op": "load"}, job["load_timeout_s"])
+    read_weights()
     runs, chains, failed_in = [], [], None if load else "load"
     for case in load_cases(job, store) if load else []:
         key, first = original_key(job["originals"], case), None
@@ -620,6 +667,7 @@ def evaluate(job: dict, store, workdir: Path) -> dict:
         with spent("originals"):  # read while the arms load
             originals = dict(zip([case.id for case in cases], pool.map(original, cases)))
         loaded = [future.result() for future in loading]
+    read_weights()
     runs = {arm.name: [] for arm in arms}
     warmups = {arm.name: 0.0 for arm in arms}
     kept = {}  # the outputs to save. They are saved after the last run, so that the saving disturbs no timing.
@@ -761,6 +809,7 @@ def make_profile(job: dict, store, workdir: Path) -> dict:
     arm = Arm(name, job["target"], Path(code), workdir, job.get("option", ""))
     restore_caches([arm], job, store)
     load = arm.request({"op": "load"}, job["load_timeout_s"])
+    read_weights()
     trace = arm.out / "trace.json"
     errors = profile_kinds(arm, load, job, store, trace) if load else {}
     arm.stop()
@@ -818,11 +867,13 @@ def run_job(job: dict, workdir: Path) -> None:
     SPENT.clear()
     result = {"job": {key: value for key, value in job.items() if key != "store"}, "started": started}
     try:
+        AHEAD.append(read_ahead(job))
         result["arms"] = MODES[job["mode"]](job, store, workdir)
         cases = load_cases(job, store)
         result["cases"] = [{"id": c.id, "group": c.group, "kind": c.kind} | c.params for c in cases]
     except BaseException:  # a harness failure is recorded too, so that the caller never waits for a missing file
         result["harness_error"] = traceback.format_exc()
+    read_weights()
     result["seconds"] = time.time() - started
     result["harness_seconds"] = dict(SPENT)
     store.put(f"{job['out']}/result.json", json.dumps(result, indent=1).encode())
