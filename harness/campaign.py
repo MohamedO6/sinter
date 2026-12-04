@@ -1136,8 +1136,12 @@ class Campaign:
                 # The last session failed, for example at a usage limit. The wait comes before the next iteration,
                 # so that a campaign that stops does not wait, and it counts toward the time limit.
                 print(f"the session failed: {str(report.get('result'))[:200]}; waiting {RETRY_S} s", flush=True)
-                time.sleep(RETRY_S)
-                self.state["seconds"] += RETRY_S
+                waited = 0.0
+                while waited < RETRY_S and not self.stop_requested():  # a stop request ends the wait
+                    step = min(max(STOP_POLL_S, 1), RETRY_S - waited)
+                    time.sleep(step)
+                    waited += step
+                self.state["seconds"] += waited
                 wait = False
                 continue
             report = self.iteration(model)

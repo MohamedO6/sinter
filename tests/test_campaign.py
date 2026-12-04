@@ -486,15 +486,26 @@ def test_a_failed_session_after_one_that_worked_waits(campaign, monkeypatch):
 
 def test_the_wait_after_a_failed_session_comes_before_the_next_iteration(campaign, monkeypatch):
     monkeypatch.setattr("harness.campaign.RETRY_S", 1000)
+    monkeypatch.setattr("harness.campaign.STOP_POLL_S", 400)
     slept = []
     monkeypatch.setattr("harness.campaign.time.sleep", lambda seconds: slept.append(seconds))
     campaign.worked = True  # a session of this process reached the model, so the failure is worth a wait
     iteration = campaign.iteration
     failed = [sys.executable, "-c", "print('{\"is_error\": true, \"result\": \"usage limit reached\"}')"]
     campaign.iteration = lambda model: iteration(model, arguments=failed)
-    assert campaign.run(max_iterations=1) == "1 iterations are done" and 1000 not in slept
-    assert campaign.run(max_iterations=2) == "2 iterations are done" and slept.count(1000) == 1
+    assert campaign.run(max_iterations=1) == "1 iterations are done" and 400 not in slept
+    assert campaign.run(max_iterations=2) == "2 iterations are done" and [s for s in slept if s >= 200] == [400, 400, 200]
     assert campaign.state["seconds"] >= 1000  # the wait counts toward the time limit
+    # A stop request is seen within one poll of the wait.
+    def sleep(seconds):  # sinter stop --finish during the first poll of the wait, which then looks again
+        if seconds >= 200:
+            slept.append(seconds)
+            campaign.store.put(stop_key(campaign.state["id"]), b'{"id": "stop-1"}')
+            campaign.stop_looked = 0.0
+
+    slept.clear()
+    monkeypatch.setattr("harness.campaign.time.sleep", sleep)
+    assert campaign.run(max_iterations=4) == STOPPING and slept == [400]
 
 
 def test_the_time_of_an_iteration_includes_the_first_profile(campaign):
