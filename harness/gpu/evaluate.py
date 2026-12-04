@@ -10,6 +10,7 @@ A job is a JSON object, and the file holds one job or a list of jobs:
   mode             "originals", "evaluate", "profile" or "load"
   target           the name of the adapter
   option           the options of the target (``harness.adapter.option_text``); none for the default run
+  workload         the workload whose cases run (``harness.workload``); none for the default workload
   arms             {name: folder of that arm's inference code}; "originals", "profile" and "load" use one arm
   groups           the case groups to run: "practice", "hidden" or both
   kinds            the kinds of input to run; the default is every kind
@@ -94,8 +95,8 @@ from pathlib import Path
 
 import numpy as np
 
-from harness.adapter import TARGETS, Target, load_target
-from harness.workload import practice_cases
+from harness.adapter import Target, load_target
+from harness.workload import DEFAULT, cases_folder, practice_cases
 from harness.cases import Case, loads
 from harness.compare import Limits, within
 from harness.gpu.arm import UNPRIVILEGED, Arm
@@ -172,15 +173,19 @@ def output_key(job: dict, arm: str, case: Case, output: np.ndarray) -> tuple[str
 
 def hidden_cases(job: dict, store) -> list[Case]:
     """The hidden cases come from the store. A target whose hidden cases are no secret, such as a fake one, keeps
-    them in ``targets/<name>/cases/hidden.json``, which serves when the store has none."""
-    public = TARGETS / job["target"] / "cases" / "hidden.json"
+    them in git next to the practice cases of the workload, which serves when the store has none."""
+    public = cases_folder(job["target"], workload(job)) / "hidden.json"
     if not store.exists(job["hidden_cases"]) and public.is_file():
         return loads(public.read_text())
     return loads(store.get(job["hidden_cases"]).decode())
 
 
+def workload(job: dict) -> str:
+    return job.get("workload", DEFAULT)
+
+
 def load_cases(job: dict, store) -> list[Case]:
-    cases = practice_cases(job["target"]) if "practice" in job["groups"] else []
+    cases = practice_cases(job["target"], workload(job)) if "practice" in job["groups"] else []
     if "hidden" in job["groups"]:
         cases += hidden_cases(job, store)
     if job["kinds"] is not None:
@@ -424,7 +429,7 @@ def profile_kinds(arm: Arm, load: dict, job: dict, store, trace: Path | None = N
     the store as ``profiles/<arm>/<kind>.json``, and ``trace`` gets the trace of the first kind. Returns the errors by
     kind."""
     errors = {}
-    for case in practice_cases(job["target"]):
+    for case in practice_cases(job["target"], workload(job)):
         with spent("profile"):
             made = arm.request({"op": "warm", "case": asdict(case)}, job["generate_timeout_s"]) and arm.request(
                 {"op": "profile", "case": asdict(case), "trace": str(trace) if trace else None},

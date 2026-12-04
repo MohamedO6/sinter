@@ -7,6 +7,7 @@ from pathlib import Path
 from harness.adapter import TARGETS, starting_code
 from harness.compare import Limits
 from harness.store import open_store
+from harness.workload import DEFAULT, hidden_key
 
 
 def code_hash(folder: Path) -> str:
@@ -17,23 +18,25 @@ def code_hash(folder: Path) -> str:
     return digest.hexdigest()[:12]
 
 
-def base_job(target: str, gpu: str, option: str = "") -> dict:
+def base_job(target: str, gpu: str, option: str = "", workload: str = DEFAULT) -> dict:
     """The originals belong to one target, one GPU type, one version of the starting code and one set of the
-    target's options (``harness.adapter.option_text``; none for the default run)."""
+    target's options (``harness.adapter.option_text``; none for the default run). The cases are those of
+    ``workload`` (``harness.workload``); the originals of every workload share one prefix."""
     originals = f"originals/{target}/{gpu}/{code_hash(starting_code(target))}" + (f"/{option}" if option else "")
-    return {"target": target, "gpu": gpu, "hidden_cases": f"targets/{target}/kinds/hidden.json",
-            "originals": originals} | ({"option": option} if option else {})
+    return {"target": target, "gpu": gpu, "hidden_cases": hidden_key(target, workload),
+            "originals": originals} | ({"option": option} if option else {}) | (
+        {"workload": workload} if workload != DEFAULT else {})
 
 
-def originals_job(target: str, gpu: str, out: str, option: str = "", **fields) -> dict:
-    return base_job(target, gpu, option) | {"mode": "originals", "arms": {"original": str(starting_code(target))},
-                                            "out": out} | fields
+def originals_job(target: str, gpu: str, out: str, option: str = "", workload: str = DEFAULT, **fields) -> dict:
+    return base_job(target, gpu, option, workload) | {"mode": "originals", "out": out,
+                                                      "arms": {"original": str(starting_code(target))}} | fields
 
 
 def evaluation_job(target: str, gpu: str, out: str, best: Path, candidate: Path, option: str = "",
-                   **fields) -> dict:
+                   workload: str = DEFAULT, **fields) -> dict:
     arms = {"best": str(best), "candidate": str(candidate)}
-    return base_job(target, gpu, option) | {"mode": "evaluate", "arms": arms, "out": out} | fields
+    return base_job(target, gpu, option, workload) | {"mode": "evaluate", "arms": arms, "out": out} | fields
 
 
 def read_result(store_uri: str, out: str) -> dict:
