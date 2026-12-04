@@ -43,6 +43,13 @@ NUDGE = ("Nobody reads this session, and nobody will answer it. The iteration is
 STRATEGY_NUDGE = ("Nobody reads this session, and nobody will answer it. The session has stored no list of directions. "
                   f"Write the list to {strategy.FILE} now and run .harness/bin/directions.")
 NUDGE_MIN_S = 600  # the least time left in the iteration for a nudge
+STOP_POLL_S = 30  # how often a running campaign looks in the store for a stop request
+STOPPING = "a stop is requested"
+
+
+def stop_key(campaign_id: str) -> str:
+    """Where ``sinter stop --finish`` leaves its request for the campaign loop."""
+    return f"campaigns/{campaign_id}/stop.json"
 
 
 @contextmanager
@@ -124,6 +131,8 @@ class Campaign:
         self.testing = set()  # the series of the tests in progress: their best and their tree
         self.started = None  # when the iteration in progress started
         self.worked = False  # whether a session of the agent has cost anything since this process started
+        self.stop_seen = None  # when this process found a stop request in the store
+        self.stop_looked = 0.0  # when it last looked
 
     @classmethod
     def create(cls, folder: Path, target: str, runner, caps: dict, message: str = "",
@@ -249,7 +258,20 @@ class Campaign:
             return "the GPU budget is used"
         if self.seconds() >= caps["hours"] * 3600:
             return "the time limit is reached"
+        if self.stop_requested():
+            return STOPPING
         return None
+
+    def stop_requested(self) -> bool:
+        """Whether ``sinter stop --finish`` asked the campaign to end. The store is read at most every STOP_POLL_S."""
+        if self.stop_seen is None and time.time() - self.stop_looked >= STOP_POLL_S:
+            self.stop_looked = time.time()
+            try:
+                if self.store.exists(stop_key(self.state["id"])):
+                    self.stop_seen = time.time()
+            except Exception as error:
+                print(f"could not look for a stop request: {error!r}", flush=True)
+        return self.stop_seen is not None
 
     def ending(self) -> tuple[str, int] | None:
         """The answer of a GPU command once the campaign is ending."""
@@ -1069,8 +1091,11 @@ class Campaign:
                          "unstarted": unstarted, "lost": lost}
 
     def watch(self, process, deadline: float) -> None:
-        """Answers the agent's commands until its session ends, or until the deadline."""
+        """Answers the agent's commands until its session ends, or until the deadline. After a stop request the
+        session has GRACE_S to write its handoff, as at the time limit."""
         while process.poll() is None and time.time() < deadline:
+            if self.stop_requested():
+                deadline = min(deadline, self.stop_seen + GRACE_S)
             self.serve()
             time.sleep(0.3)
         if process.poll() is None:
@@ -1118,6 +1143,9 @@ class Campaign:
                   f"GPU ${self.state['gpu_dollars']:.2f}, agent ${self.state['agent_dollars']:.2f}", flush=True)
         self.state["stopped"] = reason
         self.backup()
+        if reason == STOPPING:  # the request is met: a campaign that continues later does not stop at once
+            self.store.delete(stop_key(self.state["id"]))
+            self.stop_seen = None
         return reason
 
     def finish(self, passes: int = TIMED_PASSES) -> dict | None:

@@ -14,6 +14,9 @@ def test_a_local_store_keeps_and_lists_objects(tmp_path):
     assert store.exists("attempts/2/result.json")
     assert not store.exists("attempts/3/result.json")
     assert store.keys("attempts/") == ["attempts/1/result.json", "attempts/2/result.json"]
+    store.delete("attempts/1/result.json")
+    store.delete("attempts/3/result.json")  # a key that is not there
+    assert store.keys("attempts/") == ["attempts/2/result.json"]
 
 
 def test_a_local_store_that_makes_its_folder_keeps_it_private(tmp_path):
@@ -43,6 +46,9 @@ class FakeS3:
         return {"Body": io.BytesIO(data[start:end + 1]), "ContentRange": f"bytes {start}-{end}/{len(data)}",
                 "ETag": "etag"}
 
+    def delete_object(self, Bucket, Key):
+        self.objects.pop(Key, None)
+
 
 @pytest.mark.parametrize("size", [0, 1, PART, PART + 1, 3 * PART + 5])
 def test_an_s3_store_reads_an_object_back_in_parts(size):
@@ -52,3 +58,11 @@ def test_an_s3_store_reads_an_object_back_in_parts(size):
     store.put("a.npy", data)
     assert store.get("a.npy") == data
     assert sorted(client.ranges) == list(range(0, size, PART))  # the parts come in parallel, in any order
+
+
+def test_an_s3_store_deletes_an_object_under_its_prefix():
+    client = FakeS3()
+    store = S3Store("bucket", "runs", client=client)
+    store.put("a.json", b"{}")
+    store.delete("a.json")
+    assert client.objects == {}

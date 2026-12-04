@@ -12,7 +12,7 @@ from test_caches import CACHING
 from harness import workspace
 from harness.adapter import starting_code
 from harness.backends import claude
-from harness.campaign import Campaign, scratch
+from harness.campaign import STOPPING, Campaign, scratch, stop_key
 from harness.cases import dumps
 from harness.cli import main
 from harness.compare import Limits
@@ -282,6 +282,48 @@ def test_a_session_ends_soon_after_the_time_of_the_campaign_is_used(campaign, mo
     started = time.time()
     campaign.iteration(arguments=[sys.executable, "-c", "import time; time.sleep(60)"])
     assert time.time() - started < 30 and campaign.state["iterations"] == 1
+
+
+STOPPED = """
+import json, pathlib, subprocess, sys, time
+run = lambda *line: subprocess.run(line, capture_output=True, text=True).stdout
+pathlib.Path(sys.argv[1]).parent.mkdir(parents=True, exist_ok=True)
+pathlib.Path(sys.argv[1]).write_text("{}")  # sinter stop --finish, during the session
+time.sleep(0.5)
+out = {"tested": run(".harness/bin/test", "1", "a change")}
+run(".harness/bin/handoff", "stopped before the change")
+print(json.dumps(out), flush=True)
+time.sleep(60)  # the session goes on until the harness ends it
+"""
+
+
+def test_a_stop_request_ends_the_session_as_the_time_limit_does_and_then_the_campaign(campaign, tmp_path,
+                                                                                         monkeypatch):
+    monkeypatch.setattr("harness.campaign.GRACE_S", 1)
+    monkeypatch.setattr("harness.campaign.STOP_POLL_S", 0)
+    monkeypatch.setattr("harness.campaign.RETRY_S", 0)
+    script, request = tmp_path / "stopped.py", campaign.store.root / stop_key(campaign.state["id"])
+    script.write_text(STOPPED)
+    campaign.worked = True  # the ended session reports no cost, which is no failure to reach the model
+    iteration = campaign.iteration
+    campaign.iteration = lambda model: iteration(model, arguments=[sys.executable, str(script), str(request)])
+    started = time.time()
+    assert campaign.run() == STOPPING
+    assert time.time() - started < 30 and campaign.state["iterations"] == 1
+    assert campaign.state["handoffs"][-1]["text"] == "stopped before the change"
+    assert campaign.state["stopped"] == STOPPING and campaign.state["saved"]
+    assert not request.exists() and campaign.stop_reason() is None  # a campaign that continues does not stop at once
+
+
+def test_a_stop_request_is_read_from_the_store_at_most_every_poll(campaign, monkeypatch):
+    looked = []
+    exists = campaign.store.exists
+    monkeypatch.setattr(campaign.store, "exists", lambda key: looked.append(key) or exists(key))
+    assert campaign.spent() is None and campaign.spent() is None and len(looked) == 1
+    campaign.store.put(stop_key(campaign.state["id"]), b"{}")
+    campaign.stop_looked = 0.0
+    text, code = campaign.answer({"command": "test", "arguments": ["1", "a change"]})
+    assert code == 1 and text.startswith("A stop is requested, so the campaign is ending") and "handoff" in text
 
 
 def test_a_gpu_budget_that_cannot_pay_for_one_more_iteration_stops_a_campaign(campaign):
