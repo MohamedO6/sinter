@@ -270,6 +270,13 @@ def test_the_gpu_commands_refuse_once_the_budget_or_the_time_is_used(campaign):
     assert campaign.stop_reason() == "the time limit is reached"
 
 
+def test_a_gpu_run_in_progress_counts_toward_the_budget(campaign):
+    campaign.state |= {"gpu_dollars": 7.5, "run_dollars": 1.0}  # $1.50 is left, and the last run cost $1
+    assert campaign.spent() is None
+    campaign.running = 1  # a run in progress may cost $1 too
+    assert campaign.spent() == "the GPU budget is used"
+
+
 def test_a_session_ends_soon_after_the_time_of_the_campaign_is_used(campaign, monkeypatch):
     monkeypatch.setattr("harness.campaign.GRACE_S", 1)
     monkeypatch.setattr("harness.campaign.RETRY_S", 0)  # the stopped session gave no result
@@ -334,6 +341,26 @@ def test_commands_run_while_a_test_runs_and_edits_do_not_change_it(campaign, tmp
         f"attempts/fake/{unfinished['id']}/change.diff").decode()
     assert WRONG not in campaign.store.get(f"attempts/fake/{record['id']}/change.diff").decode()
     assert WRONG in report["source"] and "fakemodel.py" in report["status"]  # the edit stays, not committed
+
+
+def test_a_test_measures_against_the_best_at_its_start(campaign, tmp_path):
+    started = ("tests.append(subprocess.Popen(['.harness/bin/test', '1', {subject!r}], stdout=subprocess.PIPE, "
+               "text=True))\n")
+    report = scripted(campaign, tmp_path, f"edit({FAST[0]!r}, {FAST[1]!r})\ntests = []\n"
+                      + started.format(subject="compute each row once") + WHEN_COMMITTED.format(
+                          subject="compute each row once")
+                      + "out['same'] = run('.harness/bin/test', '1', 'the same files')\n"
+                      + "edit('Slow on purpose', 'Slow, on purpose')\n"
+                      + started.format(subject="the same with a comma") + WHEN_COMMITTED.format(
+                          subject="the same with a comma")
+                      + "out['tested'] = [test.communicate()[0] for test in tests]")
+    assert report["same"].startswith("A test of the same files against the same best is running.")
+    kept, rejected = sorted([record for record in attempts(campaign.store, "fake") if record["verdict"] != "unfinished"],
+                            key=lambda record: record["verdict"])
+    assert kept["parent"] == rejected["parent"] == campaign.state["base"]
+    assert (kept["verdict"], rejected["verdict"]) == ("kept", "rejected") and campaign.state["best"] == kept["commit"]
+    assert rejected["reasons"][0].startswith("another test was kept while this test ran")
+    assert rejected["decision"]["speed"]["improvement"] > 0.5  # it was faster, against the earlier best
 
 
 def test_a_session_goes_on_after_a_verdict(campaign, tmp_path):

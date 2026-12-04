@@ -119,6 +119,7 @@ class Campaign:
         self.lock, self.local = threading.Lock(), threading.local()
         self.answering = {}  # the thread that answers each request of the iteration, by the name of its file
         self.running = 0  # the GPU runs in progress
+        self.testing = set()  # the series of the tests in progress: their best and their tree
         self.started = None  # when the iteration in progress started
         self.worked = False  # whether a session of the agent has cost anything since this process started
 
@@ -239,7 +240,8 @@ class Campaign:
         campaign, uses no budget, so even a cap of 0 lets it run."""
         state, caps, left = self.state, self.state["caps"], self.left()
         paid = dollars_per_second(self.runner.gpu) > 0
-        if left < 0 or left < (state.get("run_dollars") or 0.0) or (left == 0 and paid):
+        # Each run in progress may cost as much as the last one.
+        if left < 0 or left < (state.get("run_dollars") or 0.0) * (1 + self.running) or (left == 0 and paid):
             return "the GPU budget is used"
         if self.seconds() >= caps["hours"] * 3600:
             return "the time limit is reached"
@@ -345,16 +347,18 @@ class Campaign:
         return "\n\n".join(part for part in (table, self.profile_answer(out)) if part), 0
 
     def record(self, attempt: str, commit: str, verdict: str, reasons: list[str], decision: dict, run: dict,
-               hypothesis: str | None = None, **fields) -> dict:
-        """Stores one attempt of this iteration, with its change against the current best, and ``fields``."""
+               hypothesis: str | None = None, parent: str | None = None, **fields) -> dict:
+        """Stores one attempt of this iteration, with its change against ``parent``, by default the current best, and
+        ``fields``."""
+        parent = parent or self.state["best"]
         record = {"id": attempt, "target": self.state["target"], "gpu": self.runner.gpu,
                   "campaign": self.state["id"], "created": time.strftime("%Y-%m-%d %H:%M:%S"),
-                  "parent": self.state["best"], "commit": commit,
+                  "parent": parent, "commit": commit,
                   "hypothesis": hypothesis or workspace.subject(self.workspace, commit),
                   "verdict": verdict, "reasons": reasons, "decision": decision,
                   "seconds": run["seconds"], "dollars": run["dollars"], "special_note": None,
                   "direction": self.direction} | self.chain | fields
-        self.last_diff = workspace.diff(self.workspace, self.state["best"], commit)
+        self.last_diff = workspace.diff(self.workspace, parent, commit)
         write_attempt(self.store, record, self.last_diff)
         self.records.append(record)
         return record
@@ -687,27 +691,40 @@ class Campaign:
         commit = workspace.head(self.workspace)
         if commit == self.state["best"]:
             return "Nothing to test. The files are the same as the current best.", 1
-        self.tests += 1
         # The earlier tests of the same files against the same best: their runs pool with this test's, and their
         # looks count, so that a repeat adds runs and is no new draw.
-        tree = workspace.tree(self.workspace, commit)
-        series = self.state.setdefault("series", {}).setdefault(f"{self.state['best']}:{tree}", [])
+        parent, tree = self.state["best"], workspace.tree(self.workspace, commit)
+        key = f"{parent}:{tree}"
+        if key in self.testing:
+            return ("A test of the same files against the same best is running. A test after it pools its runs with "
+                    "that test's."), 1
+        self.tests += 1
+        series = self.state.setdefault("series", {}).setdefault(key, [])
         pooled = [{"test": earlier["test"], "kinds": self.own_runs(earlier["test"])} for earlier in series]
-        with scratch() as work:
-            candidate = workspace.export(self.workspace, commit, Path(work) / "candidate")
-            stop = {"limits": asdict(self.limits), "rule": asdict(self.rule)}
-            out, result, run = self.evaluate("attempts", candidate, Path(work), quick=kinds, stop=stop,
-                                             practice_repeats=QUICK_REPEATS, passes=TIMED_PASSES, profile=kinds[0],
-                                             caches=self.caches(), pooled=pooled,
-                                             first_look=series[-1]["look"] + 1 if series else 1, **self.checks())
+        self.testing.add(key)
+        try:
+            with scratch() as work:
+                candidate = workspace.export(self.workspace, commit, Path(work) / "candidate")
+                stop = {"limits": asdict(self.limits), "rule": asdict(self.rule)}
+                out, result, run = self.evaluate("attempts", candidate, Path(work), quick=kinds, stop=stop,
+                                                 practice_repeats=QUICK_REPEATS, passes=TIMED_PASSES,
+                                                 profile=kinds[0], caches=self.caches(), pooled=pooled,
+                                                 first_look=series[-1]["look"] + 1 if series else 1, **self.checks())
+        finally:
+            self.testing.discard(key)
         quick, code = self.quick_answer(out, result)
         stopped = result.get("arms", {}).get("candidate", {}).get("stopped") or {}
         if code or stopped.get("stage") == "quick":  # no verdict: the iteration goes on
             why = f"\nThe test ended after the quick stage: {stopped['why']}." if stopped else ""
             return f"{quick}{why}\nNo attempt is recorded. The files stay in this folder, committed.", 1
         decision = decide(result, self.limits, self.rule)
+        moved = self.state["best"] != parent  # another test was kept while this one ran
+        if decision["verdict"] == "kept" and moved:
+            decision |= {"verdict": "rejected", "reasons": [
+                f"another test was kept while this test ran: commit {self.state['best'][:12]} is the current best now, "
+                f"and this test measured against {parent[:12]}. Test the files again against the current best."]}
         test = out.rsplit("/", 1)[1]
-        self.record(test, commit, decision["verdict"], decision["reasons"], decision, run, tree=tree,
+        self.record(test, commit, decision["verdict"], decision["reasons"], decision, run, parent=parent, tree=tree,
                     pooled=[earlier["test"] for earlier in series])
         text = [f"Verdict: {decision['verdict']}."] + [f"- {reason}" for reason in decision["reasons"]]
         speed = decision.get("speed", {})
@@ -721,7 +738,8 @@ class Campaign:
                         f"test looked first at look {result['job']['first_look']}.")
         if "improvement" in speed:
             self.state["final_dollars"] = max(run["dollars"], self.state.get("final_dollars") or 0.0)
-            self.state["best_s"] = speed["candidate_s" if decision["verdict"] == "kept" else "best_s"]
+            if not moved:
+                self.state["best_s"] = speed["candidate_s" if decision["verdict"] == "kept" else "best_s"]
             if self.state["baseline_s"] is None:
                 self.state["baseline_s"] = speed["best_s"]
             hidden = decision.get("rules", {}).get("hidden")
@@ -745,9 +763,12 @@ class Campaign:
                 project["kept"] = True
             files = "This commit is the current best, and the next test measures against it."
         else:
-            workspace.git(self.workspace, "reset", "-q", self.state["best"])  # the files stay
-            files = ("Your files stay in this folder, not committed. To start from the current best, run "
-                     "`.harness/bin/git reset --hard` and `.harness/bin/git clean -fd`.")
+            files = "Your files stay in this folder"
+            if workspace.head(self.workspace) == commit:  # else a later command committed files on top of it
+                workspace.git(self.workspace, "reset", "-q", self.state["best"])  # the files stay
+                files += ", not committed"
+            files += (". To start from the current best, run `.harness/bin/git reset --hard` and "
+                      "`.harness/bin/git clean -fd`.")
         self.save()
         # The verdict is also the last line, for an agent that reads only the end of a long answer.
         return "\n".join(text + [f"Verdict: {decision['verdict']}. {files}"]), 0
