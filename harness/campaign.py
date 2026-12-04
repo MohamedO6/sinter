@@ -22,8 +22,8 @@ from pathlib import Path
 from harness import agent, backends, kb, strategy, workspace
 from harness.adapter import load_target, practice_cases
 from harness.briefing import FILE as BRIEFING, briefing, strategy_briefing
-from harness.config import (GRACE_S, ITERATION_S, PROJECT_MISSES, QUICK_REPEATS, SCRATCH_SECONDS, STEPS_PER_PROJECT,
-                            STRATEGY_EVERY, TIMED_PASSES)
+from harness.config import (AGENT_MODEL, GRACE_S, ITERATION_S, PROJECT_MISSES, QUICK_REPEATS, SCRATCH_SECONDS,
+                            STEPS_PER_PROJECT, STRATEGY_EVERY, TIMED_PASSES)
 from harness.evaluation import base_job, evaluation_job, limits, read_result
 from harness.profiler import comparison, kinds_table, profile_job, read_profiles, read_test_profiles, summary
 from harness.records import attempts, new_id, record_spend, write_attempt
@@ -116,6 +116,7 @@ class Campaign:
         self.notes = []  # lines that the answer to the agent's command starts with
         self.evaluated = None  # the store prefix of the test that the agent's command ran
         self.started = None  # when the iteration in progress started
+        self.worked = False  # whether a session of the agent has cost anything since this process started
 
     @classmethod
     def create(cls, folder: Path, target: str, runner, caps: dict, message: str = "",
@@ -920,6 +921,10 @@ class Campaign:
         results = backend.finish(log)
         report = results[-1]
         self.state["agent_dollars"] += report["dollars"]
+        # A failed session that cost nothing, before any session of this process worked, never reached the model:
+        # for example the login cannot use the model. Waiting would not help, so ``run`` stops.
+        unstarted = report["is_error"] and not report["dollars"] and not self.tests and not self.worked
+        self.worked = self.worked or report["dollars"] > 0
         if message := self.nudge(report, deadline):
             # The session ended with nothing to show. It is resumed once, with the same caps, and its log gets both
             # results.
@@ -941,9 +946,10 @@ class Campaign:
             # A strategy session is no evaluation. One that failed with no list, for example at a usage limit, runs
             # again after the wait.
             if report.get("is_error") and not stored:
-                print(f"the strategy session failed: {str(report.get('result'))[:200]}; waiting {RETRY_S} s",
-                      flush=True)
-                time.sleep(RETRY_S)
+                if not unstarted:
+                    print(f"the strategy session failed: {str(report.get('result'))[:200]}; waiting {RETRY_S} s",
+                          flush=True)
+                    time.sleep(RETRY_S)
             else:
                 self.state["strategy_due"] = False
         else:
@@ -952,8 +958,9 @@ class Campaign:
             if lost:
                 # The session failed before it ran a test, for example at a usage limit. It is no failure of a
                 # change. The wait counts toward the time limit, so the campaign still ends.
-                print(f"the session failed: {str(report.get('result'))[:200]}; waiting {RETRY_S} s", flush=True)
-                time.sleep(RETRY_S)
+                if not unstarted:
+                    print(f"the session failed: {str(report.get('result'))[:200]}; waiting {RETRY_S} s", flush=True)
+                    time.sleep(RETRY_S)
             elif not self.kept:
                 self.failed()  # a session with no kept test counts as one evaluation with no kept change
             self.end_step(lost)
@@ -961,7 +968,8 @@ class Campaign:
         self.state["seconds"] += time.time() - started
         self.started = None
         self.backup()
-        return report | {"seconds": time.time() - started, "attempts": [record["id"] for record in self.records]}
+        return report | {"seconds": time.time() - started, "attempts": [record["id"] for record in self.records],
+                         "unstarted": unstarted}
 
     def watch(self, process, deadline: float) -> None:
         """Answers the agent's commands until its session ends, or until the deadline."""
@@ -992,6 +1000,12 @@ class Campaign:
                 break
             report = self.iteration(model)
             done += 1
+            if report["unstarted"]:
+                error = (str(report["result"]).strip().splitlines() or ["no message"])[0].rstrip(".")
+                reason = (f"the agent's first session failed before it reached model "
+                          f"{model or AGENT_MODEL[backends.DEFAULT]}: {error}. Check the agent's login, or pass "
+                          "--model to choose another model")
+                break
             print(f"iteration {self.state['iterations']}: attempts {', '.join(report['attempts']) or 'none'}, "
                   f"best {self.state['best'][:8]}, "
                   f"GPU ${self.state['gpu_dollars']:.2f}, agent ${self.state['agent_dollars']:.2f}", flush=True)

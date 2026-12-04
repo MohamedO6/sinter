@@ -323,6 +323,31 @@ def test_a_session_that_fails_before_a_test_is_not_a_failure(campaign, monkeypat
     assert campaign.state["streak"] == 0 and campaign.state["iterations"] == 1
 
 
+# The result that Claude Code 2.1.42 prints when the API answers 404 for its model, at no cost.
+REFUSED = {"type": "result", "subtype": "success", "is_error": True, "num_turns": 1, "total_cost_usd": 0,
+           "result": "There's an issue with the selected model (claude-fable-5-2[1m]). It may not exist or you may "
+                     "not have access to it. Run --model to pick a different model."}
+
+
+def test_a_campaign_stops_when_the_agent_cannot_start(campaign, monkeypatch):
+    monkeypatch.setattr("harness.campaign.RETRY_S", 3600)  # the campaign must not wait for a model it cannot use
+    iteration = campaign.iteration
+    refused = [sys.executable, "-c", f"print({json.dumps(json.dumps(REFUSED))})"]
+    campaign.iteration = lambda model: iteration(model, arguments=refused)
+    assert campaign.run("claude-fable-5-2[1m]") == (
+        "the agent's first session failed before it reached model claude-fable-5-2[1m]: There's an issue with the selected model "
+        "(claude-fable-5-2[1m]). It may not exist or you may not have access to it. Run --model to pick a different "
+        "model. Check the agent's login, or pass --model to choose another model")
+    assert campaign.state["streak"] == 0
+
+
+def test_a_failed_session_after_one_that_worked_waits(campaign, monkeypatch):
+    monkeypatch.setattr("harness.campaign.RETRY_S", 0)
+    campaign.worked = True
+    report = campaign.iteration(arguments=[sys.executable, "-c", f"print({json.dumps(json.dumps(REFUSED))})"])
+    assert report["is_error"] and not report["unstarted"]
+
+
 def test_the_time_of_an_iteration_includes_the_first_profile(campaign):
     profile_best = campaign.profile_best
     campaign.profile_best = lambda: time.sleep(1) or profile_best()
