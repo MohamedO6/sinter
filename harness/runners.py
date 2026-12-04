@@ -293,14 +293,19 @@ class ModalRunner:
                 files.write_bytes(tar_bytes(Path(folder)), f"{path}.tar")
             files.write_text(json.dumps(jobs), "/job/jobs.json")
             files.write_text("", "/job/ready")
-            while time.time() - start < self.timeout_s + 60:
+            # The limit of the sandbox counts from its start, which can come long after it was asked for.
+            while time.time() - start < self.timeout_s + 1800:
                 try:  # a lost connection is not the end of the run: the results go to the store
-                    if sandbox.poll() is not None:
+                    if (code := sandbox.poll()) is not None:
                         log = sandbox.stdout.read()
+                        if code == 124:  # Modal's exit code for a sandbox that it stopped at its limit
+                            log += f"\nthe sandbox reached its time limit of {self.timeout_s} s and was stopped"
                         break
                 except Exception as error:
                     log = f"lost the connection to the sandbox: {error!r}"
                 time.sleep(5)
+            else:
+                log += f"\nthe harness stopped the sandbox after waiting {time.time() - start:.0f} s for its end"
         finally:
             seconds = time.time() - start
             run = Run(self.gpu, seconds, seconds * dollars_per_second(self.gpu), log)

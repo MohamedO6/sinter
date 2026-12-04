@@ -10,7 +10,7 @@ import pytest
 
 from harness.adapter import TARGETS
 from harness import hosts
-from harness.config import GPU_DOLLARS_PER_SECOND, MODAL_PREFIX, gpu_type
+from harness.config import AWS_KEYS, GPU_DOLLARS_PER_SECOND, MODAL_PREFIX, gpu_type
 from harness.gpu.arm import unreadable
 from harness.runners import (RESTORE_HOME, SAVE_HOME, LocalRunner, ModalRunner, harness_tar, scratch_volume,
                              tool_commands)
@@ -198,3 +198,26 @@ def test_a_local_run_or_scratch_run_ends_at_once_when_the_user_of_the_arms_canno
     with pytest.raises(SystemExit, match=f"cannot read {hidden / 'code'}"):
         LocalRunner(str(tmp_path / "store")).scratch({"target": "fake", "campaign": "c1", "code": str(hidden / "code"),
                                                       "script": "try.py", "arguments": [], "seconds": 30})
+
+
+class TimedOutBox(FakeBox):
+    """A sandbox that Modal stopped at its time limit, with exit code 124, after the run printed two lines."""
+    stdout = io.StringIO("loaded\ncase 3\n")
+
+    def poll(self):
+        return 124
+
+
+def test_a_run_stopped_by_the_time_limit_of_its_sandbox_says_so_after_its_log(tmp_path, monkeypatch):
+    made = []
+    modal = fake_modal(made)
+    modal.Sandbox.create = lambda *command, **settings: TimedOutBox(made, **settings)
+    modal.Secret = SimpleNamespace(from_dict=lambda keys: keys)
+    monkeypatch.setitem(sys.modules, "modal", modal)
+    for key in AWS_KEYS:
+        monkeypatch.setenv(key, "x")
+    monkeypatch.setattr("harness.runners.runtime", lambda target: {})
+    runner = ModalRunner("fake", str(tmp_path / "store"), gpu="L40S", timeout_s=30)
+    monkeypatch.setattr(runner, "image", lambda: "image")
+    log = runner.run([{"arms": {"best": str(tmp_path / "code")}, "out": "attempts/fake/1"}]).log
+    assert log.startswith("loaded\ncase 3\n") and "time limit of 30 s" in log and made[0].ended
