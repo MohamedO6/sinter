@@ -4,10 +4,12 @@ import sys
 import time
 from types import SimpleNamespace
 
+from conftest import base_job
 from test_runners import fake_modal
 
 from harness import practice
 from harness.adapter import starting_code
+from harness.gpu.evaluate import run_job
 from harness.runners import PRACTICE_KEYS, LocalRunner, ModalRunner, practice_volume
 
 
@@ -90,3 +92,12 @@ def test_filling_the_practice_volume_is_not_paid_as_gpu_time(tmp_path, monkeypat
     _, paid = runner.scratch({"target": "fake", "campaign": "fake-1", "code": str(tmp_path), "script": "try.py",
                               "arguments": [], "seconds": 30, "originals": "originals"})
     assert paid.seconds < 2
+
+
+def test_the_practice_cases_of_every_workload_are_copied_and_a_shared_case_once(store, tmp_path):
+    (tmp_path / "again").mkdir()
+    run_job(base_job(store, mode="originals", arms={"original": str(starting_code("fake"))}, out="o2",
+                     workload="batched", hidden_cases="targets/fake/kinds/batched/hidden.json"), tmp_path / "again")
+    keys = [key for key in practice.keys(store, "fake", "originals") if "/states/" not in key]
+    assert len(keys) == 5 and any("/p2b-" in key for key in keys)  # p1 is in both workloads
+    assert all("/hid" not in key for key in practice.keys(store, "fake", "originals"))

@@ -20,7 +20,8 @@ from itertools import takewhile
 from pathlib import Path
 
 from harness import agent, backends, kb, strategy, workspace
-from harness.adapter import load_target, practice_cases
+from harness.adapter import load_target
+from harness.workload import DEFAULT, check, practice_cases
 from harness.briefing import FILE as BRIEFING, briefing, strategy_briefing
 from harness.config import (AGENT_MODEL, GRACE_S, ITERATION_S, PROJECT_MISSES, QUICK_REPEATS, SCRATCH_SECONDS,
                             STEPS_PER_PROJECT, STRATEGY_EVERY, TIMED_PASSES, dollars_per_second)
@@ -100,7 +101,8 @@ class Campaign:
         self.state = json.loads((folder / "state.json").read_text())
         self.store = open_store(runner.store)
         self.option = self.state.get("option", "")  # the options of the target, kept for the whole campaign
-        self.limits = limits(self.state["target"], runner.gpu, self.option)
+        self.workload = self.state.get("workload", DEFAULT)  # and its workload
+        self.limits = limits(self.state["target"], runner.gpu, self.option, self.workload)
         self.output = load_target(self.state["target"]).output  # the word for one output
         self.rule = Rule()
         self.records = []  # the attempts that this iteration stored, oldest first
@@ -120,8 +122,9 @@ class Campaign:
 
     @classmethod
     def create(cls, folder: Path, target: str, runner, caps: dict, message: str = "",
-               host: str = "laptop", start: str = "", option: str = "") -> "Campaign":
+               host: str = "laptop", start: str = "", option: str = "", workload: str = DEFAULT) -> "Campaign":
         """``start`` holds patches to the starting code. With them, the first best is the code that they give."""
+        check(target, workload)
         folder.mkdir(parents=True)
         base = workspace.create(folder / "workspace", target)
         best = workspace.apply(folder / "workspace", start) if start else base
@@ -130,7 +133,8 @@ class Campaign:
                  "created": time.time(), "gpu_dollars": 0.0, "agent_dollars": 0.0, "run_dollars": None, "streak": 0,
                  "iterations": 0, "kept": 0, "baseline_s": None, "best_s": None, "profile": None, "final": None,
                  "message": message, "seconds": 0.0, "stopped": None, "saved": None, "host": host,
-                 "strategy_due": bool(start), "strategy_sessions": [], "strategies": [], "projects": []} | ({"option": option} if option else {})
+                 "strategy_due": bool(start), "strategy_sessions": [], "strategies": [], "projects": []} \
+            | ({"option": option} if option else {}) | ({"workload": workload} if workload != DEFAULT else {})
         (folder / "state.json").write_text(json.dumps(state, indent=1))
         return cls(folder, runner)
 
@@ -249,6 +253,7 @@ class Campaign:
         best, commit = workspace.export(self.workspace, self.state["best"], work / "best"), self.state["best"]
         stale = self.state.get("profile_commit") != commit
         run = self.paid(evaluation_job(self.state["target"], self.runner.gpu, out, best, candidate, self.option,
+                                       self.workload,
                                        **fields | ({"profile_kinds": "best"} if stale else {})))
         test = out.rsplit("/", 1)[1]
         self.evaluated = out
@@ -321,7 +326,7 @@ class Campaign:
                   "hypothesis": hypothesis or workspace.subject(self.workspace, commit),
                   "verdict": verdict, "reasons": reasons, "decision": decision,
                   "seconds": run["seconds"], "dollars": run["dollars"], "special_note": None,
-                  "direction": self.direction} | self.chain | fields
+                  "direction": self.direction, "workload": self.workload} | self.chain | fields
         self.last_diff = workspace.diff(self.workspace, self.state["best"], commit)
         write_attempt(self.store, record, self.last_diff)
         self.records.append(record)
@@ -499,7 +504,7 @@ class Campaign:
             return 'A checkpoint is for a step of a project. Open one with .harness/bin/project "<name>" "<plan>".', 1
         if ended := self.ending():
             return ended
-        known = [case.kind for case in practice_cases(self.state["target"])]
+        known = [case.kind for case in practice_cases(self.state["target"], self.workload)]
         named = list(takewhile(lambda word: word == "all" or word in known or word.isdigit(), arguments))
         what = " ".join(arguments[len(named):]).strip()
         kinds = known if "all" in named else named or known[:1]
@@ -639,7 +644,7 @@ class Campaign:
         """The quick stage on the kinds that the agent names, then every kind."""
         if ended := self.ending():
             return ended
-        known = [case.kind for case in practice_cases(self.state["target"])]
+        known = [case.kind for case in practice_cases(self.state["target"], self.workload)]
         named = list(takewhile(lambda word: word == "all" or word in known or word.isdigit(), arguments))
         hypothesis = " ".join(arguments[len(named):]).strip()
         kinds = known if "all" in named else named or known[:1]
@@ -696,8 +701,9 @@ class Campaign:
             hidden = decision.get("rules", {}).get("hidden")
             rules = f" ({hidden['A']} by rule A, {hidden['B']} by rule B)" if hidden else ""
             passed = "pass" if decision["correct"]["hidden"] else "fail"
+            shared = ", each by its share" if "share" in speed["kinds"][0] else ""
             text.append(f"Hidden prompts: {self.output}s {passed}{rules}. Faster by "
-                        f"{measured(speed)} on average over the {len(speed['kinds'])} kinds. The slowest "
+                        f"{measured(speed)} on average over the {len(speed['kinds'])} kinds{shared}. The slowest "
                         f"kind is {speed['slowest_kind']}: {speed['slowest_change']:+.1%}.")
             text.append(timings_text(speed, result["arms"]["candidate"].get("looks", []), self.rule))
             text.append("The hidden prompt of each kind:\n" + kind_table(speed["kinds"]))
@@ -748,6 +754,7 @@ class Campaign:
             # The script reads the practice part of the originals.
             originals = base_job(self.state["target"], self.runner.gpu, self.option)["originals"]
             result, run = self.runner.scratch({"target": self.state["target"], "option": self.option,
+                                               "workload": self.workload,
                                                "campaign": self.state["id"],
                                                "code": str(code), "best": str(best), "gpu": self.runner.gpu,
                                                "originals": originals,
@@ -817,7 +824,7 @@ class Campaign:
         out, commit = f"profiles/{self.state['target']}/{new_id()}", self.state["best"]
         with scratch() as work:
             best = workspace.export(self.workspace, commit, Path(work) / "best")
-            self.paid(profile_job(self.state["target"], self.runner.gpu, out, best, self.option,
+            self.paid(profile_job(self.state["target"], self.runner.gpu, out, best, self.option, self.workload,
                                   caches={"best": self.caches()["best"]}))
         self.adopt_profiles(f"{out}/profiles/best", commit)
         self.save()
@@ -832,7 +839,7 @@ class Campaign:
         return True
 
     def profiles(self) -> dict[str, dict]:
-        first = practice_cases(self.state["target"])[0].kind
+        first = practice_cases(self.state["target"], self.workload)[0].kind
         return read_profiles(self.store, self.state["profile"], first) if self.state["profile"] else {}
 
     def write_profiles(self) -> None:
@@ -930,7 +937,8 @@ class Campaign:
         if not self.state["profile"]:
             self.profile_best()
         self.write_profiles()
-        records = attempts(self.store, self.state["target"])
+        records = [record for record in attempts(self.store, self.state["target"])
+                   if (record.get("workload") or DEFAULT) == self.workload]  # the attempts of this workload only
         if self.strategy:
             page = strategy_briefing(self.state, records, self.profile_text(), self.limits, self.rule,
                                      "\n\n".join(filter(None, [self.handoffs(), self.earlier_lists()])))
@@ -1053,8 +1061,8 @@ class Campaign:
         with scratch() as work:
             base = workspace.export(self.workspace, self.state["base"], Path(work) / "best")
             best = workspace.export(self.workspace, self.state["best"], Path(work) / "candidate")
-            self.paid(evaluation_job(self.state["target"], self.runner.gpu, out, base, best, self.option, passes=passes,
-                                     **self.checks()))
+            self.paid(evaluation_job(self.state["target"], self.runner.gpu, out, base, best, self.option, self.workload,
+                                     passes=passes, **self.checks()))
         self.state["final"] = {"out": out, "decision": decide(read_result(self.runner.store, out), self.limits, self.rule)}
         self.backup()
         return self.state["final"]

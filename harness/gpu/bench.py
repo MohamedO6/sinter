@@ -14,8 +14,8 @@ test, with the limits of a test, against the stored originals of the practice ca
 a function of the code before or after the load, or with ``worker=True`` in a worker process of its own, as an arm of
 a test runs, so that two versions run side by side. Two versions of the same modules cannot load in one process.
 
-It reads ``$SCRATCH_TARGET``, ``$SCRATCH_OPTION``, ``$SCRATCH_GPU``, ``$PRACTICE_STORE`` and
-``$PRACTICE_ORIGINALS``, which a scratch run sets.
+It reads ``$SCRATCH_TARGET``, ``$SCRATCH_OPTION``, ``$SCRATCH_WORKLOAD``, ``$SCRATCH_GPU``, ``$PRACTICE_STORE``
+and ``$PRACTICE_ORIGINALS``, which a scratch run sets.
 """
 
 import atexit
@@ -29,7 +29,8 @@ from pathlib import Path
 import numpy as np
 
 from harness import evaluation
-from harness.adapter import load_target, practice_cases
+from harness.adapter import load_target
+from harness.workload import DEFAULT, practice_cases
 from harness.cases import Case
 from harness.checks import rule_b
 from harness.compare import Limits, within
@@ -53,10 +54,15 @@ def option() -> str:
     return os.environ.get("SCRATCH_OPTION", "")
 
 
+def workload() -> str:
+    """The workload of this campaign (``harness.workload``)."""
+    return os.environ.get("SCRATCH_WORKLOAD", DEFAULT)
+
+
 def job() -> dict:
     """The fields of an evaluation job that the functions of ``harness.gpu.evaluate`` read."""
     return DEFAULTS | {"target": target(), "originals": os.environ["PRACTICE_ORIGINALS"]} | \
-        ({"option": option()} if option() else {})
+        ({"option": option()} if option() else {}) | ({"workload": workload()} if workload() != DEFAULT else {})
 
 
 def store() -> LocalStore:
@@ -96,14 +102,14 @@ def load(folder: str | Path = ".", worker: bool = False, name: str | None = None
 
 
 def cases(kinds: list[str | int] | None = None) -> list[Case]:
-    """The practice cases, of the kinds given (names or numbers) or of every kind."""
+    """The practice cases of the workload, of the kinds given (names or numbers) or of every kind."""
     wanted = None if kinds is None else {str(kind) for kind in kinds}
-    return [case for case in practice_cases(target()) if wanted is None or case.kind in wanted]
+    return [case for case in practice_cases(target(), workload()) if wanted is None or case.kind in wanted]
 
 
 def limits() -> Limits:
     """The allowed difference and the step limits that a test of this campaign uses."""
-    return evaluation.limits(target(), os.environ["SCRATCH_GPU"], option())
+    return evaluation.limits(target(), os.environ["SCRATCH_GPU"], option(), workload())
 
 
 def original(case: Case) -> np.ndarray:

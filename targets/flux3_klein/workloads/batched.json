@@ -1,0 +1,7 @@
+{"about": "An app that shows one image for most prompts and a grid of variations for some. The shares are a guess at such traffic, not a measurement.",
+ "kinds": [
+  {"kind": "1", "share": 40, "width": 1024, "height": 1024, "text_tokens": 80, "why": "One image at the square default, the most common request."},
+  {"kind": "2", "share": 20, "width": 1024, "height": 1024, "text_tokens": 80, "batch": 4, "why": "A grid of four variations of one prompt at the square default."},
+  {"kind": "3", "share": 20, "width": 832, "height": 1216, "text_tokens": 80, "why": "One image at the most posted size."},
+  {"kind": "4", "share": 10, "width": 832, "height": 1216, "text_tokens": 160, "batch": 2, "why": "Two variations of a medium prompt at the most posted size."},
+  {"kind": "5", "share": 10, "width": 1344, "height": 768, "text_tokens": 80, "batch": 4, "why": "A grid of four at the most common 16:9 size: 16128 image tokens in one call."}]}

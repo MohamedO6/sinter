@@ -19,11 +19,12 @@ from pathlib import Path
 from harness import records, strategy as strategies
 from harness.profiler import comparison, read_test_profiles
 from harness.config import ROOT
+from harness.workload import DEFAULT
 
 PAGES = ROOT / "knowledge"
 COLUMNS = ("id", "created", "gpu", "verdict", "improvement", "slowest_change", "rule_b_cases", "reasons", "hypothesis",
            "special_note", "dollars", "parent", "commit", "tree", "pooled", "campaign", "step", "direction",
-           "project")
+           "project", "workload")
 LISTING = "select id, verdict, round(improvement * 100, 1) as faster_percent, hypothesis, reasons from attempts order by created"
 
 
@@ -79,7 +80,8 @@ def row(record: dict) -> dict:
     flat = {column: record.get(column) for column in COLUMNS}
     return flat | {"improvement": speed.get("improvement"), "slowest_change": speed.get("slowest_change"),
                    "rule_b_cases": sum(group["B"] for group in rules.values()) if rules else None,
-                   "reasons": "; ".join(record.get("reasons", [])), "pooled": ", ".join(record.get("pooled") or [])}
+                   "reasons": "; ".join(record.get("reasons", [])), "pooled": ", ".join(record.get("pooled") or []),
+                   "workload": record.get("workload") or DEFAULT}
 
 
 def attempts(store, target: str, sql: str | None = None) -> str:

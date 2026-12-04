@@ -64,3 +64,20 @@ def test_an_image_model_asks_before_it_starts_the_paid_sandbox(store, main, monk
     monkeypatch.setattr("builtins.input", lambda question: "y")
     main([])
     assert "Paid Modal run on a CPU" in capsys.readouterr().out and store.keys("targets")
+
+
+def test_flux_draws_the_cases_of_a_workload_apart_with_their_batches(store, tmp_path, monkeypatch):
+    kinds = [{"kind": "1", "share": 3, "width": 512, "height": 512, "text_tokens": 80, "why": "one"},
+             {"kind": "2", "share": 1, "width": 512, "height": 512, "text_tokens": 80, "batch": 4, "why": "four"}]
+    monkeypatch.setattr(flux, "definition", lambda target, workload: {"kinds": kinds})
+    flux.main(["--workload", "busy", "--yes"])
+    practice = loads((tmp_path / "targets" / "flux3_klein" / "cases" / "busy" / "practice.json").read_text())
+    hidden = loads(store.get("targets/flux3_klein/kinds/busy/hidden.json").decode())
+    assert [case.params for case in practice] == [case.params for case in hidden] == [
+        {"width": 512, "height": 512}, {"width": 512, "height": 512, "batch": 4}]
+    assert not store.exists("targets/flux3_klein/kinds/hidden.json")
+
+
+def test_a_target_that_draws_one_set_of_kinds_takes_no_workload(store):
+    with pytest.raises(SystemExit):
+        ming.main(["--workload", "busy", "--yes"])

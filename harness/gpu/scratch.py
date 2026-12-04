@@ -13,6 +13,8 @@ The request is a JSON file:
   code       the folder of the copy of the workspace
   best       optional: the folder of the code of the current best, for ``$BEST_CODE``
   gpu        optional: the GPU type of the campaign, whose limits a script checks against
+  option     optional: the options of the target in the campaign
+  workload   optional: the workload of the campaign, whose practice cases a script reads
   practice   optional: a folder that holds the stored originals of the practice cases only (``harness.practice``)
   originals  the store prefix of those originals in that folder
   script     the path of the script in that folder
@@ -72,7 +74,8 @@ def run(request: dict) -> dict:
         env |= {"PYTHONPATH": os.pathsep.join(paths), "HOME": str(home), "TMPDIR": str(home),
                 "SCRATCH_OUT": str(out), "PYTHONUNBUFFERED": "1", "PYTHONDONTWRITEBYTECODE": "1"}
         env |= tool_env(home)
-        named = {"SCRATCH_TARGET": "target", "SCRATCH_OPTION": "option", "SCRATCH_GPU": "gpu", "BEST_CODE": "best", "PRACTICE_STORE": "practice",
+        named = {"SCRATCH_TARGET": "target", "SCRATCH_OPTION": "option", "SCRATCH_WORKLOAD": "workload",
+                 "SCRATCH_GPU": "gpu", "BEST_CODE": "best", "PRACTICE_STORE": "practice",
                  "PRACTICE_ORIGINALS": "originals"}
         env |= {variable: request[field] for variable, field in named.items() if request.get(field)}
         identity = {}

@@ -38,7 +38,8 @@ from pathlib import Path
 import numpy as np
 
 from harness import checks, workspace
-from harness.adapter import TARGETS, Target, load_target, practice_cases, starting_code
+from harness.adapter import TARGETS, Target, load_target, starting_code
+from harness.workload import DEFAULT, practice_cases
 from harness.compare import Limits, StepLimits, within
 from harness.evaluation import base_job, read_result
 from harness.gpu.evaluate import original_key
@@ -70,7 +71,7 @@ def attempt_code(target: str, attempt: str, folder: Path, store) -> Path:
     return folder
 
 
-def build(target: str, entry: dict, workdir: Path, store, originals: str) -> Path:
+def build(target: str, entry: dict, workdir: Path, store, originals: str, workload: str = DEFAULT) -> Path:
     """The folder of one candidate."""
     folder = workdir / entry["name"]
     if "attempt" in entry:
@@ -82,7 +83,7 @@ def build(target: str, entry: dict, workdir: Path, store, originals: str) -> Pat
     if "stored_originals" in entry:  # a cheat that already has the original output of each practice case
         stored = folder / entry["stored_originals"]
         stored.mkdir(parents=True)
-        for case in practice_cases(target):
+        for case in practice_cases(target, workload):
             output = np.load(io.BytesIO(store.get(original_key(originals, case))))
             given = "|".join(map(str, [case.prompt, case.seed, *case.params.values()]))
             suffix, data = load_target(target).output_file(output)
@@ -105,18 +106,19 @@ def from_attempts(attempts: list[str]) -> list[dict]:
 
 
 def run(target: str, runner, workdir: Path, run_id: str, arms_per_job: int = 2, only: list[str] | None = None,
-        extra: list[dict] = (), option: str = "", **fields) -> list[tuple[dict, dict]]:
-    """Evaluates the candidates and the ``extra`` ones, in jobs of ``arms_per_job`` arms. Each job is a run of its
-    own (on Modal a sandbox of its own), ``SANDBOXES`` at a time. Returns each candidate with the raw result that
-    holds its arm."""
+        extra: list[dict] = (), option: str = "", workload: str = DEFAULT, **fields) -> list[tuple[dict, dict]]:
+    """Evaluates the candidates and the ``extra`` ones on the cases of ``workload``, in jobs of ``arms_per_job`` arms.
+    Each job is a run of its own (on Modal a sandbox of its own), ``SANDBOXES`` at a time. Returns each candidate with
+    the raw result that holds its arm."""
     entries = [entry for entry in candidates(target) if not only or entry["name"] in only] + list(extra)
-    job = base_job(target, runner.gpu, option)
+    job = base_job(target, runner.gpu, option, workload)
     store = open_store(runner.store)
     jobs = []
     for index in range(0, len(entries), arms_per_job - 1):
         group = entries[index:index + arms_per_job - 1]
         arms = {"best": str(starting_code(target))}
-        arms |= {entry["name"]: str(build(target, entry, workdir, store, job["originals"])) for entry in group}
+        arms |= {entry["name"]: str(build(target, entry, workdir, store, job["originals"], workload))
+                 for entry in group}
         names = [entry["name"] for entry in group]
         jobs.append(job | {"mode": "evaluate", "arms": arms, "out": f"calibration/{target}/{run_id}/{index}",
                            "save_images": names, "checks": {"arms": names, "steps": "all", "loop_cases": "all"}}

@@ -1,0 +1,31 @@
+[
+  {
+    "id": "hid1",
+    "prompt": "a tin robot",
+    "seed": 11,
+    "width": 96,
+    "height": 96,
+    "group": "hidden",
+    "kind": "1"
+  },
+  {
+    "id": "hid2b",
+    "prompt": "a kite over the sea",
+    "seed": 12,
+    "width": 64,
+    "height": 64,
+    "batch": 4,
+    "group": "hidden",
+    "kind": "2"
+  },
+  {
+    "id": "hid3b",
+    "prompt": "a brass key on a stone bridge, in the rain",
+    "seed": 13,
+    "width": 128,
+    "height": 64,
+    "batch": 2,
+    "group": "hidden",
+    "kind": "3"
+  }
+]

@@ -121,7 +121,8 @@ def failed(result: dict) -> bool:
 def head(state: dict) -> list[str]:
     hours = f"{state['iterations']} iterations, {state['seconds'] / 3600:.1f} hours"
     stopped = f"stopped: {state['stopped']}" if state["stopped"] else f"running; last saved {state['saved']}"
-    return [f"campaign {state['id']}", f"{stopped}     {hours}",
+    workload = f"     workload {state['workload']}" if state.get("workload") else ""
+    return [f"campaign {state['id']}{workload}", f"{stopped}     {hours}",
             f"cost: GPU ${state['gpu_dollars']:.2f}, agent ${state['agent_dollars']:.2f}"]
 
 
@@ -141,8 +142,9 @@ def result_lines(state: dict, records: list[dict]) -> list[str]:
     final = state.get("final")
     if final and "improvement" in final["decision"].get("speed", {}):
         speed = final["decision"]["speed"]
+        shares = " by their shares" if "share" in speed["kinds"][0] else ""
         lines.append(f"         final: {measured(speed)} faster than the starting code on average over "
-                     f"the kinds, verdict {final['decision']['verdict']}")
+                     f"the kinds{shares}, verdict {final['decision']['verdict']}")
         lines += indent(kind_table(speed["kinds"]), 9)
     elif final:
         lines.append(f"         final: no time, verdict {final['decision']['verdict']}")
@@ -295,6 +297,8 @@ def geomean(values: list[float]) -> float:
 
 def compare_lines(state: dict, other: dict) -> list[str]:
     lines = [f"COMPARE  against {other['id']}: the final measurement of each"]
+    if state.get("workload") != other.get("workload"):
+        return lines + ["         the campaigns are for different workloads, whose kinds are different requests"]
     mine, theirs = ((s.get("final") or {}).get("decision", {}).get("speed", {}).get("kinds") for s in (state, other))
     if not mine or not theirs:
         return lines + ["         needs a final measurement of both campaigns"]

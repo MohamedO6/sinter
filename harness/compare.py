@@ -1,4 +1,4 @@
-"""How far an image is from its original, measured two ways."""
+"""How far an image, or each image of a batch, is from its original, measured two ways."""
 
 import io
 from dataclasses import dataclass
@@ -45,13 +45,18 @@ class Limits:
 
 def difference(image: np.ndarray, original: np.ndarray, spot: int = SPOT) -> dict[str, float]:
     """Both images are uint8, height x width x channels: 3, or 4 with an alpha channel, which counts like a color.
-    Values are on the 0 to 255 scale. Images with different channels have the largest difference.
+    Values are on the 0 to 255 scale. Images with different channels have the largest difference. A batch of images,
+    batch x height x width x channels, is compared image by image, each with its own original, and each measure is
+    the largest over the images.
 
     mean: the average absolute difference over the whole image.
     worst: the largest average absolute difference of any spot x spot square.
     """
     if image.shape != original.shape or image.dtype != np.uint8:
         return {"mean": MAX_DIFFERENCE, "worst": MAX_DIFFERENCE}
+    if image.ndim == 4:
+        each = [difference(made, wanted, spot) for made, wanted in zip(image, original)]
+        return {name: max(diff[name] for diff in each) for name in ("mean", "worst")}
     delta = np.abs(image.astype(np.int16) - original.astype(np.int16)).mean(axis=2, dtype=np.float64)
     rows, columns = delta.shape[0] // spot, delta.shape[1] // spot
     if rows == 0 or columns == 0:
@@ -61,6 +66,9 @@ def difference(image: np.ndarray, original: np.ndarray, spot: int = SPOT) -> dic
 
 
 def png(image: np.ndarray) -> bytes:
+    """An image, or the images of a batch side by side, as a PNG file."""
+    if image.ndim == 4:
+        image = np.concatenate(list(image), axis=1)
     buffer = io.BytesIO()
     from PIL import Image  # only image targets have Pillow
 

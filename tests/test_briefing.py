@@ -110,4 +110,15 @@ def test_the_table_of_kinds_counts_the_words_of_a_prompt_only_when_a_prompt_has_
 
     assert "words in the practice prompt" in kinds("fake") and "\n3     64x128" in kinds("fake")
     table = kinds("ergo")  # its cases hold their workload in params, and their prompts are empty
-    assert "words" not in table and table.splitlines()[-1].rstrip() == "7     32x512x16"
+    assert "words" not in table and table.splitlines()[-1].split()[:2] == ["7", "32x512x16"]
+
+
+def test_the_briefing_shows_the_share_of_each_kind_of_the_workload():
+    from harness.briefing import kinds
+    from harness import report
+
+    table = kinds("fake", "batched")
+    assert "'batched'" in table and "batch" in table and "60.0%" in table and "10.0%" in table
+    assert table.count("33.3%") == 0 and kinds("fake").count("33.3%") == 3
+    assert "workload batched" in report.head({"id": "c", "workload": "batched", "stopped": "", "saved": "now",
+                                              "iterations": 0, "seconds": 0, "gpu_dollars": 0, "agent_dollars": 0})[0]

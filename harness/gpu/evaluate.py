@@ -10,6 +10,7 @@ A job is a JSON object, and the file holds one job or a list of jobs:
   mode             "originals", "evaluate", "profile" or "load"
   target           the name of the adapter
   option           the options of the target (``harness.adapter.option_text``); none for the default run
+  workload         the workload whose cases run (``harness.workload``); none for the default workload
   arms             {name: folder of that arm's inference code}; "originals", "profile" and "load" use one arm
   groups           the case groups to run: "practice", "hidden" or both
   kinds            the kinds of input to run; the default is every kind
@@ -97,13 +98,14 @@ from pathlib import Path
 
 import numpy as np
 
-from harness.adapter import TARGETS, Target, load_target, practice_cases
+from harness.adapter import TARGETS, Target, load_target
+from harness.workload import DEFAULT, cases_folder, practice_cases
 from harness.cases import Case, loads
 from harness.compare import Limits, within
 from harness.gpu.arm import UNPRIVILEGED, Arm
 from harness.store import open_store
 from harness.checks import rule_b
-from harness.verdict import Rule, early_stop, judge, outcomes, pool
+from harness.verdict import Rule, early_stop, judge, outcomes, pool, with_shares
 
 DEFAULTS = {"groups": ["practice", "hidden"], "kinds": None, "practice_repeats": 1, "save_images": ["candidate"],
             "short_warmup": [], "stop": None, "quick": [], "profile": None, "profile_kinds": None, "repeats": 2, "passes": 1,
@@ -175,15 +177,19 @@ def output_key(job: dict, arm: str, case: Case, output: np.ndarray) -> tuple[str
 
 def hidden_cases(job: dict, store) -> list[Case]:
     """The hidden cases come from the store. A target whose hidden cases are no secret, such as a fake one, keeps
-    them in ``targets/<name>/cases/hidden.json``, which serves when the store has none."""
-    public = TARGETS / job["target"] / "cases" / "hidden.json"
+    them in git next to the practice cases of the workload, which serves when the store has none."""
+    public = cases_folder(job["target"], workload(job)) / "hidden.json"
     if not store.exists(job["hidden_cases"]) and public.is_file():
         return loads(public.read_text())
     return loads(store.get(job["hidden_cases"]).decode())
 
 
+def workload(job: dict) -> str:
+    return job.get("workload", DEFAULT)
+
+
 def load_cases(job: dict, store) -> list[Case]:
-    cases = practice_cases(job["target"]) if "practice" in job["groups"] else []
+    cases = practice_cases(job["target"], workload(job)) if "practice" in job["groups"] else []
     if "hidden" in job["groups"]:
         cases += hidden_cases(job, store)
     if job["kinds"] is not None:
@@ -470,7 +476,7 @@ def profile_kinds(arm: Arm, load: dict, job: dict, store, trace: Path | None = N
     the store as ``profiles/<arm>/<kind>.json``, and ``trace`` gets the trace of the first kind. Returns the errors by
     kind."""
     errors = {}
-    for case in practice_cases(job["target"]):
+    for case in practice_cases(job["target"], workload(job)):
         with spent("profile"):
             made = arm.request({"op": "warm", "case": asdict(case)}, job["generate_timeout_s"]) and arm.request(
                 {"op": "profile", "case": asdict(case), "trace": str(trace) if trace else None},
@@ -509,7 +515,7 @@ def stop_reason(job: dict, cases: list[Case], runs: dict[str, list[dict]], check
     for best, candidate in zip(runs["best"], runs["candidate"]):
         if group[candidate["case"]] == "hidden":
             pairs.setdefault(candidate["case"], []).append((best, candidate))
-    left = sum(case.group == "hidden" for case in cases) - len(pairs)
+    left = [case.kind for case in cases if case.group == "hidden" and case.id not in pairs]
     if not left:
         return None
     last = list(pairs.values())[-1]
@@ -518,7 +524,9 @@ def stop_reason(job: dict, cases: list[Case], runs: dict[str, list[dict]], check
     kind = {case.id: case.kind for case in cases}
     rows = [{"kind": kind[case], "best_runs": [best["seconds"] for best, _ in made],
              "candidate_runs": [candidate["seconds"] for _, candidate in made]} for case, made in pairs.items()]
-    return early_stop(pool(rows, job["pooled"]), left, rule, seconds, job["first_look"])
+    shares = job.get("shares")
+    return early_stop(with_shares(pool(rows, job["pooled"]), shares),
+                      sum(shares[kind] for kind in left) if shares else len(left), rule, seconds, job["first_look"])
 
 
 def warm_shape(arm: Arm, case: Case, job: dict, warmups: dict[str, float]) -> bool:
@@ -547,10 +555,10 @@ def time_output(arm: Arm, case: Case, job: dict, runs: dict[str, list[dict]], or
     return output
 
 
-def timed_kinds(cases: list[Case], runs: dict[str, list[dict]], costs: dict, pooled: list[dict]) -> list[dict]:
+def timed_kinds(cases: list[Case], runs: dict[str, list[dict]], costs: dict, job: dict) -> list[dict]:
     """The rows of ``harness.verdict`` for the hidden cases that have run: the runs of the two arms, the pair of
-    processes of each run, and what one more run and one more warm-up of a kind cost, from ``costs``, with the runs of
-    the ``pooled`` tests."""
+    processes of each run, what one more run and one more warm-up of a kind cost, from ``costs``, and the share of the
+    kind in the workload, with the runs of the tests that the job pools with."""
     rows, warms = [], [costs[case.kind, "warm_s"] for case in cases if costs[case.kind, "warm_s"]]
     for case in cases:
         made = [(best, candidate) for best, candidate in zip(runs["best"], runs["candidate"])
@@ -561,7 +569,7 @@ def timed_kinds(cases: list[Case], runs: dict[str, list[dict]], costs: dict, poo
                          "processes": [candidate.get("process", 1) for _, candidate in made],
                          "pair_s": costs[case.kind, "time_s"] / len(made),
                          "warm_s": costs[case.kind, "warm_s"] or (float(np.mean(warms)) if warms else 0.0)})
-    return pool(rows, pooled)
+    return with_shares(pool(rows, job["pooled"]), job.get("shares"))
 
 
 def time_again(arms: list[Arm], job: dict, cases: list[Case], runs: dict[str, list[dict]], originals: dict,
@@ -609,7 +617,7 @@ def time_again(arms: list[Arm], job: dict, cases: list[Case], runs: dict[str, li
         if why := differs(job, [run for run in runs["candidate"] if run["case"] == case.id], checked):
             return {"stage": "full", "kinds": len(hidden), "of": len(hidden), "why": why}, fresh
     if not any(failed_in.values()):
-        looks.append(judge(timed_kinds(hidden, runs, costs, job["pooled"]), looks[-1]["look"] + 1, 0.0, rule,
+        looks.append(judge(timed_kinds(hidden, runs, costs, job), looks[-1]["look"] + 1, 0.0, rule,
                            job["first_look"] + rule.looks - 1) | {"extra_seconds": time.time() - start})
     return None, fresh
 
@@ -760,7 +768,7 @@ def evaluate(job: dict, store, workdir: Path) -> dict:
     looks, fresh = [], []
     if job["stop"] and not stopped and not any(failed_in.values()):
         hidden = [case for case in cases if case.group == "hidden"]
-        looks.append(judge(timed_kinds(hidden, runs, costs, job["pooled"]), job["first_look"],
+        looks.append(judge(timed_kinds(hidden, runs, costs, job), job["first_look"],
                            rule.extra_seconds - reload, rule, job["first_look"] + rule.looks - 1)
                      | {"extra_seconds": 0.0})
     if checks:

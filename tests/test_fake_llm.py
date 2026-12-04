@@ -7,7 +7,8 @@ from pathlib import Path
 
 import numpy as np
 
-from harness.adapter import TARGETS, load_target, practice_cases, starting_code
+from harness.adapter import TARGETS, load_target, starting_code
+from harness.workload import practice_cases
 from harness.briefing import briefing
 from harness.calibration import report, run, table
 from harness.campaign import Campaign

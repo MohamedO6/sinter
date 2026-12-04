@@ -32,7 +32,7 @@ sinter status --campaign <id>
 sinter export --campaign <id>      # kept commits on branch campaign/<id>
 ```
 
-Paid commands show the price and ask first.
+A campaign is for one model, one GPU type and one workload: the kinds of request it serves and the share of each, a file in `targets/<name>/workloads/`. Add `--workload <workload>` to `originals` and `campaign` for one other than the default, whose kinds all count the same. Paid commands show the price and ask first.
 
 ## Your model
 

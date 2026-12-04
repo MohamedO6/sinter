@@ -1,0 +1,31 @@
+[
+  {
+    "id": "p1",
+    "prompt": "a red bicycle",
+    "seed": 0,
+    "width": 96,
+    "height": 96,
+    "group": "practice",
+    "kind": "1"
+  },
+  {
+    "id": "p2b",
+    "prompt": "a paper boat",
+    "seed": 1,
+    "width": 64,
+    "height": 64,
+    "batch": 4,
+    "group": "practice",
+    "kind": "2"
+  },
+  {
+    "id": "p3b",
+    "prompt": "a lighthouse at dusk, with a long shadow on the rocks",
+    "seed": 2,
+    "width": 128,
+    "height": 64,
+    "batch": 2,
+    "group": "practice",
+    "kind": "3"
+  }
+]

@@ -1,0 +1,8 @@
+{
+  "about": "Most requests ask for one image; some ask for several of one prompt in one call.",
+  "kinds": [
+    {"kind": "1", "share": 6, "width": 96, "height": 96, "why": "One image, the most common request. The same case as kind 1 of the default workload."},
+    {"kind": "2", "share": 3, "width": 64, "height": 64, "batch": 4, "why": "Four small images in one call."},
+    {"kind": "3", "share": 1, "width": 128, "height": 64, "batch": 2, "why": "Two wide images in one call, a rare request."}
+  ]
+}
