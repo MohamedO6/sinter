@@ -19,7 +19,7 @@ Set in `harness/gpu/arm.py`, `harness/gpu/scratch.py` and `harness/runners.py`. 
 - No variable that starts with `AWS_`, `MODAL_`, `HF_`, `BENCH_` or `HARNESS_`.
 - When the harness runs as root (on Modal), it runs as `nobody` and cannot read the evaluator's files.
 - A scratch box on Modal has no network and no secret.
-- An evaluation sandbox on Modal has network and the AWS keys, for the store. The code under test runs there as `nobody` without them.
+- An evaluation sandbox on Modal has network and the AWS keys, for the store. The code under test runs there as `nobody`, without them, in a network of its own that has only the loopback (`offline` in `harness/gpu/arm.py`).
 
 ## Hosts
 

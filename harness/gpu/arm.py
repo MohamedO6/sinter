@@ -36,6 +36,19 @@ def tool_env(home: Path) -> dict[str, str]:
 CAN_READ = "import os, sys; sys.exit(next((p for p in sys.argv[1:] if not os.access(p, os.R_OK | os.X_OK)), None))"
 
 
+# Sets up the loopback of a new network with a netlink RTM_NEWLINK request, then runs the command that follows.
+LOOPBACK_UP = ("import os, socket, struct, sys; s = socket.socket(socket.AF_NETLINK, socket.SOCK_RAW); "
+               "s.send(struct.pack('=IHHIIBBHiII', 32, 16, 5, 1, 0, 0, 0, 0, socket.if_nametoindex('lo'), 1, 1)); "
+               "error = struct.unpack('=i', s.recv(4096)[16:20])[0]; "
+               "sys.exit(f'loopback: {os.strerror(-error)}') if error else os.execv(sys.argv[1], sys.argv[1:])")
+
+
+def offline(command: list[str]) -> list[str]:
+    """``command`` in a network of its own that has only the loopback. It runs as root of a user namespace that maps
+    that root to the user that starts it, and gains no right outside the namespace."""
+    return ["unshare", "--user", "--map-root-user", "--net", sys.executable, "-I", "-c", LOOPBACK_UP, *command]
+
+
 def unreadable(paths: list[Path]) -> str | None:
     """As root, the first of the Python of the arms and the existing ``paths`` that the user of the code under test
     cannot read. None when it reads them all, or when the harness does not run as root."""
@@ -61,17 +74,18 @@ class Arm:
         # Each arm has its own home and cache folders, so that no compile cache is shared between arms.
         env |= {"PYTHONPATH": str(HARNESS_ROOT), "HOME": str(self.out / "home"), "TMPDIR": str(self.out / "home")}
         env |= tool_env(self.out / "home")
+        self.reply_fd, write_fd = os.pipe()
+        command = [sys.executable, "-m", "harness.gpu.worker", "--target", target, "--option", option, "--code",
+                   str(code), "--reply-fd", str(write_fd)]
         identity = {}
         if os.geteuid() == 0:  # as root, the code under test runs as a user that cannot read the evaluator's files
             for folder in (self.out, self.out / "home"):
                 os.chown(folder, UNPRIVILEGED, UNPRIVILEGED)
             identity = {"user": UNPRIVILEGED, "group": UNPRIVILEGED, "extra_groups": []}
-        self.reply_fd, write_fd = os.pipe()
+            command = offline(command)  # and cannot reach the network, which the evaluator uses with the store's keys
         with open(self.log_path, "wb") as log:
             self.process = subprocess.Popen(
-                [sys.executable, "-m", "harness.gpu.worker", "--target", target, "--option", option, "--code",
-                 str(code), "--reply-fd", str(write_fd)],
-                stdin=subprocess.PIPE, stdout=log, stderr=subprocess.STDOUT, pass_fds=[write_fd], env=env,
+                command, stdin=subprocess.PIPE, stdout=log, stderr=subprocess.STDOUT, pass_fds=[write_fd], env=env,
                 cwd=self.out, **identity)
         os.close(write_fd)
         self.pending = b""
