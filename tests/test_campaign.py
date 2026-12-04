@@ -335,6 +335,9 @@ def test_a_session_goes_on_after_a_verdict(campaign, tmp_path):
     assert "range(1)" in campaign.store.get(f"attempts/fake/{kept['id']}/change.diff").decode()
     assert state["streak"] == 0 and state["kept"] == 1 and state["iterations"] == 1
     assert workspace.head(campaign.workspace) == state["best"] and workspace.is_clean(campaign.workspace)
+    gain = kept["decision"]["speed"]  # each test times both arms on one host; two tests may not share one
+    assert state["baseline_s"] == rejected["decision"]["speed"]["best_s"]
+    assert state["best_s"] == pytest.approx(state["baseline_s"] * gain["candidate_s"] / gain["best_s"])
 
 
 def test_a_repeat_of_the_same_files_pools_its_runs_with_the_earlier_test(campaign, tmp_path):

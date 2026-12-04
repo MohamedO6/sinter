@@ -28,7 +28,8 @@ in float32 (`positions`): every decoded position, the last prompt position of ea
 prompt positions. The positions are chosen with the input, outside the timed call.
 
 Memory: after the load and after each output, the selected layers may hold at most `rest_bytes_per_layer` each at
-rest, over all the GPUs, and the peak of one output on each GPU, with the frozen layers and the input, may be at most
+rest, over all the GPUs. A selection that starts at layer 0 holds the embeddings too, which all the layers share: it
+may also hold the share of the embeddings of the layers that it leaves out. The peak of one output on each GPU, with the frozen layers and the input, may be at most
 `peak_bytes`.
 """
 
@@ -215,6 +216,11 @@ class LanguageModel(Target):
         self.first, self.last = used[0], used[-1]
         self.model = code.Model.load(self.weights_folder, layers=list(self.layers), devices=used,
                                      embeddings=self.layers[0] == 0, head=False)
+        # The allowance of all the layers holds the embeddings; a shorter selection from layer 0 gets the share of the
+        # layers that it leaves out.
+        table = embedding_table(self.weights_folder, self.embeddings) if self.layers[0] == 0 else None
+        self.embedding_share = (getattr(table, "raw", table).nbytes * (self.num_layers - len(self.layers))
+                                // self.num_layers if table is not None else 0)
         self.check_rest("after the load")
 
     # Memory
@@ -230,12 +236,14 @@ class LanguageModel(Target):
         return self.allocated() - self.base - self.frozen_bytes - kept
 
     def check_rest(self, when: str) -> None:
-        allowed = self.rest_bytes_per_layer * len(self.layers)
+        allowed = self.rest_bytes_per_layer * len(self.layers) + self.embedding_share
         if (held := self.held()) > allowed:
+            share = (f", and {self.embedding_share / 1e9:.1f} GB for the embeddings of the layers left out"
+                     if self.embedding_share else "")
             raise MemoryRule(f"{when}, the {len(self.layers)} layers hold {held / 1e9:.1f} GB of GPU memory at rest, "
-                             f"and may hold at most {allowed / 1e9:.0f} GB: "
-                             f"{self.rest_bytes_per_layer / 1e9:.0f} GB per layer, as each layer of the full model "
-                             f"may hold on its GPUs")
+                             f"and may hold at most {allowed / 1e9:.1f} GB: "
+                             f"{self.rest_bytes_per_layer / 1e9:.1f} GB per layer, as each layer of the full model "
+                             f"may hold on its GPUs{share}")
 
     # The input of a case
 

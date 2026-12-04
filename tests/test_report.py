@@ -126,6 +126,10 @@ def test_the_comparison_names_the_kinds_whose_starting_code_differs():
     assert "1.000 as a geometric mean" in lines[4] and "kind 1 2.0 times" in lines[-1]
     assert report.compare_lines({}, {"id": "other"})[1].strip() == "needs a final measurement of both campaigns"
     assert json.dumps(lines)  # plain text
+    long = lambda: {"final": {"decision": {"speed": {"kinds": [{"kind": "1", "size": "16x2048x512x8", "best_s": 1.0,
+                                                                 "candidate_s": 0.5}]}}}}
+    table = report.compare_lines(long(), long() | {"id": "other"})[1:3]
+    assert len(table[0]) == len(table[1]) and "16x2048x512x8  " in table[1]
 
 
 

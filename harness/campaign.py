@@ -272,12 +272,13 @@ class Campaign:
         return {"checks": {"arms": ["candidate"], "limits": asdict(self.limits)}}
 
     def practice_table(self, result: dict, times: str) -> str:
-        steps = self.limits.steps
-        lines = [f"{'kind':<6}{'size':<11}{'mean':>9}{'worst':>9}  {'pass':<6}" + (f"{'rule':<5}" if steps else "")
+        steps, rows = self.limits.steps, practice_report(result, self.limits)
+        size = max([11] + [len(row["size"]) + 2 for row in rows])
+        lines = [f"{'kind':<6}{'size':<{size}}{'mean':>9}{'worst':>9}  {'pass':<6}" + (f"{'rule':<5}" if steps else "")
                  + f"{'best s':>8}{'yours s':>9}"]
-        for row in practice_report(result, self.limits):
+        for row in rows:
             rule = f"{row['rule'] or '-':<5}" if steps else ""
-            lines.append(f"{row['kind']:<6}{row['size']:<11}{row['mean']:>9.4g}{row['worst']:>9.4g}  "
+            lines.append(f"{row['kind']:<6}{row['size']:<{size}}{row['mean']:>9.4g}{row['worst']:>9.4g}  "
                          f"{str(row['pass']):<6}{rule}{row['best_seconds'] or 0:>8.3f}{row['candidate_seconds']:>9.3f}")
             if "checks" in row:
                 lines.append(single_steps(row, self.limits))
@@ -688,9 +689,10 @@ class Campaign:
                         f"test looked first at look {result['job']['first_look']}.")
         if "improvement" in speed:
             self.state["final_dollars"] = max(run["dollars"], self.state.get("final_dollars") or 0.0)
-            self.state["best_s"] = speed["candidate_s" if decision["verdict"] == "kept" else "best_s"]
             if self.state["baseline_s"] is None:
-                self.state["baseline_s"] = speed["best_s"]
+                self.state["baseline_s"] = self.state["best_s"] = speed["best_s"]
+            if decision["verdict"] == "kept":  # the gain of one host: the times of two hosts do not compare
+                self.state["best_s"] *= speed["candidate_s"] / speed["best_s"]
             hidden = decision.get("rules", {}).get("hidden")
             rules = f" ({hidden['A']} by rule A, {hidden['B']} by rule B)" if hidden else ""
             passed = "pass" if decision["correct"]["hidden"] else "fail"

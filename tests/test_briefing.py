@@ -103,3 +103,11 @@ def test_the_briefing_names_the_count_of_the_gpus_and_the_card_of_their_type():
     assert "faster on 8 B200 GPUs," in page and "runs one Python script on 8 B200 GPUs," in page
     assert "# The B200 GPU\n" in page and "No page for" not in page
     assert "faster on one B200 GPU," in briefing(state | {"gpu": "B200"}, [], "", Limits(1.0, 2.0))
+
+
+def test_the_table_of_kinds_counts_the_words_of_a_prompt_only_when_a_prompt_has_text():
+    from harness.briefing import kinds
+
+    assert "words in the practice prompt" in kinds("fake") and "\n3     64x128" in kinds("fake")
+    table = kinds("ergo")  # its cases hold their workload in params, and their prompts are empty
+    assert "words" not in table and table.splitlines()[-1].rstrip() == "7     32x512x16"

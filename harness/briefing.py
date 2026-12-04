@@ -271,9 +271,11 @@ def kinds(target: str) -> str:
     cases = practice_cases(target)
     names = " x ".join(cases[0].params) if cases else "size"
     width = max(len(names), *(len(case.label) for case in cases)) + 2
+    words = any(case.prompt for case in cases)  # a case can hold its prompt in its params, with no text
     lines = [f"A kind is {load_target(target).kind}. The full stage of a test runs every kind.", "",
-             f"{'kind':<6}{names:<{width}}{'words in the practice prompt':>29}"]
-    lines += [f"{case.kind:<6}{case.label:<{width}}{len(case.prompt.split()):>29}" for case in cases]
+             f"{'kind':<6}{names:<{width}}" + (f"{'words in the practice prompt':>29}" if words else "")]
+    lines += [f"{case.kind:<6}{case.label:<{width}}" + (f"{len(case.prompt.split()):>29}" if words else "")
+              for case in cases]
     return "\n".join(lines)
 
 
@@ -298,9 +300,9 @@ def standing(state: dict) -> str:
              f"of {caps['max_failures_in_a_row']}."]
     if state.get("baseline_s"):
         lines.append(f"- The code at the start of this campaign: about {state['baseline_s']:.3f} s per "
-                     f"{load_target(state['target']).output}, averaged "
-                     f"over the kinds. The current best: about {state['best_s']:.3f} s. Kept changes so far: "
-                     f"{state['kept']}.")
+                     f"{load_target(state['target']).output}, averaged over the kinds. The current best: about "
+                     f"{state['best_s']:.3f} s, from the gain that each kept change measured against its best. Kept "
+                     f"changes so far: {state['kept']}.")
     else:
         lines.append("- No evaluation has run yet. The current best is the code at the start of this campaign.")
     lines.append(f"- GPU budget: ${state['gpu_dollars']:.2f} of ${caps['gpu_dollars']:.2f} used. The last GPU run "

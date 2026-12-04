@@ -18,7 +18,7 @@ The weights have the Apache 2.0 license. The Hub repository is not gated.
 
 A test runs all 64 layers on one GPU, from the token ids through the embeddings, and leaves out the final norm and the output head. The output is the hidden states that leave layer 63, in float32, at some positions of the case (`positions` in `targets/shared/llm.py`): every decoded position, the last prompt position of each request, and 256 other prompt positions over the requests, which a hash of the seed picks. That is 273 to 2,368 positions, 6 to 49 MB per case. The positions are chosen with the input, outside the timed call.
 
-`--option layers=<first>-<last>` runs fewer layers, with the layers before them in `frozen/`; their time is left out. The memory rule counts 1.2 GB per selected layer at rest, the embeddings included, so a selection of fewer than 6 layers that starts at layer 0 breaks it.
+`--option layers=<first>-<last>` runs fewer layers, with the layers before them in `frozen/`; their time is left out. The memory rule counts 1.2 GB per selected layer at rest, the embeddings included. A selection that starts at layer 0 also gets the share of the embeddings of the layers that it leaves out.
 
 The target has no single steps.
 
