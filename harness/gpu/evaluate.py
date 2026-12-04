@@ -32,10 +32,6 @@ A job is a JSON object, and the file holds one job or a list of jobs:
   profile          a kind (evaluate). After the last whole practice output and before any hidden case, each arm
                    makes one more output of the practice case of this kind, under the profiler. That output is not
                    timed and not compared. The profiles go to the store as ``profiles/<arm>.json``.
-  profile_kinds    an arm (evaluate). After the load and before any case, this arm makes one output of the practice
-                   case of every kind under the profiler, after a warm-up of its shape. The outputs are not timed and
-                   not compared. The profiles go to the store as ``profiles/<arm>/<kind>.json``. A profile job does
-                   the same for its one arm, and also writes the trace of the first kind.
   repeats          how many times each case runs (originals). For a target with single steps, an originals run
                    also chains the single steps of each case once, stores the state before each step and the final
                    state, and compares the decode of the final state with the original output.
@@ -104,7 +100,7 @@ from harness.checks import rule_b
 from harness.verdict import Rule, early_stop, judge, outcomes, pool
 
 DEFAULTS = {"groups": ["practice", "hidden"], "kinds": None, "practice_repeats": 1, "save_images": ["candidate"],
-            "short_warmup": [], "stop": None, "quick": [], "profile": None, "profile_kinds": None, "repeats": 2, "passes": 1,
+            "short_warmup": [], "stop": None, "quick": [], "profile": None, "repeats": 2, "passes": 1,
             "load_timeout_s": 600,
             "generate_timeout_s": 300, "release_memory": False, "caches": {}, "checks": None, "pooled": [],
             "first_look": 1}
@@ -751,11 +747,6 @@ def evaluate(job: dict, store, workdir: Path) -> dict:
     warmups = {arm.name: 0.0 for arm in arms}
     kept = {}  # the outputs to save. They are saved after the last run, so that the saving disturbs no timing.
     failed_in = {arm.name: None if load else "load" for arm, load in zip(arms, loaded)}
-    kind_errors = {}
-    for arm, load in zip(arms, loaded):
-        if arm.name == job["profile_kinds"] and load:
-            kind_errors = profile_kinds(arm, load, job, store)
-            failed_in[arm.name] = None if arm.status == "ok" else "practice"
     public_log_bytes, stopped, packed, turns, begun = {}, None, None, {"practice": 0, "hidden": 0}, {}
     costs = defaultdict(float)  # the wall time of the warm-ups and of the timed outputs of each kind, in both arms
     rule = Rule(**job["stop"]["rule"]) if job["stop"] else None
@@ -852,8 +843,6 @@ def evaluate(job: dict, store, workdir: Path) -> dict:
             store.put(f"{job['out']}/profiles/{arm.name}.json", json.dumps(profile, indent=1).encode())
         if arm.name in profile_errors:
             result[arm.name]["profile_error"] = profile_errors[arm.name]
-        if arm.name == job["profile_kinds"] and kind_errors:
-            result[arm.name]["profile_kinds_errors"] = kind_errors
         if arm.name in checked:
             result[arm.name]["checks"] = {"seed": seed, "cases": sorted(checked[arm.name].values(),
                                                                         key=lambda record: timed_at[record["case"]])}
