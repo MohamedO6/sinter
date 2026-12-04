@@ -3,8 +3,10 @@
 import io
 import json
 import sys
+from types import SimpleNamespace
 
 import numpy as np
+import pytest
 from PIL import Image
 from conftest import base_job, edited
 
@@ -62,3 +64,93 @@ def test_an_evaluation_times_the_call_and_fails_a_batch_when_one_image_differs(t
     assert best["hb"]["seconds"] > 1.9 * best["h1"]["seconds"]  # two images in one call
     diff = {run["case"]: run["diff"] for run in made["arms"]["candidate"]["runs"]}
     assert diff["h1"]["worst"] == 0 and diff["hb"]["worst"] > 100  # the second image of the batch is black
+
+
+class Tensor:
+    """A stand-in for a torch tensor of an array."""
+
+    def __init__(self, array):
+        self.array = np.asarray(array, np.float32)
+
+    def float(self):
+        return self
+
+    def cpu(self):
+        return self
+
+    def to(self, device):
+        return self
+
+    def numpy(self):
+        return self.array
+
+
+TORCH = SimpleNamespace(cuda=SimpleNamespace(reset_peak_memory_stats=lambda: None, synchronize=lambda: None),
+                        from_numpy=Tensor)
+
+
+def picture(seed: int, mode: str = "RGB") -> Image.Image:
+    return Image.new(mode, (16, 8), (seed % 256,) * len(mode))
+
+
+class Flux:
+    """A stand-in for the pipeline of FLUX 3 Image Klein: the image of a seed is one gray of that seed."""
+
+    def __init__(self, batched: bool):
+        self.calls, self.batches = [], []
+        if batched:
+            self.generate_batch = lambda model, prompt, w, h, steps, guidance, seeds: self.batches.append(seeds) or [
+                self.generate(model, prompt, [], w, h, steps, guidance, seed) for seed in seeds]
+
+    def generate(self, model, prompt, references, width, height, steps, guidance, seed):
+        self.calls.append(seed)
+        return picture(seed)
+
+    def start(self, width, height, seed):
+        return Tensor([seed - 1])
+
+    def step(self, model, prompt, width, height, steps, state, index):
+        return Tensor(state.array + 1 / steps)
+
+    def decode(self, state, width, height):
+        return picture(int(round(state.array[0])))
+
+
+class Ming:
+    """A stand-in for TextToImage of Ming-Image-0.2-Design, as ``Flux``."""
+    steps = 4
+
+    def __init__(self, batched: bool):
+        self.calls, self.batches = [], []
+        if batched:
+            self.generate_batch = lambda prompt, w, h, seeds, steps=None: self.batches.append(seeds) or [
+                self.generate(prompt, w, h, seed) for seed in seeds]
+
+    def generate(self, prompt, width, height, seed, steps=None):
+        self.calls.append(seed)
+        return picture(seed, "RGBA")
+
+    def start(self, prompt, width, height, seed):
+        return Tensor([seed - 1])
+
+    def step(self, prompt, width, height, seed, state, index):
+        return Tensor(state.array + 1 / self.steps)
+
+    def decode(self, prompt, width, height, seed, state):
+        return picture(int(round(state.array[0])), "RGBA")
+
+
+@pytest.mark.parametrize("name, made, field", [("flux3_klein", Flux, "pipeline"), ("ming_image_02_design", Ming, "ming")])
+def test_the_image_targets_make_a_batch_in_one_call_when_the_code_can(name, made, field):
+    case = Case("p", "a fox", 40, "practice", "1", {"width": 16, "height": 8, "batch": 3})
+    for batched in (False, True):
+        target = load_target(name)
+        code = made(batched)
+        target.__dict__.update({"torch": TORCH, field: code, "spans": {}})
+        images = target.generate(case)
+        assert images.shape[0] == 3 and [int(image[0, 0, 0]) for image in images] == [40, 41, 42]
+        assert code.calls == [40, 41, 42] and code.batches == ([[40, 41, 42]] if batched else [])
+        state = target.start(case)
+        for index in range(target.steps(case) if name == "ming_image_02_design" else 16):
+            state = target.step(case, state, index)
+        assert np.array_equal(target.decode(case, state), images)

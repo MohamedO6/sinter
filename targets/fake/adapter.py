@@ -12,18 +12,13 @@ from pathlib import Path
 
 import numpy as np
 
-from harness.adapter import Target as Base, seeds, stacked
+from harness.adapter import Target as Base, seeds, stacked, unstacked
 from harness.cases import Case
 
 
 def size(case: Case) -> tuple[int, int]:
     """The width and the height of the image of ``case``."""
     return case.params["width"], case.params["height"]
-
-
-def each(case: Case, state: np.ndarray) -> list[np.ndarray]:
-    """The state of each image of ``case``."""
-    return list(state) if len(seeds(case)) > 1 else [state]
 
 
 class Target(Base):
@@ -57,10 +52,10 @@ class Target(Base):
         return stacked([self.pipeline.start(case.prompt, seed, *size(case)) for seed in seeds(case)])
 
     def step(self, case: Case, state: np.ndarray, index: int) -> np.ndarray:
-        return stacked([self.pipeline.step(one, index) for one in each(case, state)])
+        return stacked([self.pipeline.step(one, index) for one in unstacked(case, state)])
 
     def decode(self, case: Case, state: np.ndarray) -> np.ndarray:
-        return stacked([self.pipeline.decode(one) for one in each(case, state)])
+        return stacked([self.pipeline.decode(one) for one in unstacked(case, state)])
 
     def warm(self, case: Case) -> None:
         self.images(case, steps=1)

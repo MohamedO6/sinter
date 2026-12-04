@@ -135,6 +135,11 @@ def stacked(images: list[np.ndarray]) -> np.ndarray:
     return np.stack(images) if len(images) > 1 else images[0]
 
 
+def unstacked(case: Case, stack: np.ndarray) -> list[np.ndarray]:
+    """The images, or the states, of the images of ``case`` one by one, from what ``stacked`` made of them."""
+    return list(stack) if len(seeds(case)) > 1 else [stack]
+
+
 def names() -> list[str]:
     """The targets: the folders of ``targets/`` with an adapter."""
     return sorted(path.parent.name for path in TARGETS.glob("*/adapter.py"))
