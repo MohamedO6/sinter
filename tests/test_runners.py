@@ -153,18 +153,36 @@ def test_the_volume_of_an_ended_campaign_is_removed(monkeypatch):
     assert made == [("deleted", "scratch-fake-1", {"allow_missing": True})]
 
 
-def test_weights_download_at_the_pinned_revision_and_need_a_token_only_when_one_is_set(monkeypatch):
-    made = []
-    monkeypatch.setitem(sys.modules, "modal", fake_modal(made))
+def test_weights_download_at_the_pinned_revision_and_return_once_the_volume_shows_every_file(monkeypatch):
+    made, looks = [], []
+    modal = fake_modal(made)
+
+    class Box(FakeBox):
+        def exec(self, *command, timeout=None):
+            self.commands.append(command)
+            printed = "vae/a.safetensors 10\nconfig.json 2\n" if command[0] == "find" else ""
+            return SimpleNamespace(stdout=io.StringIO(printed), wait=lambda: 0)
+
+    def listdir(path, recursive=False):  # the volume commits the files of a sandbox some time after it ended
+        looks.append(path)
+        shown = [("model/config.json", 2), ("model/vae/a.safetensors", 4 if len(looks) < 3 else 10)]
+        return [SimpleNamespace(path=name, size=size, type=1) for name, size in shown]
+
+    modal.Volume.from_name = lambda name, **options: SimpleNamespace(name=name, listdir=listdir)
+    modal.Sandbox.create = lambda **settings: Box(made, **settings)
+    monkeypatch.setitem(sys.modules, "modal", modal)
+    monkeypatch.setattr("harness.runners.time.sleep", lambda seconds: None)
     monkeypatch.delenv("HF_TOKEN", raising=False)
-    weights = {"repo": "maker/model", "files": ["vae/*"], "folder": "model", "revision": "abc123"}
-    monkeypatch.setattr("harness.runners.runtime", lambda target: {"weights": weights})
+    monkeypatch.setattr("harness.runners.runtime",
+                        lambda target: {"weights": {"repo": "maker/model", "files": ["vae/*"], "folder": "model",
+                                                    "revision": "abc123"}})
     runner = ModalRunner("fake", "store", gpu="L40S")
     monkeypatch.setattr(runner, "image", lambda: "image")
     runner.download_weights()
     box, = made
-    assert box.settings["secrets"] == [] and box.ended
+    assert box.settings["secrets"] == [] and box.ended  # a token is passed only when one is set
     assert box.commands[0][-4:] == ("maker/model", '["vae/*"]', "/weights/model", "abc123")
+    assert looks == ["model"] * 3
 
 
 def test_a_python_script_runs_on_a_cpu_or_on_the_runners_gpu(monkeypatch):

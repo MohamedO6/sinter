@@ -224,18 +224,28 @@ class ModalRunner:
 
         weights = load_target(self.target, option).weights(runtime(self.target)["weights"])
         token = {"HF_TOKEN": os.environ["HF_TOKEN"]} if os.environ.get("HF_TOKEN") else {}
-        sandbox = modal.Sandbox.create(
-            app=modal_app(), image=self.image(), timeout=3600,
-            volumes={"/weights": modal.Volume.from_name(modal_name(WEIGHTS_VOLUME), create_if_missing=True)},
-            secrets=[modal.Secret.from_dict(token)] if token else [])
+        volume = modal.Volume.from_name(modal_name(WEIGHTS_VOLUME), create_if_missing=True)
+        sandbox = modal.Sandbox.create(app=modal_app(), image=self.image(), timeout=3600, volumes={"/weights": volume},
+                                       secrets=[modal.Secret.from_dict(token)] if token else [])
         try:
             process = sandbox.exec("bash", "-c", 'python -c "$0" "$@" 2>&1 | tail -5 && sync /weights && du -sh "$3"',
                                    DOWNLOAD, weights["repo"], json.dumps(weights["files"]),
                                    f"/weights/{weights['folder']}", weights.get("revision", ""))
             print("".join(process.stdout))
             process.wait()
+            made = sandbox.exec("find", f"/weights/{weights['folder']}", "-type", "f", "-printf",
+                                "%P %s\n").stdout.read()
         finally:
             sandbox.terminate()
+        # The weights volume is of Modal's first version, which commits what a sandbox wrote after the sandbox ends.
+        wanted = {f"{weights['folder']}/{line.rsplit(' ', 1)[0]}": int(line.rsplit(" ", 1)[1])
+                  for line in made.splitlines()}
+        for _ in range(90):
+            shown = {entry.path: entry.size for entry in volume.listdir(weights["folder"], recursive=True)}
+            if not (missing := [path for path, size in wanted.items() if shown.get(path) != size]):
+                return
+            time.sleep(10)
+        raise SystemExit(f"after 15 minutes the weights volume still lacks {len(missing)} files, such as {missing[0]}")
 
     def python(self, script: str, files: dict[str, str], *arguments: str, timeout_s: int = 900,
                gpu: bool = False) -> str:
