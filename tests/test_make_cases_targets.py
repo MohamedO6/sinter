@@ -35,16 +35,32 @@ def store(tmp_path, monkeypatch) -> LocalStore:
     return local
 
 
-@pytest.mark.parametrize("name, run", [("flux3_klein", flux.main), ("ming_image_02_design", ming.main),
-                                       ("qwen", lambda argv: qwen.make_cases.main("qwen", qwen.KINDS, argv)),
-                                       ("ergo", lambda argv: ergo.make_cases.main("ergo", ergo.KINDS, argv))])
-def test_the_practice_cases_stay_and_each_hidden_case_is_of_the_kind_of_one(store, tmp_path, name, run, capsys):
+@pytest.mark.parametrize("name, run, argv", [
+    ("flux3_klein", flux.main, ["--yes"]), ("ming_image_02_design", ming.main, ["--yes"]),
+    ("qwen", lambda argv: qwen.make_cases.main("qwen", qwen.KINDS, argv), []),
+    ("ergo", lambda argv: ergo.make_cases.main("ergo", ergo.KINDS, argv), [])])
+def test_the_practice_cases_stay_and_each_hidden_case_is_of_the_kind_of_one(store, tmp_path, name, run, argv, capsys):
     path = tmp_path / "targets" / name / "cases" / "practice.json"
     committed = path.read_bytes()
-    run([])
+    run(argv)
     assert path.read_bytes() == committed
     practice, hidden = loads(committed.decode()), loads(store.get(f"targets/{name}/kinds/hidden.json").decode())
     assert sorted((case.kind, case.params) for case in hidden) == sorted((case.kind, case.params) for case in practice)
     assert len({case.kind for case in hidden}) == len(hidden) and {case.group for case in hidden} == {"hidden"}
     assert not {case.prompt for case in practice if case.prompt} & {case.prompt for case in hidden}
     assert all(case.prompt not in capsys.readouterr().out for case in hidden if case.prompt)
+
+
+@pytest.mark.parametrize("main", [flux.main, ming.main])
+def test_an_image_model_asks_before_it_starts_the_paid_sandbox(store, main, monkeypatch, capsys):
+    monkeypatch.setattr("sys.stdin.isatty", lambda: False)
+    with pytest.raises(SystemExit, match="pass --yes"):
+        main([])
+    monkeypatch.setattr("sys.stdin.isatty", lambda: True)
+    monkeypatch.setattr("builtins.input", lambda question: "n")
+    with pytest.raises(SystemExit, match="Nothing was started"):
+        main([])
+    assert not store.keys("targets")
+    monkeypatch.setattr("builtins.input", lambda question: "y")
+    main([])
+    assert "Paid Modal run on a CPU" in capsys.readouterr().out and store.keys("targets")

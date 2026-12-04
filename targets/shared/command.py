@@ -11,12 +11,15 @@ import json
 from harness.adapter import TARGETS
 from harness.cases import GROUPS, Case, dumps, loads
 from harness.config import load_env, store_uri
+from harness.runners import confirm
 from harness.store import open_store
 
 
-def main(target: str, draw, table: str, argv: list[str] | None = None, again: bool = False) -> None:
+def main(target: str, draw, table: str, argv: list[str] | None = None, again: bool = False,
+         modal: str | None = None) -> None:
     """``draw(groups)`` draws a case of each kind in each of ``groups``. ``table`` is the table of the kinds, for
-    README.md. ``again`` offers the command that draws new hidden cases in place of those in the store."""
+    README.md. ``again`` offers the command that draws new hidden cases in place of those in the store. ``modal`` says
+    what the paid Modal CPU sandbox that ``draw`` starts is for: the command asks first, unless given ``--yes``."""
     parser = argparse.ArgumentParser(prog=f"python -m targets.{target}.make_cases")
     commands = ["table", "again"] if again else ["table"]
     parser.add_argument("command", nargs="?", choices=commands,
@@ -24,6 +27,8 @@ def main(target: str, draw, table: str, argv: list[str] | None = None, again: bo
                                                                       "those in the store" if again else ""))
     parser.add_argument("--new-practice", action="store_true",
                         help="draw new practice cases too, in place of cases/practice.json")
+    if modal:
+        parser.add_argument("--yes", action="store_true", help="start the paid Modal CPU sandbox without asking")
     args = parser.parse_args(argv)
     if args.command == "table":
         print(table)
@@ -37,6 +42,8 @@ def main(target: str, draw, table: str, argv: list[str] | None = None, again: bo
     path = TARGETS / target / "cases" / "practice.json"
     keep = path.exists() and not args.new_practice
     practice = loads(path.read_text()) if keep else []
+    if modal:
+        confirm(None, args.yes, modal)
     cases = practice + draw(("hidden",) if keep else GROUPS)
     check(cases)
     if not keep:

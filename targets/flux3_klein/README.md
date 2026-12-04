@@ -46,7 +46,7 @@ Four things change with the input, and the kinds cover each:
 | 23 | 832×1216 | 3952 | 320 | A long prompt at the most posted size. |
 | 24 | 1344×768 | 4032 | 320 | Image and text together are 4352 tokens, exactly 34 x 128, reached through the text length. |
 
-`python -m targets.flux3_klein.make_cases` draws the hidden cases of the kinds of `cases/practice.json`, which it keeps unless given `--new-practice`, and fits each prompt to its text length with the model's own tokenizer, in a Modal CPU sandbox. `python -m targets.flux3_klein.make_cases table` prints this table.
+`python -m targets.flux3_klein.make_cases` draws the hidden cases of the kinds of `cases/practice.json`, which it keeps unless given `--new-practice`, and fits each prompt to its text length with the model's own tokenizer, in a paid Modal CPU sandbox that it asks to start, unless given `--yes`. `python -m targets.flux3_klein.make_cases table` prints this table.
 
 Not in the set:
 

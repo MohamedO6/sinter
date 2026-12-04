@@ -1,8 +1,10 @@
 """Puts one hidden case for each kind of input in the store. The practice cases in cases/practice.json are kept; it
 draws them too when the file is missing or with --new-practice. See `targets/shared/command.py`.
 
-  python -m targets.ming_image_02_design.make_cases [--new-practice]    the cases; a Modal CPU sandbox counts the tokens
-  python -m targets.ming_image_02_design.make_cases table               the table of the kinds, for README.md
+  python -m targets.ming_image_02_design.make_cases [--new-practice] [--yes]
+      the cases. A paid Modal CPU sandbox counts the tokens; it asks first, unless given --yes.
+  python -m targets.ming_image_02_design.make_cases table
+      the table of the kinds, for README.md
 
 A kind is one image size with one text length. The text length is the caption of the transformer: the 256 query
 tokens and the tokens of the prompt in the chat template, padded to a multiple of 32. So each prompt is fitted with
@@ -192,7 +194,8 @@ def image_tokens(width: int, height: int) -> int:
 
 
 def main(argv: list[str] | None = None) -> None:
-    command.main(TARGET, lambda groups: draw(count_in_sandbox, groups), table(), argv)
+    command.main(TARGET, lambda groups: draw(count_in_sandbox, groups), table(), argv,
+                 modal="a sandbox counts the tokens of the prompts")
 
 
 if __name__ == "__main__":
