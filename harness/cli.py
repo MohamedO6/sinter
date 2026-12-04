@@ -224,6 +224,8 @@ def report_command(args) -> None:
 
 
 def smoke_command(args) -> None:
+    if args.host != "laptop":
+        confirm(None, args.yes, "the loop and the agent run in it")
     ok, text = smoke.run(args.host, args.store, args.model)
     print(text)
     raise SystemExit(0 if ok else 1)
@@ -251,6 +253,8 @@ def start_on_host(args) -> None:
     """Puts the campaign in the store, and starts the host that continues it from there."""
     if args.folder:
         raise SystemExit("--folder continues a campaign on this machine. With --host, use --resume.")
+    if args.local:  # with no GPU run to ask about, the sandbox is the paid run
+        confirm(None, args.yes, "the campaign loop and the agent run in it")
     if args.resume:
         state = stored_state(args, args.resume)
         paid(args, args.gpu, state["caps"])
@@ -415,7 +419,7 @@ def main(argv: list[str] | None = None) -> None:
     sub.add_argument("--campaign", metavar="ID", required=True)
     sub.add_argument("--compare", metavar="ID", help="a second campaign, to compare the final bests")
     sub = command("smoke", smoke_command, "one iteration on the fake target with the real agent: PASS or FAIL",
-                  ("store",))
+                  ("store", "yes"))
     sub.add_argument("--host", choices=list(hosts.HOSTS), default="laptop", help="where the loop and the agent run")
     sub.add_argument("--model", help="the model of the agent; the default is AGENT_MODEL in harness/config.py")
     command("stop", stop, "end the sandbox of a campaign", ()).add_argument("--campaign", metavar="ID", required=True)

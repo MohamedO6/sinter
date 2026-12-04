@@ -64,7 +64,7 @@ def test_a_campaign_on_another_host_is_put_in_the_store_and_continued_from_it(tm
     monkeypatch.setitem(hosts.HOSTS, "modal-cpu", lambda *arguments: started.append(arguments) or "sb-1")
     monkeypatch.setattr("harness.cli.CAMPAIGNS", tmp_path / "campaigns")
     monkeypatch.setattr(hosts, "find", lambda campaign_id: None)
-    at_a_terminal(monkeypatch, None)
+    asked = at_a_terminal(monkeypatch, "y")  # the CPU sandbox is paid: the command asks once, the sandbox never
     common = ["--local", "--store", str(tmp_path / "store")]
     main(["campaign", "--host", "modal-cpu", "--target", "fake", *common, "--gpu-dollars", "1", "--agent-dollars", "2",
           "--hours", "3", "--max-failures-in-a-row", "4", "--max-iterations", "0", "--message", "Try it."])
@@ -74,6 +74,7 @@ def test_a_campaign_on_another_host_is_put_in_the_store_and_continued_from_it(tm
     assert passed == ["--yes", *common, "--max-iterations", "0"] and not (tmp_path / "campaigns").exists()
 
     main(["campaign", "--resume", campaign_id, *passed])  # what the host runs
+    assert asked == ["Continue? [y/N] "]
     main(["status", "--campaign", campaign_id, "--store", str(tmp_path / "store")])
     out = capsys.readouterr().out
     assert "stopped: 0 iterations are done" in out and "caps: GPU $1.00, agent $2.00, 3 hours" in out
@@ -174,3 +175,10 @@ def test_each_command_shows_only_the_flags_it_reads(capsys):
         main(["status", "-h"])
     out = capsys.readouterr().out
     assert "--store" in out and "--gpu" not in out and "--local" not in out
+
+
+def test_smoke_in_a_modal_sandbox_asks_first(monkeypatch):
+    monkeypatch.setattr("harness.smoke.run", lambda *arguments: pytest.fail("the smoke check started"))
+    monkeypatch.setattr("sys.stdin", io.StringIO())
+    with pytest.raises(SystemExit, match="Paid Modal run on a CPU; the loop and the agent run in it. No terminal"):
+        main(["smoke", "--host", "modal-cpu"])
