@@ -292,7 +292,7 @@ def start_on_host(args) -> None:
         passed += [name, str(value)] if value is not None else []
     sandbox = hosts.HOSTS[args.host](state["id"], passed, state["caps"]["hours"], state["target"])
     print(f"campaign {state['id']} runs in the sandbox {sandbox}. This machine can go offline.")
-    print(f"sinter status --campaign {state['id']}\nharness stop --campaign {state['id']}")
+    print(f"sinter status --campaign {state['id']}\nsinter stop --campaign {state['id']}")
 
 
 def campaign(args) -> None:

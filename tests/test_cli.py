@@ -69,8 +69,9 @@ def test_a_campaign_on_another_host_is_put_in_the_store_and_continued_from_it(tm
     main(["campaign", "--host", "modal-cpu", "--target", "fake", *common, "--gpu-dollars", "1", "--agent-dollars", "2",
           "--hours", "3", "--max-failures-in-a-row", "4", "--max-iterations", "0", "--message", "Try it."])
     (campaign_id, passed, hours, target), = started
-    assert campaign_id.startswith("fake-") and hours == 3 and target == "fake" and f"campaign {campaign_id} runs in the sandbox sb-1" in \
-        capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert campaign_id.startswith("fake-") and hours == 3 and target == "fake"
+    assert f"campaign {campaign_id} runs in the sandbox sb-1" in out and f"sinter stop --campaign {campaign_id}" in out
     assert passed == ["--yes", *common, "--max-iterations", "0"] and not (tmp_path / "campaigns").exists()
     ended = type("Ended", (), {"poll": lambda self: 137})()
     monkeypatch.setattr(hosts, "find", lambda campaign_id: ended)  # the sandbox ended before the campaign stopped
