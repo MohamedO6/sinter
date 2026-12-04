@@ -112,6 +112,12 @@ def test_a_run_whose_job_names_no_campaign_belongs_by_its_time():
     assert report.saved_at({"saved": "1970-01-01 00:01:40", "host": "modal-cpu"}) == 100
 
 
+def test_an_attempt_counts_as_saved_by_its_time_since_the_epoch():
+    state = {"stopped": None, "saved": "1970-01-01 00:03:20", "saved_at": 200.0, "host": "laptop"}
+    record = lambda created_at: {"created": "2099-01-01 00:00:00", "created_at": created_at}  # another time zone
+    assert report.saved(state, None, record(150.0)) and not report.saved(state, None, record(250.0))
+
+
 def test_the_comparison_names_the_kinds_whose_starting_code_differs():
     rows = lambda start, best: [{"kind": "1", "size": "8x8", "best_s": start, "candidate_s": best},
                                 {"kind": "2", "size": "8x8", "best_s": 1.0, "candidate_s": 0.5}]

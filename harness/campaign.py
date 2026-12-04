@@ -316,7 +316,7 @@ class Campaign:
         """Stores one attempt of this iteration, with its change against the current best, and ``fields``."""
         record = {"id": attempt, "target": self.state["target"], "gpu": self.runner.gpu,
                   "campaign": self.state["id"], "created": time.strftime("%Y-%m-%d %H:%M:%S"),
-                  "parent": self.state["best"], "commit": commit,
+                  "created_at": time.time(), "parent": self.state["best"], "commit": commit,
                   "hypothesis": hypothesis or workspace.subject(self.workspace, commit),
                   "verdict": verdict, "reasons": reasons, "decision": decision,
                   "seconds": run["seconds"], "dollars": run["dollars"], "special_note": None,
