@@ -83,6 +83,11 @@ and a kept test sets the count of evaluations in a row with no kept change to 0.
     runs the kinds again in a fresh pair of processes (see Rules).
 - `.harness/bin/scratch <script.py> [arguments]`: runs one script of yours on the GPU in seconds, with no
   evaluation. See "Scratch runs" below.
+- Each command runs as soon as you call it, also while another one runs, and each GPU run has a GPU of its own.
+  A command run with the Bash tool's `run_in_background` lets you go on working; you are told when it ends. A test
+  commits the files as they are when it starts and measures that commit: edits after that do not change it. A test
+  can be kept only against the best that it measured against, so a test that ends after another test was kept while
+  it ran is rejected, and you test its files again.
 - `.harness/bin/git`: use it where you would use `git`, for example `.harness/bin/git diff`. Plain `git` fails in
   this sandbox, because it cannot read the settings in the home folder.
 - `.harness/bin/profile`: the profiles of the best, as on this page.
