@@ -57,9 +57,10 @@ A job is a JSON object, and the file holds one job or a list of jobs:
                    - the loop check, on ``loop_cases`` cases drawn after the last output among the checked cases that
                      rule B can still pass: the arm's own output compared with the decode of the chain of its own single
                      steps from the original's first state.
-                   The step and decode checks of a case run after its last timed output when the stop rule needs them,
-                   which is when the output is outside the limits of ``stop``, and after the last output otherwise. A
-                   random seed, new in each job, picks the steps and the cases, so the code under test cannot know them.
+                   The step and decode checks of a case run after the last timed outputs of both arms when the stop rule
+                   needs them, which is when the output is outside the limits of ``stop``, and after the last output
+                   otherwise. A random seed, new in each job, picks the steps and the cases, so the code under test
+                   cannot know them.
                    The numbers go to ``checks`` of the arm in the result; a check that ran after the first hidden case
                    is marked "late". A step that raises an error leaves the arm running. A crash or a timeout in a
                    check ends the worker but fails no output: the check records the error, a job with ``stop`` stops,
@@ -828,6 +829,7 @@ def evaluate(job: dict, store, workdir: Path) -> dict:
             turn = begun[case.id] + sum(run["case"] == case.id for run in runs[alive[0].name])
         else:
             turn = turns[case.group] - 1
+        now = []  # the arms whose checks of this case the stop rule needs
         for arm in reversed(alive) if turn % 2 else alive:  # the arm that goes first alternates
             if case.group == "practice" and (position >= len(practice) or arm.name in job["short_warmup"]):
                 with cost(costs, case.kind, "warm_s"):
@@ -842,16 +844,18 @@ def evaluate(job: dict, store, workdir: Path) -> dict:
                 continue
             if arm.name in checked and timed_at[case.id] == position and (not wanted or outside(arm, case, wanted)):
                 held[arm.name, case.id] = output
-                if outside(arm, case, stop_limits):  # the stop rule needs the checks of this case now
-                    with spent("checks"):
-                        record = step_checks(arm, case, originals[case.id], checks["steps"], seed, job, states)
-                    states.release(case)
-                    ended |= not survived(arm, record)
-                    checked[arm.name][case.id] = record | ({"late": True} if public_log_bytes else {})
+                if outside(arm, case, stop_limits):
+                    now.append(arm)
                 else:
                     pending.append((arm, case))
             elif arm.name in checked and timed_at[case.id] == position:
                 states.release(case, checked=False)  # its output is within the limits, so it is not checked
+        for arm in now:  # after the outputs of both arms, so that the order is the same whichever arm went first
+            with spent("checks"):
+                record = step_checks(arm, case, originals[case.id], checks["steps"], seed, job, states)
+            states.release(case)
+            ended |= not survived(arm, record)
+            checked[arm.name][case.id] = record | ({"late": True} if public_log_bytes else {})
         profiled = [c for c in practice if c.kind == job["profile"]][:1] if position == len(practice) - 1 else []
         if profiled and not any(failed_in.values()):
             profiles, profile_errors = profile_arms(arms, profiled[0], job)
