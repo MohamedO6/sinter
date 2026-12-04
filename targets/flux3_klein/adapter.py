@@ -10,22 +10,53 @@ The harness uses these things of the inference code, and a candidate must keep t
 
 ``generate`` with no references must give the image of the chain: ``decode`` of the tokens after the last ``step``,
 starting from ``start``. A state crosses to the harness as a float32 array of tokens x channels.
+
+A case of more than one image (``batch``) makes them in one call of
+
+  Pipeline.generate_batch(model, prompt, width, height, steps, guidance, seeds) -> a list of PIL images
+
+when the code has it, and else with one ``generate`` for each seed. Each image must be the one that ``generate`` makes
+with its seed. The single steps of such a case run image by image, and its state is the states of its images stacked.
 """
 
 import os
 import sys
 import time
+from contextlib import contextmanager
 from pathlib import Path
 
 import numpy as np
 
-from harness.adapter import Target as Base
+from harness.adapter import Target as Base, seeds, stacked, unstacked
 from harness.cases import Case
 
 MODEL, STEPS = "distilled", 16
 WARM_STEPS = 2  # the first step records what a shape needs, and the second step uses it
 WEIGHTS_ENV = "WEIGHTS_DIR"  # the folder that holds flux-3-image-klein/
 WATCHED = (("text_encode", "text_encoder", "encode"), ("decode", "autoencoder", "decode"))
+
+
+@contextmanager
+def no_fill_of_copies(torch):
+    """transformers 5.8.1, at the end of ``from_pretrained``, fills a float32 copy of each bf16 linear weight of the
+    text encoder with random numbers and drops the copy (``PreTrainedModel._init_weights``): 10 to 16 s of a load that
+    change no weight. Inside this, its ``normal_`` fills parameters only, so a weight that the checkpoint lacks is
+    still filled. Only the global random state after the load differs, and no output reads it."""
+    try:
+        from transformers import initialization
+    except ImportError:
+        yield
+        return
+    fill = initialization.normal_
+
+    def normal_(tensor, *args, **kwargs):
+        return fill(tensor, *args, **kwargs) if isinstance(tensor, torch.nn.Parameter) else tensor
+
+    initialization.normal_ = normal_
+    try:
+        yield
+    finally:
+        initialization.normal_ = fill
 
 
 def size(case: Case) -> tuple[int, int]:
@@ -48,7 +79,8 @@ class Target(Base):
         self.torch = torch
         root = Path(os.environ[WEIGHTS_ENV]) / "flux-3-image-klein"
         dits = {MODEL: str(root / "variants" / "fp8r")}
-        self.pipeline = Pipeline(dits, str(root / "text_encoder"), str(root / "ae.safetensors"))
+        with no_fill_of_copies(torch):
+            self.pipeline = Pipeline(dits, str(root / "text_encoder"), str(root / "ae.safetensors"))
         self.spans, self.total = {}, 0.0
         for stage, owner, method in WATCHED:
             self._watch(stage, getattr(self.pipeline, owner, None), method)
@@ -70,33 +102,40 @@ class Target(Base):
 
         setattr(owner, method, timed)
 
+    def images(self, case: Case, steps: int) -> list:
+        """The images of ``case``, made with ``steps`` steps: in one call when the code can, and else one by one."""
+        many = getattr(self.pipeline, "generate_batch", None)
+        if many and len(seeds(case)) > 1:
+            return list(many(MODEL, case.prompt, *size(case), steps, None, seeds(case)))
+        return [self.pipeline.generate(MODEL, case.prompt, [], *size(case), steps, None, seed) for seed in seeds(case)]
+
     def generate(self, case: Case) -> np.ndarray:
         self.torch.cuda.reset_peak_memory_stats()
         self.spans = {}
         self.sync()
         start = time.perf_counter()
-        image = self.pipeline.generate(MODEL, case.prompt, [], *size(case), STEPS, None, case.seed)
+        images = self.images(case, STEPS)
         self.sync()
         self.total = time.perf_counter() - start
-        return np.asarray(image.convert("RGB"))
+        return stacked([np.asarray(image.convert("RGB")) for image in images])
 
     def steps(self, case: Case) -> int:
         return STEPS if hasattr(self.pipeline, "step") else 0
 
     def start(self, case: Case) -> np.ndarray:
-        return self.pipeline.start(*size(case), case.seed).float().cpu().numpy()
+        return stacked([self.pipeline.start(*size(case), seed).float().cpu().numpy() for seed in seeds(case)])
 
     def step(self, case: Case, state: np.ndarray, index: int) -> np.ndarray:
-        tokens = self.torch.from_numpy(state).to("cuda")
-        made = self.pipeline.step(MODEL, case.prompt, *size(case), STEPS, tokens, index)
-        return made.float().cpu().numpy()
+        made = [self.pipeline.step(MODEL, case.prompt, *size(case), STEPS, self.torch.from_numpy(one).to("cuda"), index)
+                for one in unstacked(case, state)]
+        return stacked([tokens.float().cpu().numpy() for tokens in made])
 
     def decode(self, case: Case, state: np.ndarray) -> np.ndarray:
-        image = self.pipeline.decode(self.torch.from_numpy(state).to("cuda"), *size(case))
-        return np.asarray(image.convert("RGB"))
+        return stacked([np.asarray(self.pipeline.decode(self.torch.from_numpy(one).to("cuda"), *size(case))
+                                   .convert("RGB")) for one in unstacked(case, state)])
 
     def warm(self, case: Case) -> None:
-        self.pipeline.generate(MODEL, case.prompt, [], *size(case), WARM_STEPS, None, case.seed)
+        self.images(case, WARM_STEPS)
         self.sync()
 
     def profile(self, case: Case, trace_path: str | None) -> dict:

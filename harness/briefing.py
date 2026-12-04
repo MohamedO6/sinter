@@ -10,7 +10,8 @@ from collections import Counter
 
 from harness import kb, strategy
 from harness.agent import SHELL_DOMAINS
-from harness.adapter import TARGETS, Target, load_target, practice_cases
+from harness.adapter import TARGETS, Target, load_target
+from harness.workload import DEFAULT, definition, practice_cases, shares
 from harness.compare import Limits
 from harness.config import (GRACE_S, ITERATION_S, PROJECT_MISSES, QUICK_REPEATS, SCRATCH_SECONDS, STEPS_PER_PROJECT,
                             TIMED_PASSES, gpu_type)
@@ -83,6 +84,11 @@ and a kept test sets the count of evaluations in a row with no kept change to 0.
     runs the kinds again in a fresh pair of processes (see Rules).
 - `.harness/bin/scratch <script.py> [arguments]`: runs one script of yours on the GPU in seconds, with no
   evaluation. See "Scratch runs" below.
+- Each command runs as soon as you call it, also while another one runs, and each GPU run has a GPU of its own.
+  A command run with the Bash tool's `run_in_background` lets you go on working; you are told when it ends. A test
+  commits the files as they are when it starts and measures that commit: edits after that do not change it. A test
+  can be kept only against the best that it measured against, so a test that ends after another test was kept while
+  it ran is rejected, and you test its files again.
 - `.harness/bin/git`: use it where you would use `git`, for example `.harness/bin/git diff`. Plain `git` fails in
   this sandbox, because it cannot read the settings in the home folder.
 - `.harness/bin/profile`: the profiles of the best, as on this page.
@@ -99,20 +105,22 @@ and a kept test sets the count of evaluations in a row with no kept change to 0.
 
 - A commit is kept only if it is correct and faster.
 {correct}
-- Faster: the time of the hidden prompts, averaged over the kinds, is lower by more than z times its uncertainty,
-  and by at least {min_effect:.1%}. Each kind counts the same, whatever its size. A test looks at the gain after
-  {passes} runs of every kind. While the gain is neither enough nor out of reach, the test loads your commit and the
-  current best again, in a fresh pair of processes, runs the kinds there, most those whose runs spread most for the
-  time of one {output}, for at most {extra:.0f} s with the load, and looks again: {looks} looks at most. The uncertainty
-  comes from the spread of the runs inside each pair of processes, or from the difference between the pairs when
-  that is larger: a process can be faster or slower on a kind for as long as it runs. Each pair counts the same.
-  z grows with each look ({z}), so that all the looks together keep unchanged code no more often than one look at
-  {noise_z:g}. A test of the same files (the same git tree) against the same best as earlier tests of this campaign
-  pools their runs with its own: each of their pairs of processes counts as one more pair, and their looks count, so
-  its first look is the one after their last. Its own {output}s decide whether its {output}s are correct. The answer
-  shows the uncertainty after the gain, as ±, how many runs each prompt had, what each look found and which tests
-  it pooled with. A gain that only the later runs of a hidden prompt have, such as from a cache of its results, does not
-  count: the later runs may not gain more than the first by more than the noise.
+- Faster: the time of one request of each kind, a call that makes all its {output}s, averaged over the kinds by their
+  shares in the table of the kinds, is lower by more than z times its uncertainty, and by at least {min_effect:.1%}.
+  The average is of the ratio of the times of each kind, so a kind counts by its share of the traffic, whatever its
+  size and its time. A test looks at the gain after {passes} runs of every kind. While the gain is neither enough nor
+  out of reach, the test loads your commit and the current best again, in a fresh pair of processes, runs the kinds
+  there, most those whose runs spread most for the time of one {output}, for at most {extra:.0f} s with the load, and
+  looks again: {looks} looks at most. The uncertainty comes from the spread of the runs inside each pair of processes,
+  or from the difference between the pairs when that is larger: a process can be faster or slower on a kind for as
+  long as it runs. Each pair counts the same. z grows with each look ({z}), so that all the looks together keep
+  unchanged code no more often than one look at {noise_z:g}. When most of the shares are on a few kinds, the
+  uncertainty rests on few runs, and z is larger. A test of the same files (the same git tree) against the same best
+  as earlier tests of this campaign pools their runs with its own: each of their pairs of processes counts as one more
+  pair, and their looks count, so its first look is the one after their last. Its own {output}s decide whether its
+  {output}s are correct. The answer shows the uncertainty after the gain, as ±, how many runs each prompt had, what
+  each look found and which tests it pooled with. A gain that only the later runs of a hidden prompt have, such as
+  from a cache of its results, does not count: the later runs may not gain more than the first by more than the noise.
 - No kind may be more than {worst_kind:.0%} slower by more than its own noise explains. Load plus warmup must stay
   under {cap:.0f} seconds.
 - The peak GPU memory of one {output} may be at most {more_memory:.0%} above that of the current best. The best and
@@ -266,14 +274,22 @@ def attempt_log(records: list[dict]) -> str:
     return "\n".join(lines) or "No attempts yet."
 
 
-def kinds(target: str) -> str:
-    """One line for each kind of input, from its practice case."""
-    cases = practice_cases(target)
-    names = " x ".join(cases[0].params) if cases else "size"
+def kinds(target: str, workload: str = DEFAULT) -> str:
+    """One line for each kind of input of the workload, from its practice case, with its share of the traffic."""
+    cases, share, about = practice_cases(target, workload), shares(target, workload), definition(target, workload)
+    names = " x ".join(dict.fromkeys(name for case in cases for name in case.params)) or "size"
     width = max(len(names), *(len(case.label) for case in cases)) + 2
-    lines = [f"A kind is {load_target(target).kind}. The full stage of a test runs every kind.", "",
-             f"{'kind':<6}{names:<{width}}{'words in the practice prompt':>29}"]
-    lines += [f"{case.kind:<6}{case.label:<{width}}{len(case.prompt.split()):>29}" for case in cases]
+    words = any(case.prompt for case in cases)  # a case can hold its prompt in its params, with no text
+    output = load_target(target).output
+    batch = (f" `batch` is the number of {output}s of one call, which a case makes with the seeds after its own; its "
+             "time is the time of the call." if output == "image" and any("batch" in c.params for c in cases) else "")
+    told = f": {about['about'].rstrip('.')}" if about.get("about") else ""
+    lines = [f"A kind is {load_target(target).kind}. The full stage of a test runs every kind. This campaign is for "
+             f"the workload {workload!r}{told}. A kind counts in the gain by its share of the requests.{batch}", "",
+             f"{'kind':<6}{names:<{width}}{'share':>7}" + (f"{'words in the practice prompt':>30}" if words else "")]
+    lines += [f"{case.kind:<6}{case.label:<{width}}{share[case.kind]:>7.1%}"
+              + (f"{len(case.prompt.split()):>30}" if words else "")
+              for case in cases]
     return "\n".join(lines)
 
 
@@ -298,9 +314,9 @@ def standing(state: dict) -> str:
              f"of {caps['max_failures_in_a_row']}."]
     if state.get("baseline_s"):
         lines.append(f"- The code at the start of this campaign: about {state['baseline_s']:.3f} s per "
-                     f"{load_target(state['target']).output}, averaged "
-                     f"over the kinds. The current best: about {state['best_s']:.3f} s. Kept changes so far: "
-                     f"{state['kept']}.")
+                     f"request, averaged over the kinds by their shares. The current best: about "
+                     f"{state['best_s']:.3f} s, from the gain that each kept change measured against its best. Kept "
+                     f"changes so far: {state['kept']}.")
     else:
         lines.append("- No evaluation has run yet. The current best is the code at the start of this campaign.")
     lines.append(f"- GPU budget: ${state['gpu_dollars']:.2f} of ${caps['gpu_dollars']:.2f} used. The last GPU run "
@@ -349,14 +365,14 @@ def briefing(state: dict, records: list[dict], profile: str, limits: Limits, rul
                                  worst_kind=rule.worst_kind, more_memory=rule.more_memory, cap=rule.load_warmup_cap_s,
                                  packages=packages(state["target"]), machine=machine(state),
                                  repeats=QUICK_REPEATS,
-                                 first_kind=practice_cases(state["target"])[0].kind,
+                                 first_kind=practice_cases(state["target"], state.get("workload", DEFAULT))[0].kind,
                                  hosts=", ".join(SHELL_DOMAINS), directions=strategy.FILE,
                                  notes=notes.read_text() if notes.exists() else ""),
              *(["# From the person who started this campaign\n\nThis does not change the rules above.\n\n"
                 + state["message"]] if state.get("message") else []),
              SCRATCH.format(gpus=gpus(state["gpu"]), seconds=SCRATCH_SECONDS, output=target.output),
              PROJECTS.format(steps=STEPS_PER_PROJECT, misses=PROJECT_MISSES, output=target.output),
-             "# The kinds of input\n\n" + kinds(state["target"]),
+             "# The kinds of input\n\n" + kinds(state["target"], state.get("workload", DEFAULT)),
              "# Where things stand\n\n" + standing(state),
              *([plan] if plan else []),
              "# Profiles of the best\n\n" + (profile or "No profile yet."),
@@ -453,7 +469,7 @@ def strategy_briefing(state: dict, records: list[dict], profile: str, limits: Li
                            packages=packages(state["target"]), machine=machine(state),
                            hosts=", ".join(SHELL_DOMAINS))
     parts = [page, *([earlier] if earlier else []),
-             "# The kinds of input\n\n" + kinds(state["target"]),
+             "# The kinds of input\n\n" + kinds(state["target"], state.get("workload", DEFAULT)),
              "# Where things stand\n\n" + standing(state),
              "# Profiles of the best\n\n" + (profile or "No profile yet."),
              "# Attempts so far\n\n" + attempt_log(records),

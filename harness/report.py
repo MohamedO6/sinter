@@ -34,7 +34,8 @@ def named(counts: Counter, names: tuple[str, ...]) -> str:
 
 
 def host_seconds(state: dict, text: str) -> float:
-    """A time that the campaign's host wrote in its local time, as seconds since the epoch."""
+    """A time that the campaign's host wrote in its local time, as seconds since the epoch. Only records and states
+    with no ``created_at`` or ``saved_at`` need it."""
     parsed = time.strptime(text, "%Y-%m-%d %H:%M:%S")
     return calendar.timegm(parsed) if state.get("host") == "modal-cpu" else time.mktime(parsed)  # the sandbox is UTC
 
@@ -54,7 +55,7 @@ def saved(state: dict, result: dict | None, record: dict | None) -> bool:
         return True
     if not state.get("saved"):
         return False
-    started = result["started"] if result else host_seconds(state, record["created"])
+    started = result["started"] if result else record.get("created_at") or host_seconds(state, record["created"])
     return started <= saved_at(state)
 
 
@@ -120,7 +121,8 @@ def failed(result: dict) -> bool:
 def head(state: dict) -> list[str]:
     hours = f"{state['iterations']} iterations, {state['seconds'] / 3600:.1f} hours"
     stopped = f"stopped: {state['stopped']}" if state["stopped"] else f"running; last saved {state['saved']}"
-    return [f"campaign {state['id']}", f"{stopped}     {hours}",
+    workload = f"     workload {state['workload']}" if state.get("workload") else ""
+    return [f"campaign {state['id']}{workload}", f"{stopped}     {hours}",
             f"cost: GPU ${state['gpu_dollars']:.2f}, agent ${state['agent_dollars']:.2f}"]
 
 
@@ -140,8 +142,9 @@ def result_lines(state: dict, records: list[dict]) -> list[str]:
     final = state.get("final")
     if final and "improvement" in final["decision"].get("speed", {}):
         speed = final["decision"]["speed"]
+        shares = " by their shares" if "share" in speed["kinds"][0] else ""
         lines.append(f"         final: {measured(speed)} faster than the starting code on average over "
-                     f"the kinds, verdict {final['decision']['verdict']}")
+                     f"the kinds{shares}, verdict {final['decision']['verdict']}")
         lines += indent(kind_table(speed["kinds"]), 9)
     elif final:
         lines.append(f"         final: no time, verdict {final['decision']['verdict']}")
@@ -294,15 +297,18 @@ def geomean(values: list[float]) -> float:
 
 def compare_lines(state: dict, other: dict) -> list[str]:
     lines = [f"COMPARE  against {other['id']}: the final measurement of each"]
+    if state.get("workload") != other.get("workload"):
+        return lines + ["         the campaigns are for different workloads, whose kinds are different requests"]
     mine, theirs = ((s.get("final") or {}).get("decision", {}).get("speed", {}).get("kinds") for s in (state, other))
     if not mine or not theirs:
         return lines + ["         needs a final measurement of both campaigns"]
     theirs = {row["kind"]: row for row in theirs}
     rows = [(row, theirs[row["kind"]]) for row in mine if row["kind"] in theirs]
-    lines.append(f"         {'kind':<6}{'size':<11}{'start s':>9}{'other':>9}{'ratio':>7}"
+    size = max([11] + [len(row["size"]) + 2 for row, _ in rows])
+    lines.append(f"         {'kind':<6}{'size':<{size}}{'start s':>9}{'other':>9}{'ratio':>7}"
                  f"{'best s':>9}{'other':>9}{'ratio':>7}")
     for row, them in rows:
-        lines.append(f"         {row['kind']:<6}{row['size']:<11}{row['best_s']:>9.3f}{them['best_s']:>9.3f}"
+        lines.append(f"         {row['kind']:<6}{row['size']:<{size}}{row['best_s']:>9.3f}{them['best_s']:>9.3f}"
                      f"{row['best_s'] / them['best_s']:>7.3f}{row['candidate_s']:>9.3f}{them['candidate_s']:>9.3f}"
                      f"{row['candidate_s'] / them['candidate_s']:>7.3f}")
     best = geomean([row["candidate_s"] / them["candidate_s"] for row, them in rows])

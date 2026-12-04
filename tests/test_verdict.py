@@ -306,7 +306,8 @@ def test_rule_b_passes_an_image_outside_the_tight_limits_when_its_single_steps_p
 @pytest.mark.parametrize("bad, part", [
     (check(error=0.05), "step"), (check(bias=0.9), "bias"), (check(decode=FAR), "decode"),
     (check(loop=FAR | {"same": False}), "loop"), (check(arm_steps=7), "steps"), (check(error="x") | {"error": "boom"},
-                                                                                 "unchecked"), (None, "unchecked")])
+                                                                                 "unchecked"), (None, "unchecked"),
+    ({"steps": 12, "arm_steps": 11, "error": "IndexError: index 11 is out of bounds"}, "steps")])
 def test_rule_b_fails_a_case_on_any_part_of_it(bad, part):
     made = decide(stepped(("p1", "practice", FAR, bad), ("h1", "hidden", NEAR, None)), STEPS, RULE)
     assert made["correct"] == {"practice": False, "hidden": True} and made["practice"][0]["checks"]["failed"] == [part]
@@ -335,3 +336,9 @@ def test_the_table_of_kinds_shows_the_change_that_the_verdict_counts():
            "best_runs": [1.0] * 4, "candidate_runs": [0.99, 0.97, 0.97, 0.97], "processes": [1, 2, 2, 2]}
     table = kind_table(speed([row], RULE)["kinds"])
     assert f"{1 - (0.99 * 0.97) ** 0.5:.1%}" in table.splitlines()[1]  # each pair of processes counts the same
+
+
+def test_the_size_column_of_the_table_of_kinds_fits_a_long_label():
+    rows = [{"kind": "1", "size": size, "best_s": 1.0, "candidate_s": 0.9} for size in ("8x8", "16x2048x512x8")]
+    lines = kind_table(rows).splitlines()
+    assert len({len(line) for line in lines}) == 1 and lines[2].startswith("1     16x2048x512x8  ")

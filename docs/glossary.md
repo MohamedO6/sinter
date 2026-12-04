@@ -3,10 +3,11 @@
 | Term | Meaning |
 | --- | --- |
 | target | One model: a folder under `targets/` with its starting code, adapter, cases and limits. `--target` names it. |
-| kind | One value of a target's parameters, such as an image size with a text length, or a batch with token counts. Each kind counts the same in a verdict. |
+| kind | One value of a target's parameters, such as an image size with a text length and a number of images per call, or a batch with token counts. Each kind counts by its share of the workload in a verdict. |
+| workload | The traffic a campaign serves: its kinds and the share of each, in `targets/<name>/workloads/<workload>.json`. The `default` workload has the kinds of `cases/practice.json`, all with the same share. Each workload has cases of its own. |
 | case | One input of a kind: a prompt, a seed and the parameters. |
-| practice case | A case the agent sees and tests on. One per kind, in `targets/<name>/cases/practice.json`. |
-| hidden case | A case the agent never sees. One per kind, in the store at `targets/<name>/kinds/hidden.json`; a fake target keeps its own in `cases/hidden.json`. The same set is `kinds/` as a store key and `cases/` as a repository folder. The verdict uses them. |
+| practice case | A case the agent sees and tests on. One per kind, in `targets/<name>/cases/practice.json`, or `cases/<workload>/practice.json` for a workload other than the default. |
+| hidden case | A case the agent never sees. One per kind, in the store at `targets/<name>/kinds/hidden.json`, or `kinds/<workload>/hidden.json`; a fake target keeps its own in `cases/hidden.json`. The same set is `kinds/` as a store key and `cases/` as a repository folder. The verdict uses them. |
 | originals | The outputs of the starting code on every case, made once per GPU type by `sinter originals`. Every comparison is against them. |
 | starting code | The target's `code/` folder. A campaign edits a copy; the folder itself makes the originals. |
 | arm | One version of the code, loaded in its own worker process during an evaluation: `original` (the starting code), `best` or `candidate`. |

@@ -5,9 +5,15 @@ The outputs of a case are correct by one of two rules:
   A  every output of the case is within the tight limits of its original;
   B  the single-step checks of the case pass (``harness.checks.rule_b``): only for a target with step limits.
 
+The time of a kind is the time of one request of that kind: one call, which makes all the outputs of the call. The
+gain is the mean over the kinds of the log of the ratio of the times of the two arms, each kind weighted by its share
+of the workload ("share" of a row, ``harness.workload``): a weighted geometric mean of the ratios. Rows with no share
+count the same.
+
 A decision holds nothing about a single hidden output, so the agent may see all of it.
 """
 
+import math
 from dataclasses import dataclass
 from statistics import NormalDist
 
@@ -20,7 +26,7 @@ from harness.compare import Limits, within
 
 @dataclass(frozen=True)
 class Rule:
-    # The time per output, averaged over the kinds, must go down by more than noise_z times its uncertainty, measured
+    # The time per request, averaged over the kinds by their shares, must go down by more than noise_z times its uncertainty, measured
     # from the runs of the test, and by at least min_effect.
     noise_z: float = 2.5
     min_effect: float = 0.002
@@ -71,11 +77,31 @@ def between(row: dict) -> float:
     return float(np.var([logs.mean() for logs in parts], ddof=1) / len(parts))
 
 
-def spread(kinds: list[dict]) -> float:
-    """The variance of the change, summed over the kinds: from the runs inside each pair of processes, or from the
-    differences between the pairs when they differ more, as they do when a process is faster or slower on a kind for
-    as long as it runs. Inside one pair of processes, more runs do not make such a difference smaller."""
-    return max(sum(variance(row) for row in kinds), sum(between(row) for row in kinds))
+def weights(kinds: list[dict], left: float = 0.0) -> np.ndarray:
+    """The weight of each kind in the mean: its "share", or 1 for a row with none, over the sum of the weights with
+    ``left``, the weight of the kinds that have not run yet."""
+    raw = np.array([float(row.get("share", 1.0)) for row in kinds])
+    return raw / (raw.sum() + left)
+
+
+def with_shares(kinds: list[dict], shares: dict[str, float] | None) -> list[dict]:
+    """``kinds`` with the "share" of each kind from ``shares``, the shares of the workload of a job; unchanged when it
+    has none, so that each kind counts the same."""
+    return [row | {"share": shares[row["kind"]]} for row in kinds] if shares else kinds
+
+
+def spread(kinds: list[dict], left: float = 0.0) -> float:
+    """The variance of the weighted mean change (see ``weights``): from the runs inside each pair of processes, or
+    from the differences between the pairs when they differ more, as they do when a process is faster or slower on a
+    kind for as long as it runs. Inside one pair of processes, more runs do not make such a difference smaller."""
+    squares = weights(kinds, left) ** 2
+    return max(float(np.dot(squares, [variance(row) for row in kinds])),
+               float(np.dot(squares, [between(row) for row in kinds])))
+
+
+def mean_change(kinds: list[dict], left: float = 0.0) -> float:
+    """The weighted mean of the log of the time ratio over the kinds."""
+    return float(np.dot(weights(kinds, left), [change(row) for row in kinds]))
 
 
 def pool(kinds: list[dict], earlier: list[dict]) -> list[dict]:
@@ -111,11 +137,71 @@ def look_z(rule: Rule, look: int) -> float:
     return normal.inv_cdf(1 - normal.cdf(-rule.noise_z) / (look * (look + 1)))
 
 
-def needed(variances: list[float], kinds: int, rule: Rule, look: int = 1) -> tuple[float, float]:
-    """The uncertainty of the change averaged over ``kinds`` kinds, as a fraction of the time, and the gain that a
-    kept change needs at its look-th look. Kinds whose variance is not in ``variances`` count as having none."""
-    uncertainty = float(np.sqrt(sum(variances))) / kinds
-    bar = 1 - np.exp(-look_z(rule, look) * uncertainty)
+def freedom(kinds: list[dict], left: float = 0.0) -> float:
+    """The degrees of freedom of ``spread`` (Welch and Satterthwaite), for kinds whose runs spread alike: the variance
+    of the weighted mean is a sum of estimated variances, each from the runs of one pair of processes less one, or
+    from the pairs of a kind less one when the spread between the pairs is the larger. It counts on the weights and the
+    runs alone, since a plug-in of the estimated variances is itself as noisy as they are."""
+    squares, parts = weights(kinds, left) ** 2, []
+    inside = float(np.dot(squares, [variance(row) for row in kinds]))
+    for square, row in zip(squares, kinds):
+        pairs = processes(row)
+        if inside >= float(np.dot(squares, [between(other) for other in kinds])) or len(pairs) < 2:
+            parts += [(square / len(logs) / len(pairs) ** 2, len(logs) - 1) for logs in pairs if len(logs) > 1]
+        else:
+            parts.append((square / len(pairs), len(pairs) - 1))
+    total, spread_of_total = sum(part for part, _ in parts), sum(part ** 2 / free for part, free in parts)
+    return total ** 2 / spread_of_total if spread_of_total else math.inf
+
+
+def t_quantile(chance: float, free: float) -> float:
+    """The quantile of Student's t distribution with ``free`` degrees of freedom: the x that it stays under with
+    ``chance``, above 1/2. The normal quantile for infinite ``free``."""
+    if math.isinf(free):
+        return NormalDist().inv_cdf(chance)
+
+    def above(x: float) -> float:  # the chance of a value above x > 0: half the regularized incomplete beta function
+        a, b, at = free / 2, 0.5, free / (free + x * x)
+        front = math.exp(math.lgamma(a + b) - math.lgamma(a) - math.lgamma(b) + a * math.log(at) + b * math.log1p(-at))
+        c, d = 1.0, 1 - (a + b) * at / (a + 1)  # the continued fraction, by the method of Lentz
+        d = 1 / d
+        made = d
+        for m in range(1, 300):
+            for number in (m * (b - m) * at / ((a + 2 * m - 1) * (a + 2 * m)),
+                           -(a + m) * (a + b + m) * at / ((a + 2 * m) * (a + 2 * m + 1))):
+                d, c = 1 / (1 + number * d), 1 + number / c
+                made *= d * c
+            if abs(d * c - 1) < 1e-12:
+                break
+        return front * made / a / 2
+
+    low, high = 0.0, 1.0
+    while above(high) > 1 - chance:
+        low, high = high, high * 2
+    for _ in range(60):
+        middle = (low + high) / 2
+        low, high = (middle, high) if above(middle) > 1 - chance else (low, middle)
+    return (low + high) / 2
+
+
+def scale(kinds: list[dict], rule: Rule, look: int) -> float:
+    """How much more than ``look_z`` the gain must be when the shares of the kinds leave the spread fewer degrees of
+    freedom than equal shares would (``freedom``): the quantile of the t distribution at the chance of the look, with
+    the degrees of freedom of the shares, over the one with equal shares. With a few runs of each kind, a mean with most
+    of its weight on one kind has an uncertainty that is itself uncertain; this keeps its chance to keep unchanged code
+    that of equal shares. Never below 1, and 1 with equal shares."""
+    shared, equal = freedom(kinds), freedom([{k: v for k, v in row.items() if k != "share"} for row in kinds])
+    if shared >= equal:
+        return 1.0
+    chance = NormalDist().cdf(look_z(rule, look))
+    return t_quantile(chance, shared) / t_quantile(chance, equal)
+
+
+def needed(variance: float, rule: Rule, look: int = 1, times: float = 1.0) -> tuple[float, float]:
+    """The uncertainty of the mean change whose variance is ``variance``, as a fraction of the time, and the gain that
+    a kept change needs at its look-th look, with ``look_z`` multiplied by ``times`` (``scale``)."""
+    uncertainty = float(np.sqrt(variance))
+    bar = 1 - np.exp(-look_z(rule, look) * times * uncertainty)
     return float(1 - np.exp(-uncertainty)), float(max(rule.min_effect, bar))
 
 
@@ -134,10 +220,11 @@ def run_spread(row: dict) -> float:
 
 def plan(kinds: list[dict], seconds: float) -> list[int]:
     """How many times a fresh pair of processes times each kind within ``seconds``, where the runs cut the uncertainty
-    of the mean most for their time: in proportion to s_k / sqrt(c_k), with s_k the spread of the runs of kind k
-    (``run_spread``) and c_k the cost of one run in both arms (``pair_seconds``). A kind that is timed pays its
-    warm-up, "warm_s", and gets two runs at least, so that their spread shows."""
-    weight = np.array([run_spread(row) / np.sqrt(pair_seconds(row)) for row in kinds])
+    of the weighted mean most for their time: in proportion to w_k s_k / sqrt(c_k), with w_k the weight of kind k
+    (``weights``), s_k the spread of its runs (``run_spread``) and c_k the cost of one run in both arms
+    (``pair_seconds``). A kind that is timed pays its warm-up, "warm_s", and gets two runs at least, so that their
+    spread shows."""
+    weight = weights(kinds) * np.array([run_spread(row) / np.sqrt(pair_seconds(row)) for row in kinds])
     cost = np.array([pair_seconds(row) for row in kinds])
     warm = np.array([row.get("warm_s", 0.0) for row in kinds])
 
@@ -155,13 +242,14 @@ def plan(kinds: list[dict], seconds: float) -> list[int]:
     return [int(count) for count in runs(low)[0]]
 
 
-def projected(kinds: list[dict], runs: list[int]) -> float:
-    """``variance`` summed over the kinds, once a fresh pair of processes has timed each kind ``runs`` times."""
+def projected(kinds: list[dict], runs: list[int], left: float = 0.0) -> float:
+    """The variance of the weighted mean change from the runs inside the pairs of processes, once a fresh pair has
+    timed each kind ``runs`` times."""
     total = 0.0
-    for row, count in zip(kinds, runs):
+    for row, count, weight in zip(kinds, runs, weights(kinds, left)):
         pairs = len(processes(row))
         inside = variance(row) * pairs ** 2  # the sum over the pairs of the variance of their means
-        total += (inside + run_spread(row) ** 2 / count) / (pairs + 1) ** 2 if count else variance(row)
+        total += weight ** 2 * ((inside + run_spread(row) ** 2 / count) / (pairs + 1) ** 2 if count else variance(row))
     return total
 
 
@@ -171,8 +259,8 @@ def judge(kinds: list[dict], look: int, seconds: float, rule: Rule, last: int | 
     look ``rule.looks`` by default."""
     last = last or rule.looks
     now = spread(kinds)
-    gain = -float(np.mean([change(row) for row in kinds]))
-    uncertainty, bar = needed([now], len(kinds), rule, look)
+    gain = -mean_change(kinds)
+    uncertainty, bar = needed(now, rule, look, scale(kinds, rule, look))
     made = {"look": look, "timings": sum(len(row["best_runs"]) for row in kinds),
             "improvement": float(1 - np.exp(-gain)), "uncertainty": uncertainty, "needed": bar}
     if made["improvement"] >= bar:
@@ -182,8 +270,8 @@ def judge(kinds: list[dict], look: int, seconds: float, rule: Rule, last: int | 
     if not any(runs) or then >= now:
         return made | {"outcome": "out of reach"}
     # If the true gain were the one measured so far, the gain at the next look would spread around it by this much.
-    around = np.sqrt(1 / then - 1 / now) * then / len(kinds)
-    target = max(-np.log(1 - rule.min_effect), look_z(rule, look + 1) * np.sqrt(then) / len(kinds))
+    around = np.sqrt(1 / then - 1 / now) * then
+    target = max(-np.log(1 - rule.min_effect), look_z(rule, look + 1) * scale(kinds, rule, look + 1) * np.sqrt(then))
     if NormalDist().cdf((gain - target) / around) < rule.reach_chance:
         return made | {"outcome": "out of reach"}
     return made | {"outcome": "undecided", "runs": runs}
@@ -213,24 +301,27 @@ def repeat_gain(kinds: list[dict], rule: Rule) -> tuple[float, float]:
 
 
 def speed(kinds: list[dict], rule: Rule, look: int = 1) -> dict:
-    """``kinds`` has one row per kind of input: kind, size, best_s, candidate_s, best_runs and candidate_runs. The
-    runs of the two arms are in pairs, in the order in which they ran. Each kind counts the same. ``look`` is the
-    look of the test at its gain that these runs make."""
+    """``kinds`` has one row per kind of input: kind, size, best_s, candidate_s, best_runs and candidate_runs, and
+    share. The runs of the two arms are in pairs, in the order in which they ran. Each kind counts by its share
+    (``weights``). ``look`` is the look of the test at its gain that these runs make."""
     if not kinds:
         return {"kinds": [], "faster": False, "reasons": ["no timed output"]}
     for row in kinds:
         row["faster"] = float(1 - np.exp(change(row)))
         row["uncertainty"] = float(1 - np.exp(-np.sqrt(variance(row))))
-    # The geometric mean of the times, so that a large output counts the same as a small one.
-    best, candidate = (float(np.exp(np.mean([np.log(row[key]) for row in kinds]))) for key in ("best_s", "candidate_s"))
-    improvement = float(1 - np.exp(np.mean([change(row) for row in kinds])))
-    uncertainty, bar = needed([spread(kinds)], len(kinds), rule, look)
+    # The weighted geometric mean of the times, so that a large request counts by its share and not by its time.
+    share = weights(kinds)
+    best, candidate = (float(np.exp(np.dot(share, [np.log(row[key]) for row in kinds]))) for key in ("best_s",
+                                                                                                    "candidate_s"))
+    improvement = float(1 - np.exp(mean_change(kinds)))
+    times = scale(kinds, rule, look)
+    uncertainty, bar = needed(spread(kinds), rule, look, times)
     slowest = min(kinds, key=lambda row: row["faster"])
     reasons = []
     if improvement < bar:
         reasons.append(f"faster by {improvement:.2%} ± {uncertainty:.2%} on average over the kinds, and a kept change "
-                       f"needs {bar:.2%} at look {look}: {look_z(rule, look):.2f} times the uncertainty, and at least "
-                       f"{rule.min_effect:.1%}")
+                       f"needs {bar:.2%} at look {look}: {look_z(rule, look) * times:.2f} times the uncertainty, and at "
+                       f"least {rule.min_effect:.1%}")
     repeat, explained = repeat_gain(kinds, rule)
     if repeat > explained:
         reasons.append(f"the later runs of a hidden prompt gain {repeat:.2%} more than its first run, more than the "
@@ -267,8 +358,9 @@ def timed(seconds: list[float]) -> float:
     return float(np.mean(seconds[1:] or seconds))
 
 
-def early_stop(kinds: list[dict], left: int, rule: Rule, seconds: float | None = None, first: int = 1) -> str | None:
-    """Why a candidate can no longer be faster by the rule, while ``left`` kinds have not run. None while it can.
+def early_stop(kinds: list[dict], left: float, rule: Rule, seconds: float | None = None, first: int = 1) -> str | None:
+    """Why a candidate can no longer be faster by the rule, while kinds of weight ``left`` have not run (the sum of
+    their shares, or their count when the rows have no share). None while it can.
 
     ``kinds`` has best_runs and candidate_runs of each kind that has run, in the order of the runs. The kinds that are
     left are assumed to add no uncertainty, and a fresh pair of processes to time the kinds that have run for
@@ -279,12 +371,12 @@ def early_stop(kinds: list[dict], left: int, rule: Rule, seconds: float | None =
     if plainly_slower(kinds[-1], rule):
         return f"a kind is more than {rule.worst_kind:.0%} slower"
     most = min(0.99, max(rule.reach_floor, rule.reach_factor * max(gains)))
-    logs = sum(np.log(1 - gain) for gain in gains) + left * np.log(1 - most)
-    count = len(kinds) + left
-    more = projected(kinds, plan(kinds, rule.extra_seconds if seconds is None else seconds))
-    bar = min(needed([spread(kinds)], count, rule, first)[1],
-              needed([more], count, rule, first + 1)[1] if rule.looks > 1 else 1.0)
-    if 1 - np.exp(logs / count) < bar:
+    share = weights(kinds, left)
+    logs = mean_change(kinds, left) + (1 - share.sum()) * np.log(1 - most)
+    more = projected(kinds, plan(kinds, rule.extra_seconds if seconds is None else seconds), left)
+    bar = min(needed(spread(kinds, left), rule, first)[1],
+              needed(more, rule, first + 1)[1] if rule.looks > 1 else 1.0)
+    if 1 - np.exp(logs) < bar:
         return "the gain on average that a kept change needs is out of reach"
     return None
 
@@ -386,7 +478,7 @@ def hidden_report(result: dict, limits: Limits, arm: str = "candidate") -> list[
     for row in rows.values():  # the geometric means, so that candidate_s / best_s is the mean change of the runs
         row["best_s"], row["candidate_s"] = (float(np.exp(np.mean(np.log(row[key])))) for key in ("best_runs",
                                                                                                  "candidate_runs"))
-    return list(rows.values())
+    return with_shares(list(rows.values()), result.get("job", {}).get("shares"))
 
 
 def decide(result: dict, limits: Limits, rule: Rule = Rule(), arm: str = "candidate") -> dict:
@@ -423,7 +515,7 @@ def decide(result: dict, limits: Limits, rule: Rule = Rule(), arm: str = "candid
             decision["reasons"].append(f"an output of a {name} case differs from its original{beyond}")
 
     kinds = [{key: row[key] for key in ("kind", "size", "best_s", "candidate_s", "best_runs", "candidate_runs",
-                                        "processes")}
+                                        "processes", "share") if key in row}
              for row in hidden_report(result, limits, arm)]
     # The runs of earlier tests of the same files against the same best count too, and so do their looks.
     job = result.get("job", {})
@@ -456,12 +548,13 @@ def kind_table(rows: list[dict]) -> str:
     private = bool(rows) and "same" in rows[0]
     rules = private and "rule" in rows[0]
     spread = bool(rows) and "uncertainty" in rows[0]
-    lines = [f"{'kind':<6}{'size':<11}" + (f"{'same':<6}" + (f"{'rule':<5}" if rules else "") + f"{'worst':>11}"
+    size = max([11] + [len(row["size"]) + 2 for row in rows])
+    lines = [f"{'kind':<6}{'size':<{size}}" + (f"{'same':<6}" + (f"{'rule':<5}" if rules else "") + f"{'worst':>11}"
                                            if private else "") + f"{'best s':>9}{'yours s':>9}{'faster':>8}" + (f"{'±':>7}" if spread else "")]
     for row in rows:
         rule = f"{row['rule'] or '-':<5}" if rules else ""
         check = f"{str(row['same']):<6}{rule}{row['worst']:>11.4g}" if private else ""
-        lines.append(f"{row['kind']:<6}{row['size']:<11}{check}{row['best_s']:>9.3f}{row['candidate_s']:>9.3f}"
+        lines.append(f"{row['kind']:<6}{row['size']:<{size}}{check}{row['best_s']:>9.3f}{row['candidate_s']:>9.3f}"
                      f"{row.get('faster', 1 - row['candidate_s'] / row['best_s']):>8.1%}"
                      + (f"{row['uncertainty']:>7.1%}" if spread else ""))
     return "\n".join(lines)

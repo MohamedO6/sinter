@@ -11,7 +11,7 @@ from pathlib import Path
 
 from harness import agent
 from harness.agent import SHELL_DOMAINS
-from harness.config import AGENT_EFFORT, AGENT_MODEL, ROOT
+from harness.config import AGENT_EFFORT, AGENT_MODEL, CAMPAIGNS, ROOT
 
 NAME = "claude"
 TOOLS = "Bash,Read,Edit,Write,Grep,Glob,WebSearch,WebFetch"
@@ -36,7 +36,8 @@ def settings(workspace: Path) -> dict:
             "enabled": True,
             "autoAllowBashIfSandboxed": True,  # any shell command may run, but only inside the sandbox
             "allowUnsandboxedCommands": False,
-            "filesystem": {"denyRead": ["~/"], "allowRead": ["."]},
+            # The campaign folder around the workspace holds the harness's state and the logs of the sessions.
+            "filesystem": {"denyRead": ["~/", str(CAMPAIGNS), str(workspace.resolve().parent)], "allowRead": ["."]},
             "network": {"allowedDomains": SHELL_DOMAINS},
         },
     }
@@ -62,7 +63,7 @@ def command(prompt: str, settings_file: Path, model: str | None, max_dollars: fl
 def environment() -> dict:
     # The scrub keeps Claude Code's own login out of the shell commands.
     return agent.environment(KEPT) | {"CLAUDE_CODE_SUBPROCESS_ENV_SCRUB": "1", "CLAUDE_CODE_DISABLE_CLAUDE_MDS": "1",
-                  "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1", "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS": "1", "BASH_DEFAULT_TIMEOUT_MS": str(BASH_TIMEOUT_MS),
+                  "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1", "BASH_DEFAULT_TIMEOUT_MS": str(BASH_TIMEOUT_MS),
                   "BASH_MAX_TIMEOUT_MS": str(BASH_TIMEOUT_MS)}
 
 

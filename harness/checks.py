@@ -12,11 +12,15 @@ def rule_b(check: dict | None, diffs: list[dict], limits: Limits) -> list[str]:
 
     ``check`` is the case's record in ``checks`` of the arm, or None when the case was not checked, and ``diffs`` are
     the differences of the arm's outputs of the case from the original. A check that did not finish, or that has no
-    step check, is "unchecked". A case with no loop check passes that part: the loop check runs on a few cases only.
+    step check, is "unchecked", or "steps" when the code takes another number of steps than the original, which a
+    check of the original's steps can trip on. A case with no loop check passes that part: the loop check runs on a
+    few cases only.
     """
     steps = limits.steps
-    if steps is None or check is None or "error" in check or "step" not in check:
+    if steps is None or check is None:
         return ["unchecked"]
+    if "error" in check or "step" not in check:
+        return ["steps" if "arm_steps" in check else "unchecked"]
     failed = ["steps"] if "arm_steps" in check else []  # the code takes another number of steps
     failed += ["step"] if check["step"]["error"] > steps.error else []
     failed += ["bias"] if check["step"]["bias"] > steps.bias else []

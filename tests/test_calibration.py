@@ -1,5 +1,7 @@
+import json
 import shutil
 import subprocess
+import time
 
 import pytest
 from conftest import FAST, HIDDEN
@@ -11,7 +13,7 @@ from harness.records import write_attempt
 from harness.cases import dumps
 from harness.compare import Limits
 from harness.evaluation import originals_job
-from harness.runners import LocalRunner
+from harness.runners import LocalRunner, Run
 from harness.store import LocalStore
 
 
@@ -66,6 +68,30 @@ def test_the_fake_model_calibrates_on_this_machine(tmp_path):
     reorder = next(row for row in tighter["rows"] if row["name"] == "reorder")
     assert tighter["steps"]["separable"] and reorder["correct"] == {"practice": True, "hidden": True}
     assert reorder["rules"]["practice"]["B"] + reorder["rules"]["hidden"]["B"] > 0
+
+
+def test_each_job_of_a_calibration_has_a_sandbox_of_its_own_and_several_run_at_once(tmp_path):
+    """One sandbox for every job would run them one after another, within one time limit."""
+    store, running, most = LocalStore(tmp_path / "store"), [], []
+
+    class Runner:
+        gpu = "cpu"
+
+        def __init__(self):
+            self.store = str(store.root)
+
+        def run(self, jobs):
+            running.append(jobs)
+            most.append(len(running))
+            time.sleep(0.2)
+            for job in jobs:
+                store.put(f"{job['out']}/result.json", json.dumps({"arms": job["arms"]}).encode())
+            running.remove(jobs)
+            return Run("cpu", 0.2, 0.0, "")
+
+    results = run("fake", Runner(), tmp_path / "work", "test", only=["rerun", "fast", "reorder"])
+    assert sorted(entry["name"] for entry, _ in results) == ["fast", "reorder", "rerun"]
+    assert max(most) == 3
 
 
 def test_a_stored_attempt_is_the_code_it_was_built_on_plus_its_change(tmp_path):

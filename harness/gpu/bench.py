@@ -14,8 +14,8 @@ test, with the limits of a test, against the stored originals of the practice ca
 a function of the code before or after the load, or with ``worker=True`` in a worker process of its own, as an arm of
 a test runs, so that two versions run side by side. Two versions of the same modules cannot load in one process.
 
-It reads ``$SCRATCH_TARGET``, ``$SCRATCH_OPTION``, ``$SCRATCH_GPU``, ``$PRACTICE_STORE`` and
-``$PRACTICE_ORIGINALS``, which a scratch run sets.
+It reads ``$SCRATCH_TARGET``, ``$SCRATCH_OPTION``, ``$SCRATCH_WORKLOAD``, ``$SCRATCH_GPU``, ``$PRACTICE_STORE``
+and ``$PRACTICE_ORIGINALS``, which a scratch run sets.
 """
 
 import atexit
@@ -29,18 +29,20 @@ from pathlib import Path
 import numpy as np
 
 from harness import evaluation
-from harness.adapter import load_target, practice_cases
+from harness.adapter import load_target
+from harness.workload import DEFAULT, practice_cases
 from harness.cases import Case
 from harness.checks import rule_b
 from harness.compare import Limits, within
 from harness.gpu.arm import Arm
-from harness.gpu.evaluate import (DEFAULTS, Stored, difference, loop_check, original_key, run_case, state_key,
-                                  step_checks)
+from harness.gpu.evaluate import (DEFAULTS, Stored, difference, loop_check, original_key, read_ahead, run_case,
+                                  state_key, step_checks)
 from harness.gpu.worker import handle
 from harness.store import LocalStore
 
 WORK = Path(tempfile.mkdtemp(prefix="bench-"))
 atexit.register(shutil.rmtree, WORK, ignore_errors=True)
+READ = []  # holds True once a load of this process has read the weight files ahead
 
 
 def target() -> str:
@@ -52,10 +54,15 @@ def option() -> str:
     return os.environ.get("SCRATCH_OPTION", "")
 
 
+def workload() -> str:
+    """The workload of this campaign (``harness.workload``)."""
+    return os.environ.get("SCRATCH_WORKLOAD", DEFAULT)
+
+
 def job() -> dict:
     """The fields of an evaluation job that the functions of ``harness.gpu.evaluate`` read."""
     return DEFAULTS | {"target": target(), "originals": os.environ["PRACTICE_ORIGINALS"]} | \
-        ({"option": option()} if option() else {})
+        ({"option": option()} if option() else {}) | ({"workload": workload()} if workload() != DEFAULT else {})
 
 
 def store() -> LocalStore:
@@ -77,24 +84,32 @@ class InProcess:
 
 
 def load(folder: str | Path = ".", worker: bool = False, name: str | None = None):
-    """The code in ``folder``, loaded. ``.target`` of a version in this process is its adapter."""
+    """The code in ``folder``, loaded. ``.target`` of a version in this process is its adapter. The first load reads
+    the weight files ahead, as a test does, and returns when that read has ended."""
     code = Path(folder).resolve()
     name = name or f"{code.name}-{secrets.token_hex(2)}"
+    ahead = None
+    if not READ:
+        READ.append(True)
+        ahead = read_ahead({"target": target(), "option": option()})
     arm = Arm(name, target(), code, WORK, option()) if worker else InProcess(name, code)
-    if arm.request({"op": "load"}, DEFAULTS["load_timeout_s"]) is None:
+    loaded = arm.request({"op": "load"}, DEFAULTS["load_timeout_s"])
+    if ahead:
+        ahead.shutdown()
+    if loaded is None:
         raise RuntimeError(f"{code} did not load: {arm.error}\n{arm.log_tail()}")
     return arm
 
 
 def cases(kinds: list[str | int] | None = None) -> list[Case]:
-    """The practice cases, of the kinds given (names or numbers) or of every kind."""
+    """The practice cases of the workload, of the kinds given (names or numbers) or of every kind."""
     wanted = None if kinds is None else {str(kind) for kind in kinds}
-    return [case for case in practice_cases(target()) if wanted is None or case.kind in wanted]
+    return [case for case in practice_cases(target(), workload()) if wanted is None or case.kind in wanted]
 
 
 def limits() -> Limits:
     """The allowed difference and the step limits that a test of this campaign uses."""
-    return evaluation.limits(target(), os.environ["SCRATCH_GPU"], option())
+    return evaluation.limits(target(), os.environ["SCRATCH_GPU"], option(), workload())
 
 
 def original(case: Case) -> np.ndarray:

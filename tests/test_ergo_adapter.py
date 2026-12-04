@@ -13,7 +13,7 @@ from test_ergo import TINY, tiny_checkpoint  # noqa: E402
 
 from harness.adapter import starting_code  # noqa: E402
 from harness.cases import Case  # noqa: E402
-from harness.adapter import practice_cases  # noqa: E402
+from harness.workload import practice_cases  # noqa: E402
 from targets.ergo import adapter, workload  # noqa: E402
 from targets.shared import llm  # noqa: E402
 

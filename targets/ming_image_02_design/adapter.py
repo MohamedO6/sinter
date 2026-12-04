@@ -12,6 +12,13 @@ The harness uses these things of the inference code, and a candidate must keep t
 ``generate`` must give the image of the chain: ``decode`` of the state after the last ``step``, starting from
 ``start``. A state crosses to the harness as a float32 array. An image keeps its alpha channel: the model makes
 transparent images, and the alpha is compared like the colors.
+
+A case of more than one image (``batch``) makes them in one call of
+
+  TextToImage.generate_batch(prompt, width, height, seeds, steps=None) -> a list of PIL images in RGBA
+
+when the code has it, and else with one ``generate`` for each seed. Each image must be the one that ``generate`` makes
+with its seed. The single steps of such a case run image by image, and its state is the states of its images stacked.
 """
 
 import os
@@ -21,7 +28,7 @@ from pathlib import Path
 
 import numpy as np
 
-from harness.adapter import Target as Base
+from harness.adapter import Target as Base, seeds, stacked, unstacked
 from harness.cases import Case
 
 WARM_STEPS = 2  # the first step meets the shape, and the second step runs with what the first one set up
@@ -71,33 +78,41 @@ class Target(Base):
 
         setattr(owner, method, timed)
 
+    def images(self, case: Case, **steps) -> list:
+        """The images of ``case``: in one call when the code can, and else one by one."""
+        many = getattr(self.ming, "generate_batch", None)
+        if many and len(seeds(case)) > 1:
+            return list(many(case.prompt, *size(case), seeds(case), **steps))
+        return [self.ming.generate(case.prompt, *size(case), seed, **steps) for seed in seeds(case)]
+
     def generate(self, case: Case) -> np.ndarray:
         self.torch.cuda.reset_peak_memory_stats()
         self.spans = {}
         self.sync()
         start = time.perf_counter()
-        image = self.ming.generate(case.prompt, *size(case), case.seed)
+        images = self.images(case)
         self.sync()
         self.total = time.perf_counter() - start
-        return np.asarray(image)
+        return stacked([np.asarray(image) for image in images])
 
     def steps(self, case: Case) -> int:
         return self.ming.steps if hasattr(self.ming, "step") else 0
 
     def start(self, case: Case) -> np.ndarray:
-        return self.ming.start(case.prompt, *size(case), case.seed).float().cpu().numpy()
+        return stacked([self.ming.start(case.prompt, *size(case), seed).float().cpu().numpy() for seed in seeds(case)])
 
     def step(self, case: Case, state: np.ndarray, index: int) -> np.ndarray:
-        given = self.torch.from_numpy(state).to("cuda")
-        made = self.ming.step(case.prompt, *size(case), case.seed, given, index)
-        return made.float().cpu().numpy()
+        made = [self.ming.step(case.prompt, *size(case), seed, self.torch.from_numpy(one).to("cuda"), index)
+                for seed, one in zip(seeds(case), unstacked(case, state))]
+        return stacked([one.float().cpu().numpy() for one in made])
 
     def decode(self, case: Case, state: np.ndarray) -> np.ndarray:
-        given = self.torch.from_numpy(state).to("cuda")
-        return np.asarray(self.ming.decode(case.prompt, *size(case), case.seed, given))
+        given = [self.torch.from_numpy(one).to("cuda") for one in unstacked(case, state)]
+        return stacked([np.asarray(self.ming.decode(case.prompt, *size(case), seed, one))
+                        for seed, one in zip(seeds(case), given)])
 
     def warm(self, case: Case) -> None:
-        self.ming.generate(case.prompt, *size(case), case.seed, steps=WARM_STEPS)
+        self.images(case, steps=WARM_STEPS)
         self.sync()
 
     def profile(self, case: Case, trace_path: str | None) -> dict:

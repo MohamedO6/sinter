@@ -11,7 +11,8 @@ import numpy as np
 import pytest
 from conftest import FAST, HIDDEN, base_job, edited
 
-from harness.adapter import TARGETS, Target, load_target, practice_cases, starting_code
+from harness.adapter import TARGETS, Target, load_target, starting_code
+from harness.workload import practice_cases
 from harness.compare import Limits, StepLimits, within
 from harness.gpu.evaluate import DEFAULTS, Stored, evaluate, original_key, run_job, state_key
 from harness.gpu.worker import handle

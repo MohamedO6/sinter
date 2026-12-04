@@ -268,6 +268,13 @@ def test_the_gpu_commands_refuse_once_the_budget_or_the_time_is_used(campaign):
     assert campaign.stop_reason() == "the time limit is reached"
 
 
+def test_a_gpu_run_in_progress_counts_toward_the_budget(campaign):
+    campaign.state |= {"gpu_dollars": 7.5, "run_dollars": 1.0}  # $1.50 is left, and the last run cost $1
+    assert campaign.spent() is None
+    campaign.running = 1  # a run in progress may cost $1 too
+    assert campaign.spent() == "the GPU budget is used"
+
+
 def test_a_session_ends_soon_after_the_time_of_the_campaign_is_used(campaign, monkeypatch):
     monkeypatch.setattr("harness.campaign.GRACE_S", 1)
     monkeypatch.setattr("harness.campaign.RETRY_S", 0)  # the stopped session gave no result
@@ -310,6 +317,50 @@ def scripted(campaign: Campaign, tmp_path, body: str) -> dict:
     return campaign.iteration(arguments=[sys.executable, str(script)])
 
 
+WHEN_COMMITTED = ("import time\n"
+                  "while run('.harness/bin/git', 'log', '-1', '--format=%s').strip() != {subject!r}:\n"
+                  "    time.sleep(0.05)\n")
+
+
+def test_commands_run_while_a_test_runs_and_edits_do_not_change_it(campaign, tmp_path):
+    report = scripted(campaign, tmp_path, f"edit({FAST[0]!r}, {FAST[1]!r})\n"
+                      "test = subprocess.Popen(['.harness/bin/test', '1', 'compute each row once'], "
+                      "stdout=subprocess.PIPE, text=True)\n"
+                      + WHEN_COMMITTED.format(subject="compute each row once") +
+                      f"edit({FAST[1]!r}, {WRONG!r} + {FAST[1]!r})\n"
+                      "out['kb'] = run('.harness/bin/kb', 'attempts')\n"
+                      "out['running'] = test.poll() is None\n"
+                      "out['tested'] = test.communicate()[0]\n"
+                      "out['status'] = run('.harness/bin/git', 'status', '--porcelain')")
+    assert report["running"] and "Verdict: kept." in report["tested"]  # kb answered before the test ended
+    record, unfinished = sorted(attempts(campaign.store, "fake"), key=lambda record: record["created"])
+    assert record["verdict"] == "kept" and campaign.state["best"] == record["commit"]
+    assert unfinished["verdict"] == "unfinished" and WRONG in campaign.store.get(
+        f"attempts/fake/{unfinished['id']}/change.diff").decode()
+    assert WRONG not in campaign.store.get(f"attempts/fake/{record['id']}/change.diff").decode()
+    assert WRONG in report["source"] and "fakemodel.py" in report["status"]  # the edit stays, not committed
+
+
+def test_a_test_measures_against_the_best_at_its_start(campaign, tmp_path):
+    started = ("tests.append(subprocess.Popen(['.harness/bin/test', '1', {subject!r}], stdout=subprocess.PIPE, "
+               "text=True))\n")
+    report = scripted(campaign, tmp_path, f"edit({FAST[0]!r}, {FAST[1]!r})\ntests = []\n"
+                      + started.format(subject="compute each row once") + WHEN_COMMITTED.format(
+                          subject="compute each row once")
+                      + "out['same'] = run('.harness/bin/test', '1', 'the same files')\n"
+                      + "edit('Slow on purpose', 'Slow, on purpose')\n"
+                      + started.format(subject="the same with a comma") + WHEN_COMMITTED.format(
+                          subject="the same with a comma")
+                      + "out['tested'] = [test.communicate()[0] for test in tests]")
+    assert report["same"].startswith("A test of the same files against the same best is running.")
+    kept, rejected = sorted([record for record in attempts(campaign.store, "fake") if record["verdict"] != "unfinished"],
+                            key=lambda record: record["verdict"])
+    assert kept["parent"] == rejected["parent"] == campaign.state["base"]
+    assert (kept["verdict"], rejected["verdict"]) == ("kept", "rejected") and campaign.state["best"] == kept["commit"]
+    assert rejected["reasons"][0].startswith("another test was kept while this test ran")
+    assert rejected["decision"]["speed"]["improvement"] > 0.5  # it was faster, against the earlier best
+
+
 def test_a_session_goes_on_after_a_verdict(campaign, tmp_path):
     slow = FAST_BUT_ONE_KIND_SLOW
     report = scripted(campaign, tmp_path, f"edit({slow[0]!r}, {slow[1]!r})\n"
@@ -333,6 +384,9 @@ def test_a_session_goes_on_after_a_verdict(campaign, tmp_path):
     assert "range(1)" in campaign.store.get(f"attempts/fake/{kept['id']}/change.diff").decode()
     assert state["streak"] == 0 and state["kept"] == 1 and state["iterations"] == 1
     assert workspace.head(campaign.workspace) == state["best"] and workspace.is_clean(campaign.workspace)
+    gain = kept["decision"]["speed"]  # each test times both arms on one host; two tests may not share one
+    assert state["baseline_s"] == rejected["decision"]["speed"]["best_s"]
+    assert state["best_s"] == pytest.approx(state["baseline_s"] * gain["candidate_s"] / gain["best_s"])
 
 
 def test_a_repeat_of_the_same_files_pools_its_runs_with_the_earlier_test(campaign, tmp_path):
@@ -383,6 +437,19 @@ def test_a_failed_session_after_one_that_worked_waits(campaign, monkeypatch):
     campaign.worked = True
     report = campaign.iteration(arguments=[sys.executable, "-c", f"print({json.dumps(json.dumps(REFUSED))})"])
     assert report["is_error"] and not report["unstarted"]
+
+
+def test_the_wait_after_a_failed_session_comes_before_the_next_iteration(campaign, monkeypatch):
+    monkeypatch.setattr("harness.campaign.RETRY_S", 1000)
+    slept = []
+    monkeypatch.setattr("harness.campaign.time.sleep", lambda seconds: slept.append(seconds))
+    campaign.worked = True  # a session of this process reached the model, so the failure is worth a wait
+    iteration = campaign.iteration
+    failed = [sys.executable, "-c", "print('{\"is_error\": true, \"result\": \"usage limit reached\"}')"]
+    campaign.iteration = lambda model: iteration(model, arguments=failed)
+    assert campaign.run(max_iterations=1) == "1 iterations are done" and 1000 not in slept
+    assert campaign.run(max_iterations=2) == "2 iterations are done" and slept.count(1000) == 1
+    assert campaign.state["seconds"] >= 1000  # the wait counts toward the time limit
 
 
 def test_the_time_of_an_iteration_includes_the_first_profile(campaign):
@@ -730,3 +797,22 @@ def test_a_session_may_spend_what_is_left_of_the_agent_dollars(campaign, monkeyp
     campaign.state["agent_dollars"] = 2.5
     campaign.iteration(arguments=[sys.executable, "-c", "print('{}')"])
     assert caps[0] == campaign.state["caps"]["agent_dollars"] - 2.5
+
+
+def test_a_campaign_of_a_workload_tests_its_kinds_weighs_them_and_keeps_it(tmp_path, capsys):
+    store = LocalStore(tmp_path / "store")
+    runner = LocalRunner(str(store.root), homes=tmp_path / "homes")
+    runner.run([originals_job("fake", "cpu", "originals-run", workload="batched")])
+    made = Campaign.create(tmp_path / "fake-1", "fake", runner, dict(CAPS), workload="batched")
+    report = session(made, tmp_path, FAST, "compute each row once", kind="2")
+    (record,) = attempts(made.store, "fake")
+    assert record["verdict"] == "kept" and record["workload"] == "batched"
+    assert {row["kind"]: row["share"] for row in record["decision"]["speed"]["kinds"]} == {"1": 0.6, "2": 0.3, "3": 0.1}
+    assert "64x64x4" in report["tested"]
+    made.backup()
+    again = Campaign.restore(tmp_path / "again" / "fake-1", runner)
+    assert again.workload == "batched"
+    with pytest.raises(SystemExit, match="workload"):
+        main(["campaign", "--resume", "fake-1", "--workload", "batched", "--local", "--store", str(store.root)])
+    with pytest.raises(SystemExit, match="no workload"):
+        Campaign.create(tmp_path / "fake-2", "fake", runner, dict(CAPS), workload="rush")

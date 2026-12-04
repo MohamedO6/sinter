@@ -59,6 +59,19 @@ def test_originals_then_submit_on_this_machine_with_relative_paths(tmp_path, cap
     assert "worst" in out and "128x64" in out  # the table of the kinds, for a person
 
 
+def test_originals_and_submit_of_a_workload_run_its_cases_and_weigh_its_kinds(tmp_path, capsys, monkeypatch):
+    edited(tmp_path, "fast", *FAST)
+    monkeypatch.chdir(tmp_path)
+    common = ["--target", "fake", "--local", "--store", "store", "--workload", "batched"]
+    main(["originals", *common])
+    assert "6 originals" in capsys.readouterr().out
+    main(["submit", *common, "--candidate", "fast"])
+    out = capsys.readouterr().out
+    assert '"share": 0.6' in out and '"hidden": true' in out and "64x64x4" in out
+    with pytest.raises(SystemExit, match="no workload"):
+        main(["originals", "--target", "fake", "--local", "--store", "store", "--workload", "rush"])
+
+
 def test_a_campaign_on_another_host_is_put_in_the_store_and_continued_from_it(tmp_path, capsys, monkeypatch):
     started = []
     monkeypatch.setitem(hosts.HOSTS, "modal-cpu", lambda *arguments: started.append(arguments) or "sb-1")
@@ -69,9 +82,16 @@ def test_a_campaign_on_another_host_is_put_in_the_store_and_continued_from_it(tm
     main(["campaign", "--host", "modal-cpu", "--target", "fake", *common, "--gpu-dollars", "1", "--agent-dollars", "2",
           "--hours", "3", "--max-failures-in-a-row", "4", "--max-iterations", "0", "--message", "Try it."])
     (campaign_id, passed, hours, target), = started
-    assert campaign_id.startswith("fake-") and hours == 3 and target == "fake" and f"campaign {campaign_id} runs in the sandbox sb-1" in \
-        capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert campaign_id.startswith("fake-") and hours == 3 and target == "fake"
+    assert f"campaign {campaign_id} runs in the sandbox sb-1" in out and f"sinter stop --campaign {campaign_id}" in out
     assert passed == ["--yes", *common, "--max-iterations", "0"] and not (tmp_path / "campaigns").exists()
+    ended = type("Ended", (), {"poll": lambda self: 137})()
+    monkeypatch.setattr(hosts, "find", lambda campaign_id: ended)  # the sandbox ended before the campaign stopped
+    main(["status", "--campaign", campaign_id, "--store", str(tmp_path / "store")])
+    assert ("sandbox: ended with code 137\nThe campaign is not running and has no stop reason. Continue it with: "
+            f"sinter campaign --host modal-cpu --resume {campaign_id}\n") in capsys.readouterr().out
+    monkeypatch.setattr(hosts, "find", lambda campaign_id: None)
 
     main(["campaign", "--resume", campaign_id, *passed])  # what the host runs
     assert asked == ["Continue? [y/N] "]
@@ -80,6 +100,15 @@ def test_a_campaign_on_another_host_is_put_in_the_store_and_continued_from_it(tm
     assert "stopped: 0 iterations are done" in out and "caps: GPU $1.00, agent $2.00, 3 hours" in out
     state = json.loads(LocalStore(tmp_path / "store").get(f"campaigns/{campaign_id}/state.json"))
     assert state["host"] == "modal-cpu" and state["message"] == "Try it."
+
+    # A cap that a continued campaign is given replaces its own, also on the host.
+    main(["campaign", "--host", "modal-cpu", "--resume", campaign_id, *common, "--gpu-dollars", "5", "--hours", "6",
+          "--max-iterations", "0"])
+    (_, passed, hours, _) = started[-1]
+    assert hours == 6 and passed[-4:] == ["--gpu-dollars", "5.0", "--hours", "6.0"]
+    main(["campaign", "--folder", str(tmp_path / "campaigns" / campaign_id), *passed])  # as on this machine
+    main(["status", "--campaign", campaign_id, "--store", str(tmp_path / "store")])
+    assert "caps: GPU $5.00, agent $2.00, 6 hours" in capsys.readouterr().out
 
 
 def test_calibrate_writes_the_step_limits_of_a_stored_run_and_keeps_the_pixel_limits(tmp_path, capsys, monkeypatch):

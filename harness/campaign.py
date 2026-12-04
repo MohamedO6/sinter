@@ -12,6 +12,7 @@ import base64
 import json
 import shutil
 import tempfile
+import threading
 import time
 import uuid
 from contextlib import contextmanager
@@ -20,7 +21,8 @@ from itertools import takewhile
 from pathlib import Path
 
 from harness import agent, backends, kb, strategy, workspace
-from harness.adapter import load_target, practice_cases
+from harness.adapter import load_target
+from harness.workload import DEFAULT, check, practice_cases
 from harness.briefing import FILE as BRIEFING, briefing, strategy_briefing
 from harness.config import (AGENT_MODEL, GRACE_S, ITERATION_S, PROJECT_MISSES, QUICK_REPEATS, SCRATCH_SECONDS,
                             STEPS_PER_PROJECT, STRATEGY_EVERY, TIMED_PASSES, dollars_per_second)
@@ -100,7 +102,8 @@ class Campaign:
         self.state = json.loads((folder / "state.json").read_text())
         self.store = open_store(runner.store)
         self.option = self.state.get("option", "")  # the options of the target, kept for the whole campaign
-        self.limits = limits(self.state["target"], runner.gpu, self.option)
+        self.workload = self.state.get("workload", DEFAULT)  # and its workload
+        self.limits = limits(self.state["target"], runner.gpu, self.option, self.workload)
         self.output = load_target(self.state["target"]).output  # the word for one output
         self.rule = Rule()
         self.records = []  # the attempts that this iteration stored, oldest first
@@ -113,15 +116,20 @@ class Campaign:
         self.handoff = None  # the note that the agent left for the next session
         self.last_diff = None  # the change of the last attempt stored, or the change that a step started from
         self.scripts = 0  # the scratch runs of this iteration
-        self.notes = []  # lines that the answer to the agent's command starts with
-        self.evaluated = None  # the store prefix of the test that the agent's command ran
+        # Each command of the agent runs in a thread of its own. It holds the lock while it reads or changes the
+        # state and the workspace, and lets it go while it waits for a GPU run, so that other commands run then.
+        self.lock, self.local = threading.Lock(), threading.local()
+        self.answering = {}  # the thread that answers each request of the iteration, by the name of its file
+        self.running = 0  # the GPU runs in progress
+        self.testing = set()  # the series of the tests in progress: their best and their tree
         self.started = None  # when the iteration in progress started
         self.worked = False  # whether a session of the agent has cost anything since this process started
 
     @classmethod
     def create(cls, folder: Path, target: str, runner, caps: dict, message: str = "",
-               host: str = "laptop", start: str = "", option: str = "") -> "Campaign":
+               host: str = "laptop", start: str = "", option: str = "", workload: str = DEFAULT) -> "Campaign":
         """``start`` holds patches to the starting code. With them, the first best is the code that they give."""
+        check(target, workload)
         folder.mkdir(parents=True)
         base = workspace.create(folder / "workspace", target)
         best = workspace.apply(folder / "workspace", start) if start else base
@@ -130,7 +138,8 @@ class Campaign:
                  "created": time.time(), "gpu_dollars": 0.0, "agent_dollars": 0.0, "run_dollars": None, "streak": 0,
                  "iterations": 0, "kept": 0, "baseline_s": None, "best_s": None, "profile": None, "final": None,
                  "message": message, "seconds": 0.0, "stopped": None, "saved": None, "host": host,
-                 "strategy_due": bool(start), "strategy_sessions": [], "strategies": [], "projects": []} | ({"option": option} if option else {})
+                 "strategy_due": bool(start), "strategy_sessions": [], "strategies": [], "projects": []} \
+            | ({"option": option} if option else {}) | ({"workload": workload} if workload != DEFAULT else {})
         (folder / "state.json").write_text(json.dumps(state, indent=1))
         return cls(folder, runner)
 
@@ -176,9 +185,38 @@ class Campaign:
         except Exception as error:
             print(f"could not save the spend to the store: {error!r}", flush=True)
 
+    @property
+    def notes(self) -> list[str]:
+        """The lines that the answer to the command of this thread starts with."""
+        return self.local.__dict__.setdefault("notes", [])
+
+    @property
+    def evaluated(self) -> str | None:
+        """The store prefix of the test that the command of this thread ran."""
+        return getattr(self.local, "evaluated", None)
+
+    @evaluated.setter
+    def evaluated(self, out: str | None) -> None:
+        self.local.evaluated = out
+
+    @contextmanager
+    def on_gpu(self):
+        """Around a GPU run: the command of this thread lets the lock go until the run ends."""
+        held = getattr(self.local, "held", False)
+        self.running += 1
+        if held:
+            self.lock.release()
+        try:
+            yield
+        finally:
+            if held:
+                self.lock.acquire()
+            self.running -= 1
+
     def paid(self, job: dict) -> dict:
         """Runs one job and adds its cost to the campaign. The job names the campaign, so its result does too."""
-        run = self.runner.run([job | {"campaign": self.state["id"]}])
+        with self.on_gpu():
+            run = self.runner.run([job | {"campaign": self.state["id"]}])
         self.state["gpu_dollars"] += run.dollars
         self.state["run_dollars"] = run.dollars
         self.save()
@@ -206,7 +244,8 @@ class Campaign:
         campaign, uses no budget, so even a cap of 0 lets it run."""
         state, caps, left = self.state, self.state["caps"], self.left()
         paid = dollars_per_second(self.runner.gpu) > 0
-        if left < 0 or left < (state.get("run_dollars") or 0.0) or (left == 0 and paid):
+        # Each run in progress may cost as much as the last one.
+        if left < 0 or left < (state.get("run_dollars") or 0.0) * (1 + self.running) or (left == 0 and paid):
             return "the GPU budget is used"
         if self.seconds() >= caps["hours"] * 3600:
             return "the time limit is reached"
@@ -248,7 +287,7 @@ class Campaign:
         out = f"{what}/{self.state['target']}/{new_id()}"
         best = workspace.export(self.workspace, self.state["best"], work / "best")
         run = self.paid(evaluation_job(self.state["target"], self.runner.gpu, out, best, candidate, self.option,
-                                       **fields))
+                                       self.workload, **fields))
         test = out.rsplit("/", 1)[1]
         self.evaluated = out
         self.notes.append(f"Test {test}. `.harness/bin/kb test {test}` shows this answer again.")
@@ -268,12 +307,13 @@ class Campaign:
         return {"checks": {"arms": ["candidate"], "limits": asdict(self.limits)}}
 
     def practice_table(self, result: dict, times: str) -> str:
-        steps = self.limits.steps
-        lines = [f"{'kind':<6}{'size':<11}{'mean':>9}{'worst':>9}  {'pass':<6}" + (f"{'rule':<5}" if steps else "")
+        steps, rows = self.limits.steps, practice_report(result, self.limits)
+        size = max([11] + [len(row["size"]) + 2 for row in rows])
+        lines = [f"{'kind':<6}{'size':<{size}}{'mean':>9}{'worst':>9}  {'pass':<6}" + (f"{'rule':<5}" if steps else "")
                  + f"{'best s':>8}{'yours s':>9}"]
-        for row in practice_report(result, self.limits):
+        for row in rows:
             rule = f"{row['rule'] or '-':<5}" if steps else ""
-            lines.append(f"{row['kind']:<6}{row['size']:<11}{row['mean']:>9.4g}{row['worst']:>9.4g}  "
+            lines.append(f"{row['kind']:<6}{row['size']:<{size}}{row['mean']:>9.4g}{row['worst']:>9.4g}  "
                          f"{str(row['pass']):<6}{rule}{row['best_seconds'] or 0:>8.3f}{row['candidate_seconds']:>9.3f}")
             if "checks" in row:
                 lines.append(single_steps(row, self.limits))
@@ -308,16 +348,18 @@ class Campaign:
         return "\n\n".join(part for part in (table, self.profile_answer(out)) if part), 0
 
     def record(self, attempt: str, commit: str, verdict: str, reasons: list[str], decision: dict, run: dict,
-               hypothesis: str | None = None, **fields) -> dict:
-        """Stores one attempt of this iteration, with its change against the current best, and ``fields``."""
+               hypothesis: str | None = None, parent: str | None = None, **fields) -> dict:
+        """Stores one attempt of this iteration, with its change against ``parent``, by default the current best, and
+        ``fields``."""
+        parent = parent or self.state["best"]
         record = {"id": attempt, "target": self.state["target"], "gpu": self.runner.gpu,
                   "campaign": self.state["id"], "created": time.strftime("%Y-%m-%d %H:%M:%S"),
-                  "parent": self.state["best"], "commit": commit,
+                  "created_at": time.time(), "parent": parent, "commit": commit,
                   "hypothesis": hypothesis or workspace.subject(self.workspace, commit),
                   "verdict": verdict, "reasons": reasons, "decision": decision,
                   "seconds": run["seconds"], "dollars": run["dollars"], "special_note": None,
-                  "direction": self.direction} | self.chain | fields
-        self.last_diff = workspace.diff(self.workspace, self.state["best"], commit)
+                  "direction": self.direction, "workload": self.workload} | self.chain | fields
+        self.last_diff = workspace.diff(self.workspace, parent, commit)
         write_attempt(self.store, record, self.last_diff)
         self.records.append(record)
         return record
@@ -494,7 +536,7 @@ class Campaign:
             return 'A checkpoint is for a step of a project. Open one with .harness/bin/project "<name>" "<plan>".', 1
         if ended := self.ending():
             return ended
-        known = [case.kind for case in practice_cases(self.state["target"])]
+        known = [case.kind for case in practice_cases(self.state["target"], self.workload)]
         named = list(takewhile(lambda word: word == "all" or word in known or word.isdigit(), arguments))
         what = " ".join(arguments[len(named):]).strip()
         kinds = known if "all" in named else named or known[:1]
@@ -634,7 +676,7 @@ class Campaign:
         """The quick stage on the kinds that the agent names, then every kind."""
         if ended := self.ending():
             return ended
-        known = [case.kind for case in practice_cases(self.state["target"])]
+        known = [case.kind for case in practice_cases(self.state["target"], self.workload)]
         named = list(takewhile(lambda word: word == "all" or word in known or word.isdigit(), arguments))
         hypothesis = " ".join(arguments[len(named):]).strip()
         kinds = known if "all" in named else named or known[:1]
@@ -650,27 +692,40 @@ class Campaign:
         commit = workspace.head(self.workspace)
         if commit == self.state["best"]:
             return "Nothing to test. The files are the same as the current best.", 1
-        self.tests += 1
         # The earlier tests of the same files against the same best: their runs pool with this test's, and their
         # looks count, so that a repeat adds runs and is no new draw.
-        tree = workspace.tree(self.workspace, commit)
-        series = self.state.setdefault("series", {}).setdefault(f"{self.state['best']}:{tree}", [])
+        parent, tree = self.state["best"], workspace.tree(self.workspace, commit)
+        key = f"{parent}:{tree}"
+        if key in self.testing:
+            return ("A test of the same files against the same best is running. A test after it pools its runs with "
+                    "that test's."), 1
+        self.tests += 1
+        series = self.state.setdefault("series", {}).setdefault(key, [])
         pooled = [{"test": earlier["test"], "kinds": self.own_runs(earlier["test"])} for earlier in series]
-        with scratch() as work:
-            candidate = workspace.export(self.workspace, commit, Path(work) / "candidate")
-            stop = {"limits": asdict(self.limits), "rule": asdict(self.rule)}
-            out, result, run = self.evaluate("attempts", candidate, Path(work), quick=kinds, stop=stop,
-                                             practice_repeats=QUICK_REPEATS, passes=TIMED_PASSES, profile=kinds[0],
-                                             caches=self.caches(), pooled=pooled,
-                                             first_look=series[-1]["look"] + 1 if series else 1, **self.checks())
+        self.testing.add(key)
+        try:
+            with scratch() as work:
+                candidate = workspace.export(self.workspace, commit, Path(work) / "candidate")
+                stop = {"limits": asdict(self.limits), "rule": asdict(self.rule)}
+                out, result, run = self.evaluate("attempts", candidate, Path(work), quick=kinds, stop=stop,
+                                                 practice_repeats=QUICK_REPEATS, passes=TIMED_PASSES,
+                                                 profile=kinds[0], caches=self.caches(), pooled=pooled,
+                                                 first_look=series[-1]["look"] + 1 if series else 1, **self.checks())
+        finally:
+            self.testing.discard(key)
         quick, code = self.quick_answer(out, result)
         stopped = result.get("arms", {}).get("candidate", {}).get("stopped") or {}
         if code or stopped.get("stage") == "quick":  # no verdict: the iteration goes on
             why = f"\nThe test ended after the quick stage: {stopped['why']}." if stopped else ""
             return f"{quick}{why}\nNo attempt is recorded. The files stay in this folder, committed.", 1
         decision = decide(result, self.limits, self.rule)
+        moved = self.state["best"] != parent  # another test was kept while this one ran
+        if decision["verdict"] == "kept" and moved:
+            decision |= {"verdict": "rejected", "reasons": [
+                f"another test was kept while this test ran: commit {self.state['best'][:12]} is the current best now, "
+                f"and this test measured against {parent[:12]}. Test the files again against the current best."]}
         test = out.rsplit("/", 1)[1]
-        self.record(test, commit, decision["verdict"], decision["reasons"], decision, run, tree=tree,
+        self.record(test, commit, decision["verdict"], decision["reasons"], decision, run, parent=parent, tree=tree,
                     pooled=[earlier["test"] for earlier in series])
         text = [f"Verdict: {decision['verdict']}."] + [f"- {reason}" for reason in decision["reasons"]]
         speed = decision.get("speed", {})
@@ -684,14 +739,16 @@ class Campaign:
                         f"test looked first at look {result['job']['first_look']}.")
         if "improvement" in speed:
             self.state["final_dollars"] = max(run["dollars"], self.state.get("final_dollars") or 0.0)
-            self.state["best_s"] = speed["candidate_s" if decision["verdict"] == "kept" else "best_s"]
             if self.state["baseline_s"] is None:
-                self.state["baseline_s"] = speed["best_s"]
+                self.state["baseline_s"] = self.state["best_s"] = speed["best_s"]
+            if decision["verdict"] == "kept" and not moved:  # the gain of one host: two hosts' times do not compare
+                self.state["best_s"] *= speed["candidate_s"] / speed["best_s"]
             hidden = decision.get("rules", {}).get("hidden")
             rules = f" ({hidden['A']} by rule A, {hidden['B']} by rule B)" if hidden else ""
             passed = "pass" if decision["correct"]["hidden"] else "fail"
+            shared = ", each by its share" if "share" in speed["kinds"][0] else ""
             text.append(f"Hidden prompts: {self.output}s {passed}{rules}. Faster by "
-                        f"{measured(speed)} on average over the {len(speed['kinds'])} kinds. The slowest "
+                        f"{measured(speed)} on average over the {len(speed['kinds'])} kinds{shared}. The slowest "
                         f"kind is {speed['slowest_kind']}: {speed['slowest_change']:+.1%}.")
             text.append(timings_text(speed, result["arms"]["candidate"].get("looks", []), self.rule))
             text.append("The hidden prompt of each kind:\n" + kind_table(speed["kinds"]))
@@ -708,9 +765,12 @@ class Campaign:
                 project["kept"] = True
             files = "This commit is the current best, and the next test measures against it."
         else:
-            workspace.git(self.workspace, "reset", "-q", self.state["best"])  # the files stay
-            files = ("Your files stay in this folder, not committed. To start from the current best, run "
-                     "`.harness/bin/git reset --hard` and `.harness/bin/git clean -fd`.")
+            files = "Your files stay in this folder"
+            if workspace.head(self.workspace) == commit:  # else a later command committed files on top of it
+                workspace.git(self.workspace, "reset", "-q", self.state["best"])  # the files stay
+                files += ", not committed"
+            files += (". To start from the current best, run `.harness/bin/git reset --hard` and "
+                      "`.harness/bin/git clean -fd`.")
         self.save()
         # The verdict is also the last line, for an agent that reads only the end of a long answer.
         return "\n".join(text + [f"Verdict: {decision['verdict']}. {files}"]), 0
@@ -737,24 +797,25 @@ class Campaign:
                 return (f"No script {arguments[0]}. Name a .py file in this folder, outside .harness/, by its path "
                         "from the top of the folder."), 1
             self.scripts += 1
-            out = f"scratch/{self.state['target']}/{new_id()}"
+            number, out = self.scripts, f"scratch/{self.state['target']}/{new_id()}"
             best = workspace.export(self.workspace, self.state["best"], Path(work) / "best")
             # The script reads the practice part of the originals.
             originals = base_job(self.state["target"], self.runner.gpu, self.option)["originals"]
-            result, run = self.runner.scratch({"target": self.state["target"], "option": self.option,
-                                               "campaign": self.state["id"],
-                                               "code": str(code), "best": str(best), "gpu": self.runner.gpu,
-                                               "originals": originals,
-                                               "script": str(script.relative_to(code)), "arguments": arguments[1:],
-                                               "seconds": SCRATCH_SECONDS})
+            with self.on_gpu():
+                result, run = self.runner.scratch({"target": self.state["target"], "option": self.option,
+                                                   "workload": self.workload, "campaign": self.state["id"],
+                                                   "code": str(code), "best": str(best), "gpu": self.runner.gpu,
+                                                   "originals": originals,
+                                                   "script": str(script.relative_to(code)),
+                                                   "arguments": arguments[1:], "seconds": SCRATCH_SECONDS})
         self.charge_scratch(run, out, ran=True)
         self.store.put(f"{out}/result.json", json.dumps(
             {"campaign": self.state["id"], "iteration": self.state["iterations"] + 1, "arguments": arguments,
              "paid_seconds": run.seconds, "dollars": run.dollars}
             | {key: value for key, value in result.items() if key not in ("files", "logs")}, indent=1).encode())
-        return self.script_answer(result, run)
+        return self.script_answer(result, run, number)
 
-    def script_answer(self, result: dict, run) -> tuple[str, int]:
+    def script_answer(self, result: dict, run, number: int) -> tuple[str, int]:
         if "harness_error" in result:
             return f"The harness failed: {result['harness_error']}\nThis is not a fault of your script.", 1
         stopped = f", stopped at the time limit of {SCRATCH_SECONDS} s" if result["timed_out"] else ""
@@ -764,14 +825,14 @@ class Campaign:
         runs.mkdir(parents=True, exist_ok=True)
         for stream in ("stdout", "stderr"):
             shown, size = result[stream], result[f"{stream}_bytes"]
-            log = runs / f"{self.scripts}.{stream}"
+            log = runs / f"{number}.{stream}"
             log.write_bytes(base64.b64decode(result["logs"][stream]))
             whole = "all of it" if log.stat().st_size == size else f"its last {log.stat().st_size} bytes"
             cut = f" (the last {len(shown)} characters of {size} bytes)" if len(shown.encode()) < size else ""
             text.append(f"--- {stream}{cut}, {whole} in {log.relative_to(self.workspace)} ---\n{shown}" if size
                         else f"--- {stream}: empty ---")
         if result["files"]:
-            folder = runs / str(self.scripts)
+            folder = runs / str(number)
             for name, data in result["files"].items():
                 path = (folder / name).resolve()
                 if path.is_relative_to(folder.resolve()):
@@ -811,7 +872,7 @@ class Campaign:
         out, commit = f"profiles/{self.state['target']}/{new_id()}", self.state["best"]
         with scratch() as work:
             best = workspace.export(self.workspace, commit, Path(work) / "best")
-            self.paid(profile_job(self.state["target"], self.runner.gpu, out, best, self.option,
+            self.paid(profile_job(self.state["target"], self.runner.gpu, out, best, self.option, self.workload,
                                   caches={"best": self.caches()["best"]}))
         self.adopt_profiles(f"{out}/profiles/best", commit)
         self.save()
@@ -826,7 +887,7 @@ class Campaign:
         return True
 
     def profiles(self) -> dict[str, dict]:
-        first = practice_cases(self.state["target"])[0].kind
+        first = practice_cases(self.state["target"], self.workload)[0].kind
         return read_profiles(self.store, self.state["profile"], first) if self.state["profile"] else {}
 
     def write_profiles(self) -> None:
@@ -891,17 +952,35 @@ class Campaign:
         return "Unknown command.", 1
 
     def serve(self) -> None:
-        """Answers the requests that the agent's commands have left in the workspace."""
+        """Starts to answer each request that the agent's commands have left in the workspace, each in a thread of its
+        own, so that a command does not wait for the GPU run of another."""
+        for path in sorted((self.workspace / workspace.PRIVATE / "requests").glob("*.json")):
+            if path.name not in self.answering:
+                self.answering[path.name] = threading.Thread(target=self.reply, args=(path,), daemon=True)
+                self.answering[path.name].start()
+
+    def served(self) -> None:
+        """Waits until every command that has started has its answer."""
+        for thread in list(self.answering.values()):
+            thread.join()
+
+    def reply(self, path: Path) -> None:
+        """Answers one request."""
         home = self.workspace / workspace.PRIVATE
-        for path in sorted((home / "requests").glob("*.json")):
-            self.notes, self.evaluated = [], None  # the lines that the answer starts with, and the test it ran
+        with self.lock:
+            self.local.held, self.local.notes, self.evaluated = True, [], None
             try:
                 text, code = self.answer(json.loads(path.read_text()))
             except Exception as error:  # the agent gets an answer in every case, so its command never hangs
                 text, code = f"The harness failed: {error!r}", 1
+            finally:
+                self.local.held = False
             text = "\n".join(self.notes + [text])
             if self.evaluated:
-                self.store.put(f"{self.evaluated}/answer.txt", text.encode())
+                try:
+                    self.store.put(f"{self.evaluated}/answer.txt", text.encode())
+                except Exception as error:
+                    print(f"could not store the answer of {self.evaluated}: {error!r}", flush=True)
             draft = home / "answers" / f"{path.stem}.tmp"
             draft.write_text(json.dumps({"text": text, "code": code}))
             draft.rename(draft.with_suffix(".json"))
@@ -916,7 +995,7 @@ class Campaign:
         self.last_diff = self.handoff = None
         self.strategy = bool(self.state.get("strategy_due"))
         agent.install_commands(self.workspace)  # a campaign that continues gets the commands as they are now
-        self.scripts = 0
+        self.scripts, self.answering = 0, {}
         self.scratch_paid = self.state.get("scratch_dollars", 0.0)  # what scratch runs had cost before this iteration
         shutil.rmtree(self.workspace / workspace.PRIVATE / "scratch", ignore_errors=True)
         (self.workspace / strategy.FILE).unlink(missing_ok=True)  # git ignores it, so a reset leaves it
@@ -924,7 +1003,8 @@ class Campaign:
         if self.state.get("profile_commit") != self.state["best"]:
             self.profile_best()
         self.write_profiles()
-        records = attempts(self.store, self.state["target"])
+        records = [record for record in attempts(self.store, self.state["target"])
+                   if (record.get("workload") or DEFAULT) == self.workload]  # the attempts of this workload only
         if self.strategy:
             page = strategy_briefing(self.state, records, self.profile_text(), self.limits, self.rule,
                                      "\n\n".join(filter(None, [self.handoffs(), self.earlier_lists()])))
@@ -971,23 +1051,14 @@ class Campaign:
             self.state.setdefault("strategy_sessions", []).append(self.state["iterations"])
             # A strategy session is no evaluation. One that failed with no list, for example at a usage limit, runs
             # again after the wait.
-            if report.get("is_error") and not stored:
-                if not unstarted:
-                    print(f"the strategy session failed: {str(report.get('result'))[:200]}; waiting {RETRY_S} s",
-                          flush=True)
-                    time.sleep(RETRY_S)
-            else:
+            lost = bool(report.get("is_error")) and not stored
+            if not lost:
                 self.state["strategy_due"] = False
         else:
             self.keep_unfinished()
             lost = bool(report.get("is_error")) and not self.tests
-            if lost:
-                # The session failed before it ran a test, for example at a usage limit. It is no failure of a
-                # change. The wait counts toward the time limit, so the campaign still ends.
-                if not unstarted:
-                    print(f"the session failed: {str(report.get('result'))[:200]}; waiting {RETRY_S} s", flush=True)
-                    time.sleep(RETRY_S)
-            elif not self.kept:
+            # A session that failed before it ran a test, for example at a usage limit, is no failure of a change.
+            if not lost and not self.kept:
                 self.failed()  # a session with no kept test counts as one evaluation with no kept change
             self.end_step(lost)
         workspace.reset(self.workspace, self.state["best"])
@@ -995,7 +1066,7 @@ class Campaign:
         self.started = None
         self.backup()
         return report | {"seconds": time.time() - started, "attempts": [record["id"] for record in self.records],
-                         "unstarted": unstarted}
+                         "unstarted": unstarted, "lost": lost}
 
     def watch(self, process, deadline: float) -> None:
         """Answers the agent's commands until its session ends, or until the deadline."""
@@ -1006,6 +1077,7 @@ class Campaign:
             process.terminate()
             process.wait()
         self.serve()
+        self.served()
 
     def nudge(self, report: dict, deadline: float) -> str:
         """The message that resumes a session that ended with nothing: in an ordinary iteration no verdict, no
@@ -1019,11 +1091,19 @@ class Campaign:
 
     def run(self, model: str | None = None, max_iterations: int | None = None) -> str:
         """Runs iterations until a cap stops the campaign. Returns the reason."""
-        done, self.state["stopped"] = 0, None
+        done, self.state["stopped"], wait = 0, None, False
         while not (reason := self.stop_reason()):
             if max_iterations is not None and done >= max_iterations:
                 reason = f"{max_iterations} iterations are done"
                 break
+            if wait:
+                # The last session failed, for example at a usage limit. The wait comes before the next iteration,
+                # so that a campaign that stops does not wait, and it counts toward the time limit.
+                print(f"the session failed: {str(report.get('result'))[:200]}; waiting {RETRY_S} s", flush=True)
+                time.sleep(RETRY_S)
+                self.state["seconds"] += RETRY_S
+                wait = False
+                continue
             report = self.iteration(model)
             done += 1
             if report["unstarted"]:
@@ -1032,6 +1112,7 @@ class Campaign:
                           f"{model or AGENT_MODEL[backends.DEFAULT]}: {error}. Check the agent's login, or pass "
                           "--model to choose another model")
                 break
+            wait = report["lost"]
             print(f"iteration {self.state['iterations']}: attempts {', '.join(report['attempts']) or 'none'}, "
                   f"best {self.state['best'][:8]}, "
                   f"GPU ${self.state['gpu_dollars']:.2f}, agent ${self.state['agent_dollars']:.2f}", flush=True)
@@ -1047,8 +1128,8 @@ class Campaign:
         with scratch() as work:
             base = workspace.export(self.workspace, self.state["base"], Path(work) / "best")
             best = workspace.export(self.workspace, self.state["best"], Path(work) / "candidate")
-            self.paid(evaluation_job(self.state["target"], self.runner.gpu, out, base, best, self.option, passes=passes,
-                                     **self.checks()))
+            self.paid(evaluation_job(self.state["target"], self.runner.gpu, out, base, best, self.option, self.workload,
+                                     passes=passes, **self.checks()))
         self.state["final"] = {"out": out, "decision": decide(read_result(self.runner.store, out), self.limits, self.rule)}
         self.backup()
         return self.state["final"]
