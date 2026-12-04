@@ -422,6 +422,7 @@ def test_any_session_can_store_a_new_list_of_directions(campaign, tmp_path):
     page = (campaign.folder / "sessions" / "002.briefing.md").read_text()
     assert "Iteration 1 wrote this ranked list of directions (list 1)" in page and "Any session can store" in page
     assert [listed["iteration"] for listed in campaign.state["strategies"]] == [1, 2]
+    assert campaign.state["strategy_sessions"] == []  # neither session was a strategy session
     assert "## 2. a fused step" in campaign.answer({"command": "kb", "arguments": ["strategy", "2"]})[0]
 
 

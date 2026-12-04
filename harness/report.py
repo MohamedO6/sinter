@@ -237,10 +237,14 @@ def rejected_lines(records: list[dict]) -> list[str]:
 
 
 def long_summary(state: dict) -> list[str]:
-    """The strategy sessions and the projects of a campaign, from its state."""
+    """The strategy sessions, the lists of directions and the projects of a campaign, from its state. Any session
+    may store a list. Older states do not name their strategy sessions."""
     lists, projects = state.get("strategies") or [], state.get("projects") or []
-    sessions = f"{len(lists)} strategy sessions" + (
-        f", in iterations {', '.join(str(listed['iteration']) for listed in lists)}" if lists else "")
+    counted = lambda what, iterations: f"{len(iterations)} {what}" + (
+        f", in iterations {', '.join(map(str, iterations))}" if iterations else "")
+    sessions = counted("lists of directions", [listed["iteration"] for listed in lists])
+    if "strategy_sessions" in state:
+        sessions = f"{counted('strategy sessions', state['strategy_sessions'])}; {sessions}"
     ends = Counter(project["status"] for project in projects)
     line = f"{len(projects)} projects: " + named(ends, ENDS)
     line += f"; {sum(project['step'] for project in projects)} project steps"

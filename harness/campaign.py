@@ -129,7 +129,7 @@ class Campaign:
                  "created": time.time(), "gpu_dollars": 0.0, "agent_dollars": 0.0, "run_dollars": None, "streak": 0,
                  "iterations": 0, "kept": 0, "baseline_s": None, "best_s": None, "profile": None, "final": None,
                  "message": message, "seconds": 0.0, "stopped": None, "saved": None, "host": host,
-                 "strategy_due": bool(start), "strategies": [], "projects": []} | ({"option": option} if option else {})
+                 "strategy_due": bool(start), "strategy_sessions": [], "strategies": [], "projects": []} | ({"option": option} if option else {})
         (folder / "state.json").write_text(json.dumps(state, indent=1))
         return cls(folder, runner)
 
@@ -950,6 +950,7 @@ class Campaign:
         self.keep_handoff(report)
         self.state["iterations"] += 1
         if self.strategy:
+            self.state.setdefault("strategy_sessions", []).append(self.state["iterations"])
             # A strategy session is no evaluation. One that failed with no list, for example at a usage limit, runs
             # again after the wait.
             if report.get("is_error") and not stored:
