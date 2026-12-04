@@ -23,7 +23,7 @@ from harness import agent, backends, kb, strategy, workspace
 from harness.adapter import load_target, practice_cases
 from harness.briefing import FILE as BRIEFING, briefing, strategy_briefing
 from harness.config import (AGENT_MODEL, GRACE_S, ITERATION_S, PROJECT_MISSES, QUICK_REPEATS, SCRATCH_SECONDS,
-                            STEPS_PER_PROJECT, STRATEGY_EVERY, TIMED_PASSES)
+                            STEPS_PER_PROJECT, STRATEGY_EVERY, TIMED_PASSES, dollars_per_second)
 from harness.evaluation import base_job, evaluation_job, limits, read_result
 from harness.profiler import comparison, kinds_table, profile_job, read_profiles, read_test_profiles, summary
 from harness.records import attempts, new_id, record_spend, write_attempt
@@ -130,7 +130,7 @@ class Campaign:
                  "created": time.time(), "gpu_dollars": 0.0, "agent_dollars": 0.0, "run_dollars": None, "streak": 0,
                  "iterations": 0, "kept": 0, "baseline_s": None, "best_s": None, "profile": None, "final": None,
                  "message": message, "seconds": 0.0, "stopped": None, "saved": None, "host": host,
-                 "strategy_due": bool(start), "strategies": [], "projects": []} | ({"option": option} if option else {})
+                 "strategy_due": bool(start), "strategy_sessions": [], "strategies": [], "projects": []} | ({"option": option} if option else {})
         (folder / "state.json").write_text(json.dumps(state, indent=1))
         return cls(folder, runner)
 
@@ -161,24 +161,52 @@ class Campaign:
         except Exception as error:
             print(f"could not save the campaign to the store: {error!r}", flush=True)
 
+    SPEND = ("gpu_dollars", "run_dollars", "final_dollars", "scratch_runs", "scratch_seconds", "scratch_dollars")
+
+    def store_spend(self) -> None:
+        """Brings the GPU spend and the time in the stored state up to date during an iteration, so that the status
+        of a running campaign shows them. The rest of the stored state stays as the last backup left it."""
+        key = f"campaigns/{self.state['id']}/state.json"
+        try:
+            if not self.store.exists(key):
+                return
+            stored = json.loads(self.store.get(key))
+            stored |= {name: self.state[name] for name in self.SPEND if name in self.state}
+            self.store.put(key, json.dumps(stored | {"seconds": self.seconds()}, indent=1).encode())
+        except Exception as error:
+            print(f"could not save the spend to the store: {error!r}", flush=True)
+
     def paid(self, job: dict) -> dict:
         """Runs one job and adds its cost to the campaign. The job names the campaign, so its result does too."""
         run = self.runner.run([job | {"campaign": self.state["id"]}])
         self.state["gpu_dollars"] += run.dollars
         self.state["run_dollars"] = run.dollars
         self.save()
+        self.store_spend()
         return {"seconds": run.seconds, "dollars": run.dollars, "log": run.log}
 
     def seconds(self) -> float:
         """The time of the campaign: of its iterations, with the one in progress. A pause does not count."""
         return self.state["seconds"] + (time.time() - self.started if self.started else 0.0)
 
+    def final_dollars(self) -> float:
+        """What the final measurement is expected to cost: the most that one test with a full stage has cost. Until a
+        test has run its full stage, a tenth of the GPU cap."""
+        known = self.state.get("final_dollars")
+        return 0.1 * self.state["caps"]["gpu_dollars"] if known is None else known
+
+    def left(self) -> float:
+        """The GPU budget that is left for iterations: the cap, less the spend so far and the expected cost of the
+        final measurement, which runs after the loop and must fit in the cap too."""
+        return self.state["caps"]["gpu_dollars"] - self.state["gpu_dollars"] - self.final_dollars()
+
     def spent(self) -> str | None:
-        """Why the agent's GPU commands run nothing more: what is left of the GPU budget does not pay for one more
-        run at the cost of the last one, or the time of the campaign is used."""
-        state, caps = self.state, self.state["caps"]
-        left = caps["gpu_dollars"] - state["gpu_dollars"]
-        if left <= 0 or left < (state.get("run_dollars") or 0.0):
+        """Why the agent's GPU commands run nothing more: what is left of the GPU budget for iterations does not pay
+        for one more run at the cost of the last one, or the time of the campaign is used. A GPU that costs nothing, as in a local
+        campaign, uses no budget, so even a cap of 0 lets it run."""
+        state, caps, left = self.state, self.state["caps"], self.left()
+        paid = dollars_per_second(self.runner.gpu) > 0
+        if left < 0 or left < (state.get("run_dollars") or 0.0) or (left == 0 and paid):
             return "the GPU budget is used"
         if self.seconds() >= caps["hours"] * 3600:
             return "the time limit is reached"
@@ -195,8 +223,7 @@ class Campaign:
             return why
         # The budget is also used when what is left does not pay for one more iteration at the mean cost so far.
         # With less than that, the agent can start work and cannot test it.
-        left = caps["gpu_dollars"] - state["gpu_dollars"]
-        if left < state["gpu_dollars"] / max(1, state["iterations"]):
+        if self.left() < state["gpu_dollars"] / max(1, state["iterations"]):
             return "the GPU budget is used"
         if state["agent_dollars"] >= caps["agent_dollars"]:
             return "the agent budget is used"
@@ -660,6 +687,7 @@ class Campaign:
                         "each pair of processes counting the same, and the looks of the earlier tests count, so this "
                         f"test looked first at look {result['job']['first_look']}.")
         if "improvement" in speed:
+            self.state["final_dollars"] = max(run["dollars"], self.state.get("final_dollars") or 0.0)
             self.state["best_s"] = speed["candidate_s" if decision["verdict"] == "kept" else "best_s"]
             if self.state["baseline_s"] is None:
                 self.state["baseline_s"] = speed["best_s"]
@@ -768,6 +796,7 @@ class Campaign:
         state["scratch_seconds"] = state.get("scratch_seconds", 0.0) + run.seconds
         state["scratch_dollars"] = state.get("scratch_dollars", 0.0) + run.dollars
         self.save()
+        self.store_spend()
         try:
             record_spend(self.store, run.gpu, run.seconds, run.dollars, [out])
         except Exception as error:
@@ -943,6 +972,7 @@ class Campaign:
         self.keep_handoff(report)
         self.state["iterations"] += 1
         if self.strategy:
+            self.state.setdefault("strategy_sessions", []).append(self.state["iterations"])
             # A strategy session is no evaluation. One that failed with no list, for example at a usage limit, runs
             # again after the wait.
             if report.get("is_error") and not stored:

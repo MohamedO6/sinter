@@ -81,7 +81,7 @@ def test_report_and_status_of_a_running_campaign_count_up_to_its_last_save(campa
     none = "0 unfinished, 0 checkpoint, 0 error"
     assert lines[1] == (f"attempts: 0 kept, 0 rejected, {none}; after the last save: 1 kept, 0 rejected, {none}; "
                         "evaluations in a row with no kept change: 1 of 2")
-    assert lines[2] == "0 strategy sessions; 0 projects: 0 kept, 0 closed, 0 open; 0 project steps"
+    assert lines[2] == "0 strategy sessions; 0 lists of directions; 0 projects: 0 kept, 0 closed, 0 open; 0 project steps"
     assert lines[4].startswith("campaign fake-1: 1 iterations, 0 kept") and len(lines) == 5
 
 
@@ -143,20 +143,22 @@ def test_the_report_counts_strategy_sessions_and_projects_apart(campaign, tmp_pa
     assert section(text, "RESULT")[0] == "RESULT   0 kept, 0 rejected, 1 unfinished, 2 checkpoint, 0 error"
     assert section(text, "TESTS")[:2] == ["TESTS    1 quick only", "2 stored checkpoints of projects"]
     assert section(text, "LONG") == [
-        "LONG     1 strategy sessions, in iterations 1", "2 projects: 0 kept, 1 closed, 1 open; 3 project steps; "
+        "LONG     2 strategy sessions, in iterations 1, 2; 1 lists of directions, in iterations 1",
+        "2 projects: 0 kept, 1 closed, 1 open; 3 project steps; "
         "open: 'again', 1 steps done", "'rows': closed after 2 steps, 1 scratch runs ($0.00), project 'again' replaced it",
         "'again': open after 1 steps, 0 scratch runs ($0.00)"]
     assert section(text, "SCRATCH")[0].startswith("SCRATCH  1 runs")
     main(["status", "--campaign", "fake-1", "--local", "--store", store])
     lines = capsys.readouterr().out.splitlines()
     assert lines[1].startswith("attempts: 0 kept, 0 rejected, 1 unfinished, 2 checkpoint, 0 error;")
-    assert lines[2].startswith("1 strategy sessions, in iterations 1; 2 projects: 0 kept, 1 closed")
+    assert lines[2].startswith("2 strategy sessions, in iterations 1, 2; 1 lists of directions, in iterations 1; 2 projects: 0 kept, 1 closed")
 
 
 def test_report_and_status_read_the_records_of_an_older_campaign(campaign, tmp_path, capsys):
     """Older campaigns stored fields and verdicts that no campaign makes now."""
     campaign.iteration(arguments=[sys.executable, "-c", "print('{}')"])
     state = json.loads(campaign.store.get("campaigns/fake-1/state.json"))
+    del state["strategy_sessions"]
     state["projects"] = [{"id": "p", "name": "old", "plan": "a plan", "direction": None, "iteration": 1, "step": 2,
                           "misses": 1, "last": "o2", "status": "abandoned", "reason": "black images", "steps": []}]
     campaign.store.put("campaigns/fake-1/state.json", json.dumps(state).encode())
@@ -170,6 +172,7 @@ def test_report_and_status_read_the_records_of_an_older_campaign(campaign, tmp_p
     text = capsys.readouterr().out
     assert section(text, "RESULT")[0] == "RESULT   0 kept, 0 rejected, 1 unfinished, 0 checkpoint, 0 error, 1 abandoned"
     assert "1 projects: 0 kept, 0 closed, 0 open, 1 abandoned" in text
+    assert "LONG     0 lists of directions" in text  # an older state names no strategy sessions
     main(["status", "--campaign", "fake-1", "--local", "--store", store])
     assert "1 unfinished, 0 checkpoint, 0 error, 1 abandoned;" in capsys.readouterr().out
     assert "o1\tunfinished" in campaign.answer({"command": "kb", "arguments": ["attempts"]})[0]

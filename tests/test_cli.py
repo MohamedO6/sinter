@@ -101,14 +101,15 @@ def test_calibrate_writes_the_step_limits_of_a_stored_run_and_keeps_the_pixel_li
     assert json.loads(limits.read_text())["cpu"]["mean"] > 0.01  # the pixel limits of this run
 
 
-def test_a_campaign_that_ends_removes_its_scratch_home(tmp_path, monkeypatch):
+def test_a_campaign_that_ends_removes_its_scratch_home(tmp_path, monkeypatch, capsys):
     dropped = []
     monkeypatch.setattr("harness.cli.CAMPAIGNS", tmp_path / "campaigns")
     monkeypatch.setattr("harness.runners.LocalRunner.drop_scratch", lambda self, campaign: dropped.append(campaign))
     main(["campaign", "--target", "fake", "--local", "--store", str(tmp_path / "store"), "--gpu-dollars", "0",
-          "--agent-dollars", "1", "--hours", "1", "--max-failures-in-a-row", "1"])
+          "--agent-dollars", "0", "--hours", "1", "--max-failures-in-a-row", "1"])
     (campaign,) = dropped
     assert campaign.startswith("fake-") and (tmp_path / "campaigns" / campaign).is_dir()
+    assert "stopped: the agent budget is used" in capsys.readouterr().out
 
 
 def test_a_missing_store_and_an_unknown_target_are_named_in_one_line(monkeypatch, capsys):

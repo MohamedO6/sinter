@@ -2,6 +2,7 @@ import json
 import shutil
 import sys
 import time
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -18,7 +19,7 @@ from harness.compare import Limits
 from harness.evaluation import originals_job
 from harness.export import code_patches, export_branch
 from harness.records import attempts
-from harness.runners import LocalRunner
+from harness.runners import LocalRunner, Run
 from harness.store import LocalStore
 
 CAPS = {"gpu_dollars": 10.0, "agent_dollars": 10.0, "hours": 1.0, "max_failures_in_a_row": 2}
@@ -217,6 +218,44 @@ def test_a_session_with_no_submit_counts_as_a_failure_in_a_row(campaign):
 def test_the_gpu_budget_stops_a_campaign(campaign):
     campaign.state["gpu_dollars"] = 10.0
     assert campaign.stop_reason() == "the GPU budget is used" and campaign.test([])[1] == 1
+
+
+def test_the_final_measurement_fits_in_the_gpu_cap(campaign, tmp_path):
+    local = campaign.runner.run
+    campaign.runner.run = lambda jobs: replace(local(jobs), dollars=3.0)  # every run costs $3 of the $10 cap
+    assert campaign.final_dollars() == 1.0  # a tenth of the cap, before any test has run its full stage
+    report = scripted(campaign, tmp_path, f"edit({FAST[0]!r}, {FAST[1]!r})\n"
+                      "out['kept'] = run('.harness/bin/test', '1', 'compute each row once')\n"
+                      f"edit({FEWER_STEPS[0]!r}, {FEWER_STEPS[1]!r})\n"
+                      "out['refused'] = run('.harness/bin/test', '1', 'one step less')")
+    # The first profile and the test cost $6, and the final measurement is expected to cost what the test did.
+    assert "Verdict: kept." in report["kept"] and campaign.final_dollars() == 3.0
+    assert report["refused"].startswith("The GPU budget is used") and campaign.state["gpu_dollars"] == 6.0
+    assert campaign.run() == "the GPU budget is used"
+    campaign.finish()
+    assert campaign.state["final"] and campaign.state["gpu_dollars"] == 9.0
+
+
+def test_the_stored_state_shows_the_gpu_spend_during_an_iteration(campaign):
+    campaign.backup()
+    local = campaign.runner.run
+    campaign.runner.run = lambda jobs: replace(local(jobs), dollars=3.0)
+    campaign.started = time.time() - 60  # an iteration in progress
+    campaign.profile_best()
+    stored = json.loads(campaign.store.get("campaigns/fake-1/state.json"))
+    assert stored["gpu_dollars"] == stored["run_dollars"] == 3.0 and stored["seconds"] >= 60
+    campaign.state["best"] = "a commit that the stored bundle does not have"
+    campaign.charge_scratch(Run("cpu", 10.0, 0.5, ""), "scratch/fake/s1", ran=True)
+    stored = json.loads(campaign.store.get("campaigns/fake-1/state.json"))
+    assert stored["gpu_dollars"] == 3.5 and stored["scratch_runs"] == 1 and stored["scratch_dollars"] == 0.5
+    assert stored["best"] == stored["base"] and stored["iterations"] == 0
+
+
+def test_a_gpu_cap_of_0_stops_a_paid_campaign_and_not_a_free_one(campaign):
+    campaign.state["caps"]["gpu_dollars"] = 0.0
+    assert campaign.stop_reason() is None and campaign.spent() is None  # a local run costs $0
+    campaign.runner.gpu = "L40S"
+    assert campaign.stop_reason() == "the GPU budget is used"
 
 
 def test_the_gpu_commands_refuse_once_the_budget_or_the_time_is_used(campaign):
@@ -423,6 +462,7 @@ def test_any_session_can_store_a_new_list_of_directions(campaign, tmp_path):
     page = (campaign.folder / "sessions" / "002.briefing.md").read_text()
     assert "Iteration 1 wrote this ranked list of directions (list 1)" in page and "Any session can store" in page
     assert [listed["iteration"] for listed in campaign.state["strategies"]] == [1, 2]
+    assert campaign.state["strategy_sessions"] == []  # neither session was a strategy session
     assert "## 2. a fused step" in campaign.answer({"command": "kb", "arguments": ["strategy", "2"]})[0]
 
 
