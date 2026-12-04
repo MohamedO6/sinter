@@ -1,6 +1,7 @@
 import io
 import json
 import os
+import subprocess
 import sys
 import tarfile
 from types import SimpleNamespace
@@ -23,6 +24,17 @@ def test_the_kernel_tools_install_next_to_the_pinned_packages():
     assert commands.index(install) < next(index for index, command in enumerate(commands) if "/opt/tools.txt" in
                                           command and command.startswith("python"))
     assert any("/usr/local/cuda" in command and "cu13" in command for command in commands)
+
+
+def test_the_cuda_runtime_is_linked_whatever_its_major_version(tmp_path):
+    cuda = tmp_path / "cuda"
+    (tmp_path / "wheel" / "lib").mkdir(parents=True)
+    for name in ("libcudart.so.12", "libcudart.so.12.8.90"):
+        (tmp_path / "wheel" / "lib" / name).write_text(name)
+    command, = [command for command in tool_commands({"pip": [], "cuda": "cu12"}) if "libcudart" in command]
+    command = command.replace("/usr/local/cuda", str(cuda))
+    subprocess.run(["bash", "-c", f"ln -s {tmp_path / 'wheel'} {cuda} && {command}"], check=True)
+    assert (cuda / "lib64" / "libcudart.so").read_text() == "libcudart.so.12"
 
 
 def test_the_commands_of_the_kernel_tools_run_last():
