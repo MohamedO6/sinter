@@ -21,12 +21,13 @@ def tool_env(home: Path) -> dict[str, str]:
     ``harness.gpu.evaluate`` stores.
 
     Triton uses ``home/.triton`` and ``torch.utils.cpp_extension`` uses ``home/.cache/torch_extensions`` on their own.
-    The CuTe DSL, FlashAttention 4 and quack default to folders under the temporary folder, and FlashAttention 4
-    keeps its compiled kernels in memory only unless its cache is turned on.
+    TorchInductor keeps its graphs and the Triton kernels that it compiles in ``TORCHINDUCTOR_CACHE_DIR``. The CuTe
+    DSL, FlashAttention 4 and quack default to folders under the temporary folder, and FlashAttention 4 keeps its
+    compiled kernels in memory only unless its cache is turned on.
     """
     cache = home / ".cache"
     path = os.environ.get("PATH", os.defpath) + (os.pathsep + str(CUDA_BIN) if CUDA_BIN.is_dir() else "")
-    return {"PATH": path, "TORCHINDUCTOR_CACHE_DIR": str(home / "inductor"), "CUTE_DSL_CACHE_DIR": str(cache / "cute_dsl"),
+    return {"PATH": path, "TORCHINDUCTOR_CACHE_DIR": str(cache / "inductor"), "CUTE_DSL_CACHE_DIR": str(cache / "cute_dsl"),
             "FLASH_ATTENTION_CUTE_DSL_CACHE_ENABLED": "1",
             "FLASH_ATTENTION_CUTE_DSL_CACHE_DIR": str(cache / "flash_attn_cute"),
             "QUACK_CACHE_DIR": str(cache / "quack")}
