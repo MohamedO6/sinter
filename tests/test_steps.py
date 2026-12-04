@@ -14,6 +14,7 @@ from conftest import FAST, HIDDEN, base_job, edited
 from harness.adapter import TARGETS, Target, load_target, starting_code
 from harness.workload import practice_cases
 from harness.compare import Limits, StepLimits, within
+from harness.gpu import evaluate as gpu_evaluate
 from harness.gpu.evaluate import DEFAULTS, Stored, evaluate, original_key, run_job, state_key
 from harness.gpu.worker import handle
 from harness.store import LocalStore
@@ -236,6 +237,20 @@ def test_a_crash_in_a_check_that_the_stop_rule_needs_stops_the_test(store, tmp_p
     assert arm["status"] == "ok" and arm["stopped"]["stage"] == "quick" and len(arm["runs"]) == 3
     assert arm["stopped"]["why"] == "an output differs from its original, and its single-step checks did not finish"
     assert made["verdict"] == "rejected" and made["practice"][0]["checks"]["error"].startswith("crash during")
+
+
+def test_the_checks_that_the_stop_rule_needs_run_after_the_outputs_of_both_arms(store, tmp_path, monkeypatch):
+    events, run_case, step_checks = [], gpu_evaluate.run_case, gpu_evaluate.step_checks
+    monkeypatch.setattr(gpu_evaluate, "run_case", lambda arm, case, job: events.append(("run", case.id))
+                        or run_case(arm, case, job))
+    monkeypatch.setattr(gpu_evaluate, "step_checks", lambda arm, case, *rest: events.append(("check", case.id))
+                        or step_checks(arm, case, *rest))
+    arm = evaluated(store, tmp_path, faster(calibration_code(tmp_path, "reorder")), **TESTED | {"passes": 2})
+    last_run = max(index for index, event in enumerate(events) if event[0] == "run")
+    needed = [index for index, event in enumerate(events[:last_run]) if event[0] == "check"]
+    assert "stopped" not in arm and needed
+    for index in needed:  # every run of the case, in both arms, came before its checks
+        assert events[:index].count(("run", events[index][1])) == events.count(("run", events[index][1]))
 
 
 class CountingStore(LocalStore):
