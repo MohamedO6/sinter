@@ -23,7 +23,7 @@ from harness import agent, backends, kb, strategy, workspace
 from harness.adapter import load_target, practice_cases
 from harness.briefing import FILE as BRIEFING, briefing, strategy_briefing
 from harness.config import (GRACE_S, ITERATION_S, PROJECT_MISSES, QUICK_REPEATS, SCRATCH_SECONDS, STEPS_PER_PROJECT,
-                            STRATEGY_EVERY, TIMED_PASSES)
+                            STRATEGY_EVERY, TIMED_PASSES, dollars_per_second)
 from harness.evaluation import base_job, evaluation_job, limits, read_result
 from harness.profiler import comparison, kinds_table, profile_job, read_profiles, read_test_profiles, summary
 from harness.records import attempts, new_id, record_spend, write_attempt
@@ -174,10 +174,11 @@ class Campaign:
 
     def spent(self) -> str | None:
         """Why the agent's GPU commands run nothing more: what is left of the GPU budget does not pay for one more
-        run at the cost of the last one, or the time of the campaign is used."""
+        run at the cost of the last one, or the time of the campaign is used. A GPU that costs nothing, as in a local
+        campaign, uses no budget, so even a cap of 0 lets it run."""
         state, caps = self.state, self.state["caps"]
         left = caps["gpu_dollars"] - state["gpu_dollars"]
-        if left <= 0 or left < (state.get("run_dollars") or 0.0):
+        if left < 0 or left < (state.get("run_dollars") or 0.0) or (left == 0 and dollars_per_second(self.runner.gpu)):
             return "the GPU budget is used"
         if self.seconds() >= caps["hours"] * 3600:
             return "the time limit is reached"

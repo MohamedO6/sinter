@@ -219,6 +219,13 @@ def test_the_gpu_budget_stops_a_campaign(campaign):
     assert campaign.stop_reason() == "the GPU budget is used" and campaign.test([])[1] == 1
 
 
+def test_a_gpu_cap_of_0_stops_a_paid_campaign_and_not_a_free_one(campaign):
+    campaign.state["caps"]["gpu_dollars"] = 0.0
+    assert campaign.stop_reason() is None and campaign.spent() is None  # a local run costs $0
+    campaign.runner.gpu = "L40S"
+    assert campaign.stop_reason() == "the GPU budget is used"
+
+
 def test_the_gpu_commands_refuse_once_the_budget_or_the_time_is_used(campaign):
     campaign.state |= {"gpu_dollars": 9.0, "run_dollars": 1.5}  # $1 is left, and the last run cost $1.50
     text, code = campaign.answer({"command": "test", "arguments": ["1", "a change"]})
