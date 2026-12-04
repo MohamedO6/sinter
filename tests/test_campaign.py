@@ -312,6 +312,30 @@ def scripted(campaign: Campaign, tmp_path, body: str) -> dict:
     return campaign.iteration(arguments=[sys.executable, str(script)])
 
 
+WHEN_COMMITTED = ("import time\n"
+                  "while run('.harness/bin/git', 'log', '-1', '--format=%s').strip() != {subject!r}:\n"
+                  "    time.sleep(0.05)\n")
+
+
+def test_commands_run_while_a_test_runs_and_edits_do_not_change_it(campaign, tmp_path):
+    report = scripted(campaign, tmp_path, f"edit({FAST[0]!r}, {FAST[1]!r})\n"
+                      "test = subprocess.Popen(['.harness/bin/test', '1', 'compute each row once'], "
+                      "stdout=subprocess.PIPE, text=True)\n"
+                      + WHEN_COMMITTED.format(subject="compute each row once") +
+                      f"edit({FAST[1]!r}, {WRONG!r} + {FAST[1]!r})\n"
+                      "out['kb'] = run('.harness/bin/kb', 'attempts')\n"
+                      "out['running'] = test.poll() is None\n"
+                      "out['tested'] = test.communicate()[0]\n"
+                      "out['status'] = run('.harness/bin/git', 'status', '--porcelain')")
+    assert report["running"] and "Verdict: kept." in report["tested"]  # kb answered before the test ended
+    record, unfinished = sorted(attempts(campaign.store, "fake"), key=lambda record: record["created"])
+    assert record["verdict"] == "kept" and campaign.state["best"] == record["commit"]
+    assert unfinished["verdict"] == "unfinished" and WRONG in campaign.store.get(
+        f"attempts/fake/{unfinished['id']}/change.diff").decode()
+    assert WRONG not in campaign.store.get(f"attempts/fake/{record['id']}/change.diff").decode()
+    assert WRONG in report["source"] and "fakemodel.py" in report["status"]  # the edit stays, not committed
+
+
 def test_a_session_goes_on_after_a_verdict(campaign, tmp_path):
     slow = FAST_BUT_ONE_KIND_SLOW
     report = scripted(campaign, tmp_path, f"edit({slow[0]!r}, {slow[1]!r})\n"
