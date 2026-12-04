@@ -3,6 +3,7 @@ import io
 import json
 import shutil
 import subprocess
+from collections import Counter
 from dataclasses import asdict
 from pathlib import Path
 
@@ -12,8 +13,9 @@ from conftest import FAST, HIDDEN, base_job, edited
 
 from harness.adapter import TARGETS, Target, load_target, practice_cases, starting_code
 from harness.compare import Limits, StepLimits, within
-from harness.gpu.evaluate import original_key, run_job, state_key
+from harness.gpu.evaluate import DEFAULTS, Stored, evaluate, original_key, run_job, state_key
 from harness.gpu.worker import handle
+from harness.store import LocalStore
 from harness.verdict import Rule, decide
 
 
@@ -233,3 +235,42 @@ def test_a_crash_in_a_check_that_the_stop_rule_needs_stops_the_test(store, tmp_p
     assert arm["status"] == "ok" and arm["stopped"]["stage"] == "quick" and len(arm["runs"]) == 3
     assert arm["stopped"]["why"] == "an output differs from its original, and its single-step checks did not finish"
     assert made["verdict"] == "rejected" and made["practice"][0]["checks"]["error"].startswith("crash during")
+
+
+class CountingStore(LocalStore):
+    """A store that counts the reads of each key."""
+
+    def __init__(self, root: Path):
+        super().__init__(root)
+        self.reads = Counter()
+
+    def get(self, key: str) -> bytes:
+        self.reads[key] += 1
+        return super().get(key)
+
+
+@pytest.mark.parametrize("fields", [TESTED, {"checks": {"arms": ["best", "candidate"], "loop_cases": "all"}}])
+def test_each_stored_state_is_read_once(store, tmp_path, fields):
+    counting = CountingStore(store.root)
+    job = DEFAULTS | base_job(store, mode="evaluate", out="counted", arms={
+        "best": str(starting_code("fake")), "candidate": str(faster(calibration_code(tmp_path, "reorder")))}) | fields
+    (tmp_path / "counted").mkdir()
+    arms = evaluate(job, counting, tmp_path / "counted")
+    records = [record for arm in arms.values() for record in arm.get("checks", {}).get("cases", [])]
+    assert records and all("error" not in record for record in records)
+    read = {key: count for key, count in counting.reads.items() if "/states/" in key}
+    assert read and set(read.values()) == {1}
+
+
+def test_the_stored_states_that_are_read_ahead_stay_within_the_budget(store):
+    cases = practice_cases("fake") + HIDDEN
+    size = np.load(io.BytesIO(store.get(state_key("originals", cases[0], 0)))).nbytes
+    states = Stored(store, "originals", cases, budget=3 * size)
+    quiet = lambda: [future.result() for future in list(states.chains.values()) + list(states.states.values())]
+    quiet()
+    assert states.held <= 3 * size and len(states.states) < 9 * len(cases)
+    assert np.array_equal(states.state(cases[-1], 8), np.load(io.BytesIO(store.get(state_key("originals", cases[-1], 8)))))
+    states.release(cases[0])
+    quiet()
+    assert list(states.states)[0] == (cases[0].id, 0) and states.held <= 4 * size  # its first state stays
+    states.close()
