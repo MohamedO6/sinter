@@ -19,7 +19,7 @@ from harness.compare import Limits
 from harness.evaluation import originals_job
 from harness.export import code_patches, export_branch
 from harness.records import attempts
-from harness.runners import LocalRunner
+from harness.runners import LocalRunner, Run
 from harness.store import LocalStore
 
 CAPS = {"gpu_dollars": 10.0, "agent_dollars": 10.0, "hours": 1.0, "max_failures_in_a_row": 2}
@@ -234,6 +234,21 @@ def test_the_final_measurement_fits_in_the_gpu_cap(campaign, tmp_path):
     assert campaign.run() == "the GPU budget is used"
     campaign.finish()
     assert campaign.state["final"] and campaign.state["gpu_dollars"] == 9.0
+
+
+def test_the_stored_state_shows_the_gpu_spend_during_an_iteration(campaign):
+    campaign.backup()
+    local = campaign.runner.run
+    campaign.runner.run = lambda jobs: replace(local(jobs), dollars=3.0)
+    campaign.started = time.time() - 60  # an iteration in progress
+    campaign.profile_best()
+    stored = json.loads(campaign.store.get("campaigns/fake-1/state.json"))
+    assert stored["gpu_dollars"] == stored["run_dollars"] == 3.0 and stored["seconds"] >= 60
+    campaign.state["best"] = "a commit that the stored bundle does not have"
+    campaign.charge_scratch(Run("cpu", 10.0, 0.5, ""), "scratch/fake/s1", ran=True)
+    stored = json.loads(campaign.store.get("campaigns/fake-1/state.json"))
+    assert stored["gpu_dollars"] == 3.5 and stored["scratch_runs"] == 1 and stored["scratch_dollars"] == 0.5
+    assert stored["best"] == stored["base"] and stored["iterations"] == 0
 
 
 def test_a_gpu_cap_of_0_stops_a_paid_campaign_and_not_a_free_one(campaign):

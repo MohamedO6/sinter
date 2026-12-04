@@ -160,12 +160,28 @@ class Campaign:
         except Exception as error:
             print(f"could not save the campaign to the store: {error!r}", flush=True)
 
+    SPEND = ("gpu_dollars", "run_dollars", "final_dollars", "scratch_runs", "scratch_seconds", "scratch_dollars")
+
+    def store_spend(self) -> None:
+        """Brings the GPU spend and the time in the stored state up to date during an iteration, so that the status
+        of a running campaign shows them. The rest of the stored state stays as the last backup left it."""
+        key = f"campaigns/{self.state['id']}/state.json"
+        try:
+            if not self.store.exists(key):
+                return
+            stored = json.loads(self.store.get(key))
+            stored |= {name: self.state[name] for name in self.SPEND if name in self.state}
+            self.store.put(key, json.dumps(stored | {"seconds": self.seconds()}, indent=1).encode())
+        except Exception as error:
+            print(f"could not save the spend to the store: {error!r}", flush=True)
+
     def paid(self, job: dict) -> dict:
         """Runs one job and adds its cost to the campaign. The job names the campaign, so its result does too."""
         run = self.runner.run([job | {"campaign": self.state["id"]}])
         self.state["gpu_dollars"] += run.dollars
         self.state["run_dollars"] = run.dollars
         self.save()
+        self.store_spend()
         return {"seconds": run.seconds, "dollars": run.dollars, "log": run.log}
 
     def seconds(self) -> float:
@@ -779,6 +795,7 @@ class Campaign:
         state["scratch_seconds"] = state.get("scratch_seconds", 0.0) + run.seconds
         state["scratch_dollars"] = state.get("scratch_dollars", 0.0) + run.dollars
         self.save()
+        self.store_spend()
         try:
             record_spend(self.store, run.gpu, run.seconds, run.dollars, [out])
         except Exception as error:
