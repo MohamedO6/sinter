@@ -144,11 +144,16 @@ class LocalRunner:
         self.store = store
         self.homes = homes or Path(tempfile.gettempdir()) / "harness-scratch"  # one home folder for each campaign
 
-    def run(self, jobs: list[dict]) -> Run:
-        if path := unreadable([ROOT, *(code for job in jobs for code in job.get("arms", {}).values())]):
+    @staticmethod
+    def check_readable(paths: list) -> None:
+        """Ends the harness when the user of the code under test cannot read the repository, its Python or ``paths``."""
+        if path := unreadable([ROOT, *paths]):
             raise SystemExit(f"As root, the code under test runs as the user nobody, which cannot read {path}. Put the "
                              "repository, its Python and the code folders where every user can read them, or run "
                              "the harness as another user.")
+
+    def run(self, jobs: list[dict]) -> Run:
+        self.check_readable([code for job in jobs for code in job.get("arms", {}).values()])
         start = time.time()
         with tempfile.NamedTemporaryFile("w", suffix=".json") as file:
             json.dump([job | {"store": self.store} for job in jobs], file)
@@ -161,6 +166,7 @@ class LocalRunner:
         return self.homes / campaign
 
     def scratch(self, request: dict) -> tuple[dict, Run]:
+        self.check_readable([request["code"], *([request["best"]] if request.get("best") else [])])
         start = time.time()
         home = self.home(request["campaign"])
         home.mkdir(parents=True, exist_ok=True)

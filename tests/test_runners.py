@@ -175,7 +175,7 @@ def test_the_harness_tar_holds_the_adapter_and_the_shared_target_code_but_not_th
 
 
 @pytest.mark.skipif(os.geteuid() != 0, reason="only root runs the code under test as another user")
-def test_a_local_run_ends_at_once_when_the_user_of_the_arms_cannot_read_a_code_folder(tmp_path):
+def test_a_local_run_or_scratch_run_ends_at_once_when_the_user_of_the_arms_cannot_read_a_code_folder(tmp_path):
     hidden = tmp_path / "private"
     (hidden / "code").mkdir(parents=True)
     hidden.chmod(0o700)
@@ -183,3 +183,6 @@ def test_a_local_run_ends_at_once_when_the_user_of_the_arms_cannot_read_a_code_f
     with pytest.raises(SystemExit, match=f"cannot read {hidden / 'code'}"):
         LocalRunner(str(tmp_path / "store")).run([job])
     assert unreadable([TARGETS / "fake" / "code", tmp_path / "missing"]) is None
+    with pytest.raises(SystemExit, match=f"cannot read {hidden / 'code'}"):
+        LocalRunner(str(tmp_path / "store")).scratch({"target": "fake", "campaign": "c1", "code": str(hidden / "code"),
+                                                      "script": "try.py", "arguments": [], "seconds": 30})
