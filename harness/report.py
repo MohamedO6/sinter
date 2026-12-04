@@ -299,10 +299,11 @@ def compare_lines(state: dict, other: dict) -> list[str]:
         return lines + ["         needs a final measurement of both campaigns"]
     theirs = {row["kind"]: row for row in theirs}
     rows = [(row, theirs[row["kind"]]) for row in mine if row["kind"] in theirs]
-    lines.append(f"         {'kind':<6}{'size':<11}{'start s':>9}{'other':>9}{'ratio':>7}"
+    size = max([11] + [len(row["size"]) + 2 for row, _ in rows])
+    lines.append(f"         {'kind':<6}{'size':<{size}}{'start s':>9}{'other':>9}{'ratio':>7}"
                  f"{'best s':>9}{'other':>9}{'ratio':>7}")
     for row, them in rows:
-        lines.append(f"         {row['kind']:<6}{row['size']:<11}{row['best_s']:>9.3f}{them['best_s']:>9.3f}"
+        lines.append(f"         {row['kind']:<6}{row['size']:<{size}}{row['best_s']:>9.3f}{them['best_s']:>9.3f}"
                      f"{row['best_s'] / them['best_s']:>7.3f}{row['candidate_s']:>9.3f}{them['candidate_s']:>9.3f}"
                      f"{row['candidate_s'] / them['candidate_s']:>7.3f}")
     best = geomean([row["candidate_s"] / them["candidate_s"] for row, them in rows])

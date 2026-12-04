@@ -336,3 +336,9 @@ def test_the_table_of_kinds_shows_the_change_that_the_verdict_counts():
            "best_runs": [1.0] * 4, "candidate_runs": [0.99, 0.97, 0.97, 0.97], "processes": [1, 2, 2, 2]}
     table = kind_table(speed([row], RULE)["kinds"])
     assert f"{1 - (0.99 * 0.97) ** 0.5:.1%}" in table.splitlines()[1]  # each pair of processes counts the same
+
+
+def test_the_size_column_of_the_table_of_kinds_fits_a_long_label():
+    rows = [{"kind": "1", "size": size, "best_s": 1.0, "candidate_s": 0.9} for size in ("8x8", "16x2048x512x8")]
+    lines = kind_table(rows).splitlines()
+    assert len({len(line) for line in lines}) == 1 and lines[2].startswith("1     16x2048x512x8  ")
