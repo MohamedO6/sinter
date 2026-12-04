@@ -1,22 +1,29 @@
-"""The command of each target's `make_cases.py`: it writes the practice cases to `cases/practice.json` and the hidden
-cases to the store, at `targets/<target>/kinds/hidden.json`."""
+"""The command of each target's `make_cases.py`: it puts the hidden cases in the store, at
+`targets/<target>/kinds/hidden.json`, one for each kind of the practice cases in `cases/practice.json`.
+
+The practice cases are fixed: they are in git, and the command keeps them. It draws them only when the file is
+missing or with `--new-practice`. So each store gets its own hidden cases, of the same kinds as the practice ones.
+"""
 
 import argparse
+import json
 
 from harness.adapter import TARGETS
-from harness.cases import dumps
+from harness.cases import GROUPS, Case, dumps, loads
 from harness.config import load_env, store_uri
 from harness.store import open_store
 
 
 def main(target: str, draw, table: str, argv: list[str] | None = None, again: bool = False) -> None:
-    """``draw()`` draws a practice case and a hidden case of each kind. ``table`` is the table of the kinds, for
-    README.md. ``again`` offers the command that draws new cases in place of the cases that exist."""
+    """``draw(groups)`` draws a case of each kind in each of ``groups``. ``table`` is the table of the kinds, for
+    README.md. ``again`` offers the command that draws new hidden cases in place of those in the store."""
     parser = argparse.ArgumentParser(prog=f"python -m targets.{target}.make_cases")
     commands = ["table", "again"] if again else ["table"]
     parser.add_argument("command", nargs="?", choices=commands,
-                        help="table: print the table of the kinds" + ("; again: draw new cases in place of "
-                                                                      "the cases that exist" if again else ""))
+                        help="table: print the table of the kinds" + ("; again: draw new hidden cases in place of "
+                                                                      "those in the store" if again else ""))
+    parser.add_argument("--new-practice", action="store_true",
+                        help="draw new practice cases too, in place of cases/practice.json")
     args = parser.parse_args(argv)
     if args.command == "table":
         print(table)
@@ -27,9 +34,26 @@ def main(target: str, draw, table: str, argv: list[str] | None = None, again: bo
     if store.exists(hidden_key) and args.command != "again":
         raise SystemExit("The hidden cases exist. The originals belong to them, so they are made once."
                          + (" 'again' draws new ones, whose originals are made anew." if again else ""))
-    cases = draw()
-    practice = TARGETS / target / "cases" / "practice.json"
-    practice.parent.mkdir(exist_ok=True)
-    practice.write_text(dumps([case for case in cases if case.group == "practice"]))
+    path = TARGETS / target / "cases" / "practice.json"
+    keep = path.exists() and not args.new_practice
+    practice = loads(path.read_text()) if keep else []
+    cases = practice + draw(("hidden",) if keep else GROUPS)
+    check(cases)
+    if not keep:
+        path.parent.mkdir(exist_ok=True)
+        path.write_text(dumps([case for case in cases if case.group == "practice"]))
     store.put(hidden_key, dumps([case for case in cases if case.group == "hidden"]).encode())
-    print(f"wrote {practice} and {hidden_key}")
+    print(f"{'kept' if keep else 'wrote'} {path} and wrote {hidden_key}")
+
+
+def check(cases: list[Case]) -> None:
+    """Stops unless each kind has one practice case and one hidden case with the same parameters, and no hidden prompt
+    is a practice prompt."""
+    practice, hidden = ([(case.kind, json.dumps(case.params, sort_keys=True)) for case in cases if case.group == group]
+                        for group in GROUPS)
+    if sorted(practice) != sorted(hidden) or len(set(hidden)) != len(hidden):
+        raise SystemExit("The kinds of cases/practice.json are not those of make_cases.py. --new-practice draws new "
+                         "practice cases of its kinds.")
+    if {case.prompt for case in cases if case.group == "practice" and case.prompt} & \
+            {case.prompt for case in cases if case.group == "hidden"}:
+        raise SystemExit("A hidden prompt is a practice prompt. Run it again.")

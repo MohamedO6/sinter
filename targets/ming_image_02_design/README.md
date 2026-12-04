@@ -43,7 +43,7 @@ Five things change with the input, and the kinds cover each:
 | 10 | 2048×2048 | 16384 | 320 | A short prompt for a transparent asset, with one of the maker's fixed phrases for an alpha channel. |
 | 12 | 1024×1024 | 4096 | 1664 | A structured JSON prompt, the form the maker recommends, as long as the maker's example. At 1024×1024 the caption is a large share of the tokens. |
 
-`python -m targets.ming_image_02_design.make_cases` draws the cases and fits each prompt to its caption length with the model's own processor, in a Modal CPU sandbox. `python -m targets.ming_image_02_design.make_cases table` prints this table.
+`python -m targets.ming_image_02_design.make_cases` draws the hidden cases of the kinds of `cases/practice.json`, which it keeps unless given `--new-practice`, and fits each prompt to its caption length with the model's own processor, in a Modal CPU sandbox. `python -m targets.ming_image_02_design.make_cases table` prints this table.
 
 The prompts are design requests, as the maker shows the model in use: landing pages, posters, slides and product visuals with short quoted text, transparent assets that start with one of the maker's fixed phrases for an alpha channel, and structured JSON prompts in the form of the maker's prompt rewriter.
 

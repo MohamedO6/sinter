@@ -1,3 +1,5 @@
+import itertools
+
 import pytest
 
 from harness.cases import Case, loads
@@ -7,8 +9,8 @@ from targets.shared import command
 KEY = "targets/model/kinds/hidden.json"
 
 
-def draw():
-    return [Case(f"{group[0]}01", "", 7, group, "1", {"batch": 2}) for group in ("practice", "hidden")]
+def draw(groups):
+    return [Case(f"{group[0]}01", "", 7, group, "1", {"batch": 2}) for group in groups]
 
 
 @pytest.fixture
@@ -42,3 +44,36 @@ def test_it_makes_the_hidden_cases_once_unless_asked_again(store):
 def test_table_prints_the_table(store, capsys):
     command.main("model", draw, "the table", ["table"])
     assert capsys.readouterr().out == "the table\n" and not store.exists(KEY)
+
+
+def test_it_keeps_the_practice_cases_and_draws_hidden_ones_of_their_kinds(store, tmp_path):
+    path = tmp_path / "targets" / "model" / "cases" / "practice.json"
+    command.main("model", draw, "the table", [])
+    kept = path.read_bytes()
+    seeds = itertools.count(11)
+    redraw = lambda groups: [Case(f"{group[0]}01", "", next(seeds), group, "1", {"batch": 2}) for group in groups]
+    command.main("model", redraw, "the table", ["again"], again=True)
+    assert path.read_bytes() == kept and [case.seed for case in loads(store.get(KEY).decode())] == [11]
+    command.main("model", redraw, "the table", ["again", "--new-practice"], again=True)
+    assert [case.seed for case in loads(path.read_text())] == [12]
+
+
+def test_it_stops_when_the_practice_cases_are_not_of_the_kinds_it_draws(store, tmp_path):
+    path = tmp_path / "targets" / "model" / "cases" / "practice.json"
+    command.main("model", draw, "the table", [])
+    kept = path.read_bytes()
+    other = lambda groups: [Case(f"{group[0]}01", "", 7, group, "1", {"batch": 3}) for group in groups]
+    with pytest.raises(SystemExit, match="--new-practice"):
+        command.main("model", other, "the table", ["again"], again=True)
+    assert path.read_bytes() == kept
+    command.main("model", other, "the table", ["again", "--new-practice"], again=True)
+    assert loads(path.read_text())[0].params == {"batch": 3}
+
+
+def test_it_stops_when_a_hidden_prompt_is_the_practice_prompt(store, tmp_path):
+    cat = lambda groups: [Case(f"{group[0]}01", "a cat" if group == "practice" else "a dog", 7, group, "1",
+                               {"batch": 2}) for group in groups]
+    command.main("model", cat, "the table", [])
+    with pytest.raises(SystemExit, match="is a practice prompt"):
+        command.main("model", lambda groups: [Case("h01", "a cat", 8, "hidden", "1", {"batch": 2})], "the table",
+                     ["again"], again=True)

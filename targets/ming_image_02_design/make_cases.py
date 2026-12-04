@@ -1,7 +1,8 @@
-"""Writes one practice case for each kind of input to cases/practice.json, and one hidden case for each to the store.
+"""Puts one hidden case for each kind of input in the store. The practice cases in cases/practice.json are kept; it
+draws them too when the file is missing or with --new-practice. See `targets/shared/command.py`.
 
-  python -m targets.ming_image_02_design.make_cases          the cases; it counts the tokens in a Modal CPU sandbox
-  python -m targets.ming_image_02_design.make_cases table    the table of the kinds, for README.md
+  python -m targets.ming_image_02_design.make_cases [--new-practice]    the cases; a Modal CPU sandbox counts the tokens
+  python -m targets.ming_image_02_design.make_cases table               the table of the kinds, for README.md
 
 A kind is one image size with one text length. The text length is the caption of the transformer: the 256 query
 tokens and the tokens of the prompt in the chat template, padded to a multiple of 32. So each prompt is fitted with
@@ -16,7 +17,7 @@ change damages: small lettering, thin lines, flat color, gradients, photographic
 import json
 import secrets
 
-from harness.cases import Case
+from harness.cases import GROUPS, Case
 from targets.shared import command
 
 TARGET = "ming_image_02_design"
@@ -146,13 +147,14 @@ def caption(prompt_tokens: int) -> int:
     return -(-(QUERY + prompt_tokens) // PAD) * PAD
 
 
-def draw(count_tokens) -> list[Case]:
-    """A practice case and a hidden case for each kind. ``count_tokens`` gives the token count of each prompt."""
+def draw(count_tokens, groups=GROUPS) -> list[Case]:
+    """A case of each kind in each of ``groups``, each in another style where the kind has enough. ``count_tokens``
+    gives the token count of each prompt."""
     drawn = []
     for kind, width, height, tokens, styles, _ in KINDS:
-        chosen = secrets.SystemRandom().sample(styles, 2) if len(styles) > 1 else styles * 2
-        drawn += [(group, kind, versions(style, width, height, tokens)) for group, style in
-                  zip(("practice", "hidden"), chosen)]
+        chosen = (secrets.SystemRandom().sample(styles, len(groups)) if len(styles) >= len(groups)
+                  else styles * len(groups))
+        drawn += [(group, kind, versions(style, width, height, tokens)) for group, style in zip(groups, chosen)]
     counts = iter(count_tokens([text for _, _, texts in drawn for text in texts]))
     sizes = {kind: (width, height, tokens) for kind, width, height, tokens, _, _ in KINDS}
     cases = []
@@ -190,7 +192,7 @@ def image_tokens(width: int, height: int) -> int:
 
 
 def main(argv: list[str] | None = None) -> None:
-    command.main(TARGET, lambda: draw(count_in_sandbox), table(), argv)
+    command.main(TARGET, lambda groups: draw(count_in_sandbox, groups), table(), argv)
 
 
 if __name__ == "__main__":

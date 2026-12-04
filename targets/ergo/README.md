@@ -60,7 +60,7 @@ Four things change with the workload, and the kinds cover each:
 | 6 | 8 | 4,096 | 16 | Eight long requests: a prefill of 32,768 tokens, the largest of the set. |
 | 7 | 32 | 512 | 16 | A batch of 32, where decode reads many experts per step. |
 
-`python -m targets.ergo.make_cases` draws the cases and uploads the hidden ones, and `python -m targets.ergo.make_cases again` draws new seeds in place of the cases that exist; `python -m targets.ergo.make_cases table` prints this table.
+`python -m targets.ergo.make_cases` draws the hidden cases of the kinds of `cases/practice.json` and uploads them, and `python -m targets.ergo.make_cases again` draws new seeds in place of those in the store; `--new-practice` draws new practice cases too; `python -m targets.ergo.make_cases table` prints this table.
 
 Not in the set:
 

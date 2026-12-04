@@ -1,7 +1,8 @@
-"""Writes one practice case for each kind of input to cases/practice.json, and one hidden case for each to the store.
+"""Puts one hidden case for each kind of input in the store. The practice cases in cases/practice.json are kept; it
+draws them too when the file is missing or with --new-practice. See `targets/shared/command.py`.
 
-  python -m targets.flux3_klein.make_cases          the cases; it counts the tokens in a Modal CPU sandbox
-  python -m targets.flux3_klein.make_cases table    the table of the kinds, for README.md
+  python -m targets.flux3_klein.make_cases [--new-practice]    the cases; a Modal CPU sandbox counts the tokens
+  python -m targets.flux3_klein.make_cases table               the table of the kinds, for README.md
 
 A kind is one image size with one text length. The text length is the number of tokens after the text encoder has
 padded the prompt to a multiple of 80. So each prompt is fitted with the model's own tokenizer.
@@ -14,7 +15,7 @@ texture and flat color.
 import json
 import secrets
 
-from harness.cases import Case
+from harness.cases import GROUPS, Case
 from targets.shared import command
 
 PAD = 80  # the text encoder pads the tokens of a prompt to a multiple of this
@@ -117,10 +118,10 @@ def versions(subject: int, tokens: int) -> list[str]:
     return [base] + [base + ". " + " ".join(sentences[:count]) for count in range(1, tokens // 8 + 1)]
 
 
-def draw(count_tokens) -> list[Case]:
-    """A practice case and a hidden case for each kind. ``count_tokens`` gives the token count of each prompt."""
+def draw(count_tokens, groups=GROUPS) -> list[Case]:
+    """A case of each kind in each of ``groups``. ``count_tokens`` gives the token count of each prompt."""
     drawn = [(group, kind, versions((index + (group == "hidden")) % 4, kind[3]))
-             for index, kind in enumerate(KINDS) for group in ("practice", "hidden")]
+             for index, kind in enumerate(KINDS) for group in groups]
     counts = iter(count_tokens([text for _, _, texts in drawn for text in texts]))
     cases = []
     for group, (kind, width, height, tokens, _), texts in drawn:
@@ -148,7 +149,7 @@ def table() -> str:
 
 
 def main(argv: list[str] | None = None) -> None:
-    command.main("flux3_klein", lambda: draw(count_in_sandbox), table(), argv)
+    command.main("flux3_klein", lambda groups: draw(count_in_sandbox, groups), table(), argv)
 
 
 if __name__ == "__main__":

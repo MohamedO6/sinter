@@ -17,7 +17,7 @@ A target is one model, in the folder `targets/<name>/`. The harness finds every 
 A target that runs on a GPU adds:
 
 - `runtime.json`: the GPU, the pinned packages, the weight files of a run and the kernel tools (`kernel_tools`: compilers and packages that the image installs after the pinned packages, without changing any of their versions; see `knowledge/kernels/tools.md`).
-- `make_cases.py`: writes `cases/practice.json` and the hidden cases in the store. `targets/shared/make_cases.py` does it for a language model.
+- `make_cases.py`: puts the hidden cases in the store, one of each kind of `cases/practice.json`, which it keeps; it draws the practice cases only when the file is missing or with `--new-practice` (`targets/shared/command.py`). `targets/shared/make_cases.py` does it for a language model.
 - `README.md`: the source of the code, the licenses of the code and the weights, and the table of the kinds.
 
 ## What a target provides
