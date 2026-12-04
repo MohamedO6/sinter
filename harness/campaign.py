@@ -283,19 +283,14 @@ class Campaign:
     # The agent's commands. Each returns the text that the agent sees, and an exit code.
 
     def evaluate(self, what: str, candidate: Path, work: Path, **fields) -> tuple[str, dict, dict]:
-        """Runs one evaluation. The first one on a best also profiles that best on every kind."""
+        """Runs one evaluation."""
         out = f"{what}/{self.state['target']}/{new_id()}"
-        best, commit = workspace.export(self.workspace, self.state["best"], work / "best"), self.state["best"]
-        stale = self.state.get("profile_commit") != commit
+        best = workspace.export(self.workspace, self.state["best"], work / "best")
         run = self.paid(evaluation_job(self.state["target"], self.runner.gpu, out, best, candidate, self.option,
-                                       self.workload,
-                                       **fields | ({"profile_kinds": "best"} if stale else {})))
+                                       self.workload, **fields))
         test = out.rsplit("/", 1)[1]
         self.evaluated = out
         self.notes.append(f"Test {test}. `.harness/bin/kb test {test}` shows this answer again.")
-        if stale and self.adopt_profiles(f"{out}/profiles/best", commit):
-            self.notes.append("This test profiled the current best on every kind: .harness/profiles/ holds the new "
-                              "profiles.")
         return out, read_result(self.runner.store, out), run
 
     def failure(self, out: str, arm: dict) -> str:
@@ -917,7 +912,7 @@ class Campaign:
             whose = f"the current best, commit {commit[:12]}"
         else:
             whose = ((f"commit {commit[:12]}, a best before the current one" if commit else "an earlier best")
-                     + ". The next test or checkpoint profiles the current best on every kind and replaces them")
+                     + ". The next session profiles the current best on every kind and replaces them")
         (first, profile), = list(profiles.items())[:1]
         return (f"One {self.output} of the practice prompt of each kind, under the profiler, which slows it. The "
                 f"profiles are of {whose}.\n\n{kinds_table(profiles)}\n\nKind {first}:\n{summary(profile)}\n\n"
@@ -1004,8 +999,8 @@ class Campaign:
         self.scratch_paid = self.state.get("scratch_dollars", 0.0)  # what scratch runs had cost before this iteration
         shutil.rmtree(self.workspace / workspace.PRIVATE / "scratch", ignore_errors=True)
         (self.workspace / strategy.FILE).unlink(missing_ok=True)  # git ignores it, so a reset leaves it
-        started = self.started = time.time()  # the time of the iteration includes the first profile of the best
-        if not self.state["profile"]:
+        started = self.started = time.time()  # the time of the iteration includes the profile of the best
+        if self.state.get("profile_commit") != self.state["best"]:
             self.profile_best()
         self.write_profiles()
         records = [record for record in attempts(self.store, self.state["target"])

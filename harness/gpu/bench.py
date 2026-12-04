@@ -35,8 +35,8 @@ from harness.cases import Case
 from harness.checks import rule_b
 from harness.compare import Limits, within
 from harness.gpu.arm import Arm
-from harness.gpu.evaluate import (DEFAULTS, difference, loop_check, original_key, read_ahead, run_case, state_key,
-                                  step_checks)
+from harness.gpu.evaluate import (DEFAULTS, Stored, difference, loop_check, original_key, read_ahead, run_case,
+                                  state_key, step_checks)
 from harness.gpu.worker import handle
 from harness.store import LocalStore
 
@@ -141,9 +141,11 @@ def check(arm, case: Case, steps: int | str = "all", made: np.ndarray | None = N
     """The step check of ``steps`` steps ("all" or a number drawn at random) and the decode check of a case, as a
     test runs them. With ``made``, an output of the arm, also the loop check and the backstop. ``fails`` lists the
     parts of rule B that fail (``harness.checks.rule_b``)."""
-    found = step_checks(arm, case, original(case), steps, secrets.randbits(63), job(), store())
+    states = Stored(store(), job()["originals"])
+    found = step_checks(arm, case, original(case), steps, secrets.randbits(63), job(), states)
     diffs = []
     if made is not None and "error" not in found:
-        found |= loop_check(arm, case, made, found["steps"], job(), store())
+        found |= loop_check(arm, case, made, found["steps"], job(), states)
         diffs = [difference(job(), made, original(case))]
+    states.close()
     return found | {"fails": rule_b(found, diffs, limits())}

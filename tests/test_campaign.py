@@ -120,7 +120,7 @@ def kept_edit(campaign: Campaign, tmp_path, kind: str, lose_profile: bool = Fals
     return modes
 
 
-def test_a_kept_change_keeps_its_cache_and_the_next_test_profiles_it_on_every_kind(campaign, tmp_path):
+def test_a_kept_change_keeps_its_cache_and_the_next_session_profiles_it_on_every_kind(campaign, tmp_path):
     assert kept_edit(campaign, tmp_path, "2") == ["profile", "evaluate"]  # the one profile job is of the first best
     state, store = campaign.state, campaign.store
     assert state["profile_commit"] == state["base"] != state["best"]
@@ -129,15 +129,13 @@ def test_a_kept_change_keeps_its_cache_and_the_next_test_profiles_it_on_every_ki
     assert {result["job"]["mode"]: result["job"].get("campaign") for result in results} == \
         {"originals": None, "profile": "fake-1", "evaluate": "fake-1"}
     text = campaign.answer({"command": "profile", "arguments": []})[0]
-    assert "a best before the current one" in text and "replaces them" in text
+    assert "a best before the current one" in text and "The next session profiles the current best" in text
     jobs, run = [], campaign.runner.run
     campaign.runner.run = lambda given: jobs.extend(given) or run(given)
     for _ in range(2):
-        with scratch() as work:
-            best = workspace.export(campaign.workspace, state["best"], Path(work) / "candidate")
-            campaign.evaluate("checks", best, Path(work), groups=["practice"], kinds=["1"], practice_repeats=2)
-    assert [job.get("profile_kinds") for job in jobs] == ["best", None]  # only the first test on a best profiles it
-    assert state["profile_commit"] == state["best"] and state["profile"].startswith("checks/fake/")
+        campaign.iteration(arguments=[sys.executable, "-c", "print('{}')"])
+    assert [job["mode"] for job in jobs] == ["profile"]  # only the first session on a best profiles it
+    assert state["profile_commit"] == state["best"] and state["profile"].startswith("profiles/fake/")
     text = campaign.answer({"command": "profile", "arguments": []})[0]
     assert f"the current best, commit {state['best'][:12]}" in text and "Kind 1:" in text
     assert text.splitlines()[4].split()[:2] == ["2", "128x64"]

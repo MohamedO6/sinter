@@ -54,7 +54,7 @@ def test_the_report_of_a_campaign_that_is_running(campaign, tmp_path):
     assert section(text, "PROBLEMS") == ["PROBLEMS 0 sessions with an error, 0 harness errors"]
     # Every run of the campaign is found by the campaign that its job names: the first profile, the three tests and
     # the profile reused from the kept test, which is a copy and not a run.
-    assert sorted(run["where"] for run in loaded["runs"]) == ["attempts"] * 5 + ["profiles"]
+    assert sorted(run["where"] for run in loaded["runs"]) == ["attempts"] * 5 + ["profiles"] * 2  # the first best, and the kept one
 
 
 def test_report_and_status_of_a_running_campaign_count_up_to_its_last_save(campaign, tmp_path, capsys):

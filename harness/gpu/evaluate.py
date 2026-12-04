@@ -33,10 +33,6 @@ A job is a JSON object, and the file holds one job or a list of jobs:
   profile          a kind (evaluate). After the last whole practice output and before any hidden case, each arm
                    makes one more output of the practice case of this kind, under the profiler. That output is not
                    timed and not compared. The profiles go to the store as ``profiles/<arm>.json``.
-  profile_kinds    an arm (evaluate). After the load and before any case, this arm makes one output of the practice
-                   case of every kind under the profiler, after a warm-up of its shape. The outputs are not timed and
-                   not compared. The profiles go to the store as ``profiles/<arm>/<kind>.json``. A profile job does
-                   the same for its one arm, and also writes the trace of the first kind.
   repeats          how many times each case runs (originals). For a target with single steps, an originals run
                    also chains the single steps of each case once, stores the state before each step and the final
                    state, and compares the decode of the final state with the original output.
@@ -87,9 +83,10 @@ import secrets
 import sys
 import tarfile
 import tempfile
+import threading
 import time
 import traceback
-from collections import defaultdict
+from collections import defaultdict, deque
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, nullcontext
 from dataclasses import asdict
@@ -108,7 +105,7 @@ from harness.checks import rule_b
 from harness.verdict import Rule, early_stop, judge, outcomes, pool, with_shares
 
 DEFAULTS = {"groups": ["practice", "hidden"], "kinds": None, "practice_repeats": 1, "save_images": ["candidate"],
-            "short_warmup": [], "stop": None, "quick": [], "profile": None, "profile_kinds": None, "repeats": 2, "passes": 1,
+            "short_warmup": [], "stop": None, "quick": [], "profile": None, "repeats": 2, "passes": 1,
             "load_timeout_s": 600,
             "generate_timeout_s": 300, "release_memory": False, "caches": {}, "checks": None, "pooled": [],
             "first_look": 1}
@@ -123,6 +120,7 @@ CACHE_LIMIT = 256 * 2**20  # a larger cache is not stored
 
 SPENT = defaultdict(float)  # the wall time of each part of the job that runs now; result.json holds it
 THREADS = 8  # for reads and writes of the store
+STATE_BYTES = 2 * 2**30  # the stored states that the single-step checks hold in memory at most
 READERS, PART = 16, 1 << 30  # the threads that read the weights ahead, and the bytes of one part of a file
 
 
@@ -358,14 +356,121 @@ def step_error(given: np.ndarray, original: np.ndarray, made: np.ndarray) -> dic
             "bias": float(abs(np.mean(miss)) / rms) if rms else 0.0}
 
 
-def step_checks(arm: Arm, case: Case, original: np.ndarray, wanted: int | str, seed: int, job: dict, store) -> dict:
+class Stored:
+    """The states that the originals run stored for the cases of a job, read from the store by a pool of threads.
+
+    Each state is read once. The reads start when the object is made, in the order of ``cases``, so that they run
+    while the arms load and make their outputs. The states that are read or being read take at most ``budget`` bytes.
+    Each of the ``users`` (the arms with checks) calls ``release`` for a case once it needs no more checks of it; the
+    last call frees its states and makes room for the next. A state that a check needs and that is not read yet is
+    read at once, and a case that is not in ``cases`` is read when it is first asked for."""
+
+    def __init__(self, store, prefix: str, cases: list[Case] = (), users: int = 1, budget: int = STATE_BYTES):
+        self.store, self.prefix, self.users, self.budget = store, prefix, users, budget
+        self.pool, self.lock = ThreadPoolExecutor(THREADS), threading.RLock()  # a read that ends at once calls back
+        self.cases, self.order, self.found = {case.id: case for case in cases}, [case.id for case in cases], {}
+        self.waiting = deque()  # the states to read, as (case id, index)
+        self.states = {}  # (case id, index): the future of the array
+        self.released, self.releases, self.firsts = set(), defaultdict(int), set()  # firsts: kept after release
+        self.held, self.reading, self.size = 0, 0, 0  # the bytes held, the reads running, the largest state
+        self.queued = 0  # the cases at the start of the order whose states are queued
+        self.chains = {case.id: self.pool.submit(self.chain, case) for case in cases}
+
+    def chain(self, case: Case) -> int | None:
+        """The number of steps of ``case`` that the originals run stored, or None when it stored no states. Queues
+        the reads of its states."""
+        key = state_key(self.prefix, case, "chain")
+        steps = json.loads(self.store.get(key))["steps"] if self.store.exists(key) else None
+        with self.lock:
+            self.found[case.id] = steps
+            while self.queued < len(self.order) and self.order[self.queued] in self.found:  # in the order of cases
+                case_id = self.order[self.queued]
+                if self.found[case_id] is not None and case_id not in self.released:
+                    self.waiting.extend((case_id, index) for index in range(self.found[case_id] + 1))
+                self.queued += 1
+            self.fill()
+        return steps
+
+    def read(self, case_id: str, index: int) -> np.ndarray:
+        return np.load(io.BytesIO(self.store.get(state_key(self.prefix, self.cases[case_id], index))))
+
+    def start(self, case_id: str, index: int) -> None:
+        """Starts the read of one state. The caller holds the lock."""
+        self.reading += 1
+        future = self.states[case_id, index] = self.pool.submit(self.read, case_id, index)
+        future.add_done_callback(lambda future: self.done(case_id, index, future))
+
+    def done(self, case_id: str, index: int, future) -> None:
+        with self.lock:
+            self.reading -= 1
+            if not future.cancelled() and future.exception() is None:
+                self.size = max(self.size, future.result().nbytes)
+                if self.needed(case_id, index):
+                    self.held += future.result().nbytes
+                else:  # its case was released while it was read
+                    self.states.pop((case_id, index), None)
+            self.fill()
+
+    def needed(self, case_id: str, index: int) -> bool:
+        return case_id not in self.released or (index == 0 and case_id in self.firsts)
+
+    def fill(self) -> None:
+        """Starts the reads that the budget allows: one at a time until the size of a state is known. The caller
+        holds the lock."""
+        while self.waiting and ((not self.held and not self.reading)
+                                or (self.size and self.held + (self.reading + 1) * self.size <= self.budget)):
+            self.start(*self.waiting.popleft())
+
+    def steps(self, case: Case) -> int | None:
+        if case.id not in self.chains:
+            self.cases[case.id] = case
+            self.chains[case.id] = self.pool.submit(self.chain, case)
+        with spent("states"):
+            return self.chains[case.id].result()
+
+    def state(self, case: Case, index: int) -> np.ndarray:
+        """The original's state before step ``index`` of ``case``; the index that equals the number of steps is the
+        final state."""
+        self.steps(case)
+        with self.lock:
+            if (case.id, index) not in self.states:
+                if (case.id, index) in self.waiting:
+                    self.waiting.remove((case.id, index))
+                self.start(case.id, index)
+        with spent("states"):
+            return self.states[case.id, index].result()
+
+    def release(self, case: Case, checked: bool = True) -> None:
+        """Frees the states of ``case``, but its first when it was ``checked``, as a loop check starts from it, and
+        drops its reads that have not started."""
+        self.releases[case.id] += 1
+        if checked:
+            self.firsts.add(case.id)
+        if self.releases[case.id] < self.users:
+            return
+        with self.lock:
+            self.released.add(case.id)
+            self.waiting = deque(item for item in self.waiting if item[0] != case.id)
+            for (case_id, index), future in list(self.states.items()):
+                if case_id == case.id and not self.needed(case_id, index) and future.done():
+                    del self.states[case_id, index]
+                    if future.exception() is None:
+                        self.held -= future.result().nbytes
+            self.fill()
+
+    def close(self) -> None:
+        self.pool.shutdown(wait=False, cancel_futures=True)
+        self.states.clear()
+
+
+def step_checks(arm: Arm, case: Case, original: np.ndarray, wanted: int | str, seed: int, job: dict,
+                states: Stored) -> dict:
     """The step check of ``wanted`` steps and the decode check of one case in one arm. ``original`` is the original
     output. The fields are described in the docstring of the module, under ``checks``."""
-    stored = lambda index: np.load(io.BytesIO(store.get(state_key(job["originals"], case, index))))
-    made = {"case": case.id}
-    if not store.exists(state_key(job["originals"], case, "chain")):
+    stored = lambda index: states.state(case, index)
+    made, steps = {"case": case.id}, states.steps(case)
+    if steps is None:
         return made | {"error": "the originals run stored no states of this case"}
-    steps = json.loads(store.get(state_key(job["originals"], case, "chain")))["steps"]
     offered = step_count(arm, case, job)
     made |= {"steps": steps} | ({"arm_steps": offered} if offered != steps else {})
     if not offered:
@@ -388,10 +493,10 @@ def step_checks(arm: Arm, case: Case, original: np.ndarray, wanted: int | str, s
     return made | {"decode": difference(job, decoded, original)}
 
 
-def loop_check(arm: Arm, case: Case, output: np.ndarray, steps: int, job: dict, store) -> dict:
+def loop_check(arm: Arm, case: Case, output: np.ndarray, steps: int, job: dict, states: Stored) -> dict:
     """The loop check of one case in one arm: ``output``, the arm's own output, against the decode of the chain of its
     own single steps from the original's first state."""
-    state, error = np.load(io.BytesIO(store.get(state_key(job["originals"], case, 0)))), None
+    state, error = states.state(case, 0), None
     for index in range(steps):
         state, error = ask(arm, {"op": "step", "case": asdict(case), "index": index}, job, state)
         if error:
@@ -633,7 +738,7 @@ def cost(costs: dict, kind: str, part: str):
 
 
 def late_checks(arms: list[Arm], checked: dict, pending: list, held: dict, limits: Limits | None, runs: dict,
-                cases: dict[str, Case], originals: dict, seed: int, job: dict, store, late: bool) -> None:
+                cases: dict[str, Case], originals: dict, seed: int, job: dict, states: Stored, late: bool) -> None:
     """The checks that run after the last output: the step and decode checks that the stop rule did not need, then
     the loop checks. They are untimed, and a crash in them fails no output.
 
@@ -644,8 +749,9 @@ def late_checks(arms: list[Arm], checked: dict, pending: list, held: dict, limit
     checks = CHECKS | job["checks"]
     for arm, case in pending:
         if arm.status == "ok" and not arm.ended:
-            record = step_checks(arm, case, originals[case.id], checks["steps"], seed, job, store)
+            record = step_checks(arm, case, originals[case.id], checks["steps"], seed, job, states)
             survived(arm, record)
+            states.release(case)
         else:
             record = {"case": case.id, "error": "the arm failed or ended before its checks"}
         checked[arm.name][case.id] = record | ({"late": True} if late else {})
@@ -658,7 +764,7 @@ def late_checks(arms: list[Arm], checked: dict, pending: list, held: dict, limit
         count = len(drawn) if checks["loop_cases"] == "all" else min(checks["loop_cases"], len(drawn))
         for case_id in np.random.default_rng(seed).choice(drawn, count, replace=False).tolist():
             record = checked[arm.name][case_id]
-            record |= loop_check(arm, cases[case_id], held[arm.name, case_id], record["steps"], job, store)
+            record |= loop_check(arm, cases[case_id], held[arm.name, case_id], record["steps"], job, states)
             record |= {"late": True} if late else {}
             if not survived(arm, record):
                 break
@@ -669,27 +775,6 @@ def evaluate(job: dict, store, workdir: Path) -> dict:
     arms = [Arm(name, job["target"], Path(code), workdir, job.get("option", ""))
             for name, code in job["arms"].items()]
     restore_caches(arms, job, store)
-    original = lambda case: np.load(io.BytesIO(store.get(original_key(job["originals"], case))))
-    with spent("load"), ThreadPoolExecutor(len(arms) + THREADS) as pool:
-        loading = [pool.submit(arm.request, {"op": "load"}, job["load_timeout_s"]) for arm in arms]
-        with spent("originals"):  # read while the arms load
-            originals = dict(zip([case.id for case in cases], pool.map(original, cases)))
-        loaded = [future.result() for future in loading]
-    read_weights()
-    runs = {arm.name: [] for arm in arms}
-    warmups = {arm.name: 0.0 for arm in arms}
-    kept = {}  # the outputs to save. They are saved after the last run, so that the saving disturbs no timing.
-    failed_in = {arm.name: None if load else "load" for arm, load in zip(arms, loaded)}
-    kind_errors = {}
-    for arm, load in zip(arms, loaded):
-        if arm.name == job["profile_kinds"] and load:
-            kind_errors = profile_kinds(arm, load, job, store)
-            failed_in[arm.name] = None if arm.status == "ok" else "practice"
-    public_log_bytes, stopped, packed, turns, begun = {}, None, None, {"practice": 0, "hidden": 0}, {}
-    costs = defaultdict(float)  # the wall time of the warm-ups and of the timed outputs of each kind, in both arms
-    rule = Rule(**job["stop"]["rule"]) if job["stop"] else None
-    reload = max((load["seconds"] for load in loaded if load), default=0.0)  # what loading the arms again costs
-    profiles, profile_errors = {}, {}
     practice = [case for case in cases if case.group == "practice" and (not job["stop"] or case.kind in job["quick"])
                 for _ in range(job["practice_repeats"])]  # the cases that run as whole outputs, before any hidden case
     if job["stop"]:  # then kind by kind, the smallest case first; load_cases has put each practice case first
@@ -704,6 +789,25 @@ def evaluate(job: dict, store, workdir: Path) -> dict:
     seed = secrets.randbits(63)
     timed_at = {case.id: position for position, case in enumerate(order)
                 if case.group == "hidden" or position < len(practice)}  # the last timed output of each case
+    by_id = {case.id: case for case in cases}
+    states = Stored(store, job["originals"], [by_id[case_id] for case_id in sorted(timed_at, key=timed_at.get)],
+                    len(checked)) if checked else None  # read while the arms load, in the order of their checks
+    original = lambda case: np.load(io.BytesIO(store.get(original_key(job["originals"], case))))
+    with spent("load"), ThreadPoolExecutor(len(arms) + THREADS) as pool:
+        loading = [pool.submit(arm.request, {"op": "load"}, job["load_timeout_s"]) for arm in arms]
+        with spent("originals"):  # read while the arms load
+            originals = dict(zip([case.id for case in cases], pool.map(original, cases)))
+        loaded = [future.result() for future in loading]
+    read_weights()
+    runs = {arm.name: [] for arm in arms}
+    warmups = {arm.name: 0.0 for arm in arms}
+    kept = {}  # the outputs to save. They are saved after the last run, so that the saving disturbs no timing.
+    failed_in = {arm.name: None if load else "load" for arm, load in zip(arms, loaded)}
+    public_log_bytes, stopped, packed, turns, begun = {}, None, None, {"practice": 0, "hidden": 0}, {}
+    costs = defaultdict(float)  # the wall time of the warm-ups and of the timed outputs of each kind, in both arms
+    rule = Rule(**job["stop"]["rule"]) if job["stop"] else None
+    reload = max((load["seconds"] for load in loaded if load), default=0.0)  # what loading the arms again costs
+    profiles, profile_errors = {}, {}
     outside = lambda arm, case, limits: limits and not all(within(run["diff"], limits) for run in runs[arm.name]
                                                            if run["case"] == case.id)
     wanted = Limits.of(checks["limits"]) if checks and checks.get("limits") else None
@@ -740,11 +844,14 @@ def evaluate(job: dict, store, workdir: Path) -> dict:
                 held[arm.name, case.id] = output
                 if outside(arm, case, stop_limits):  # the stop rule needs the checks of this case now
                     with spent("checks"):
-                        record = step_checks(arm, case, originals[case.id], checks["steps"], seed, job, store)
+                        record = step_checks(arm, case, originals[case.id], checks["steps"], seed, job, states)
+                    states.release(case)
                     ended |= not survived(arm, record)
                     checked[arm.name][case.id] = record | ({"late": True} if public_log_bytes else {})
                 else:
                     pending.append((arm, case))
+            elif arm.name in checked and timed_at[case.id] == position:
+                states.release(case, checked=False)  # its output is within the limits, so it is not checked
         profiled = [c for c in practice if c.kind == job["profile"]][:1] if position == len(practice) - 1 else []
         if profiled and not any(failed_in.values()):
             profiles, profile_errors = profile_arms(arms, profiled[0], job)
@@ -774,7 +881,9 @@ def evaluate(job: dict, store, workdir: Path) -> dict:
     if checks:
         with spent("checks"):
             late_checks(arms, checked, pending, held, wanted or stop_limits, runs, {case.id: case for case in cases},
-                        originals, seed, job, store, late=bool(public_log_bytes))
+                        originals, seed, job, states, late=bool(public_log_bytes))
+    if states:
+        states.close()
     if looks and looks[-1]["outcome"] == "undecided" and not any(failed_in.values()):
         stopped, fresh = time_again(arms, job, cases, runs, originals, kept, begun, costs, failed_in, warmups,
                                     list(checked.get("candidate", {}).values()), looks, workdir, store, packed)
@@ -790,8 +899,6 @@ def evaluate(job: dict, store, workdir: Path) -> dict:
             store.put(f"{job['out']}/profiles/{arm.name}.json", json.dumps(profile, indent=1).encode())
         if arm.name in profile_errors:
             result[arm.name]["profile_error"] = profile_errors[arm.name]
-        if arm.name == job["profile_kinds"] and kind_errors:
-            result[arm.name]["profile_kinds_errors"] = kind_errors
         if arm.name in checked:
             result[arm.name]["checks"] = {"seed": seed, "cases": sorted(checked[arm.name].values(),
                                                                         key=lambda record: timed_at[record["case"]])}
