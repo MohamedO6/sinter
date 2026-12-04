@@ -12,12 +12,9 @@ printed, so no person and no agent has seen the hidden workloads.
 """
 
 import secrets
-import sys
 
-from harness.adapter import TARGETS
-from harness.cases import Case, dumps
-from harness.config import load_env, store_uri
-from harness.store import open_store
+from harness.cases import Case
+from targets.shared import command
 
 Kind = tuple[str, int, int, int, str]
 
@@ -37,18 +34,5 @@ def table(kinds: list[Kind]) -> str:
     return "\n".join(lines)
 
 
-def main(target: str, kinds: list[Kind]) -> None:
-    if sys.argv[1:] == ["table"]:
-        print(table(kinds))
-        return
-    hidden_key = f"targets/{target}/kinds/hidden.json"
-    load_env()
-    store = open_store(store_uri())
-    if store.exists(hidden_key) and sys.argv[1:] != ["again"]:
-        raise SystemExit("The cases exist. The originals belong to them, so they are made once. 'again' draws new "
-                         "seeds, whose originals are made anew.")
-    cases = draw(kinds)
-    practice = TARGETS / target / "cases" / "practice.json"
-    practice.write_text(dumps([case for case in cases if case.group == "practice"]))
-    store.put(hidden_key, dumps([case for case in cases if case.group == "hidden"]).encode())
-    print(f"wrote {practice} and {hidden_key}")
+def main(target: str, kinds: list[Kind], argv: list[str] | None = None) -> None:
+    command.main(target, lambda: draw(kinds), table(kinds), argv, again=True)

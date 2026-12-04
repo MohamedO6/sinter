@@ -15,15 +15,11 @@ change damages: small lettering, thin lines, flat color, gradients, photographic
 
 import json
 import secrets
-import sys
-from pathlib import Path
 
-from harness.cases import Case, dumps
-from harness.config import load_env, store_uri
-from harness.store import open_store
+from harness.cases import Case
+from targets.shared import command
 
 TARGET = "ming_image_02_design"
-HIDDEN_KEY = f"targets/{TARGET}/kinds/hidden.json"
 QUERY = 256  # the learnable query tokens of the caption, before the tokens of the prompt
 PAD = 32  # the transformer pads its caption to a multiple of this
 
@@ -193,20 +189,8 @@ def image_tokens(width: int, height: int) -> int:
     return width // 16 * (height // 16)
 
 
-def main() -> None:
-    if sys.argv[1:] == ["table"]:
-        print(table())
-        return
-    load_env()
-    store = open_store(store_uri())
-    if store.exists(HIDDEN_KEY):
-        raise SystemExit("The cases exist. The original images belong to them, so they are made once.")
-    cases = draw(count_in_sandbox)
-    practice = Path(__file__).parent / "cases" / "practice.json"
-    practice.parent.mkdir(exist_ok=True)
-    practice.write_text(dumps([case for case in cases if case.group == "practice"]))
-    store.put(HIDDEN_KEY, dumps([case for case in cases if case.group == "hidden"]).encode())
-    print(f"wrote {practice} and {HIDDEN_KEY}")
+def main(argv: list[str] | None = None) -> None:
+    command.main(TARGET, lambda: draw(count_in_sandbox), table(), argv)
 
 
 if __name__ == "__main__":

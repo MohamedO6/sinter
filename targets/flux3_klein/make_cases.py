@@ -13,14 +13,10 @@ texture and flat color.
 
 import json
 import secrets
-import sys
-from pathlib import Path
 
-from harness.cases import Case, dumps
-from harness.config import load_env, store_uri
-from harness.store import open_store
+from harness.cases import Case
+from targets.shared import command
 
-HIDDEN_KEY = "targets/flux3_klein/kinds/hidden.json"
 PAD = 80  # the text encoder pads the tokens of a prompt to a multiple of this
 
 # (kind, width, height, text tokens, why the kind is in the set). The shares of posts are from README.md.
@@ -151,19 +147,8 @@ def table() -> str:
     return "\n".join(lines)
 
 
-def main() -> None:
-    if sys.argv[1:] == ["table"]:
-        print(table())
-        return
-    load_env()
-    store = open_store(store_uri())
-    if store.exists(HIDDEN_KEY):
-        raise SystemExit("The cases exist. The original images belong to them, so they are made once.")
-    cases = draw(count_in_sandbox)
-    practice = Path(__file__).parent / "cases" / "practice.json"
-    practice.write_text(dumps([case for case in cases if case.group == "practice"]))
-    store.put(HIDDEN_KEY, dumps([case for case in cases if case.group == "hidden"]).encode())
-    print(f"wrote {practice} and {HIDDEN_KEY}")
+def main(argv: list[str] | None = None) -> None:
+    command.main("flux3_klein", lambda: draw(count_in_sandbox), table(), argv)
 
 
 if __name__ == "__main__":
