@@ -1,0 +1,50 @@
+[
+  {
+    "id": "p01",
+    "prompt": "a cereal box with the words \"PAPER NORTH\" in bold letters, in a rainy street at night. Reflections show the shape of a window that is out of view.",
+    "seed": 460357036,
+    "width": 1024,
+    "height": 1024,
+    "group": "practice",
+    "kind": "1"
+  },
+  {
+    "id": "p02",
+    "prompt": "a close portrait photo of a young woman with freckles, lit by one bare bulb, 85mm lens. The highlights are soft and never clip to pure white.",
+    "seed": 1879367654,
+    "width": 1024,
+    "height": 1024,
+    "batch": 4,
+    "group": "practice",
+    "kind": "2"
+  },
+  {
+    "id": "p03",
+    "prompt": "a macro photo of cracked dry clay, lit by one bare bulb. Tiny specks float in the air and catch the light. Small scratches, dust and fingerprints are visible on every surface. A second, smaller light source adds a thin warm rim on one edge.",
+    "seed": 4030987871,
+    "width": 832,
+    "height": 1216,
+    "group": "practice",
+    "kind": "3"
+  },
+  {
+    "id": "p04",
+    "prompt": "a flat vector illustration of a cactus in a pot on a plain navy blue background, three colors. The palette stays within two neighbouring hues and one accent. The shadows are long and fall toward the lower left corner. The image is finished and detailed, as a careful photographer or illustrator would deliver it. There is no text, no watermark and no border anywhere in the picture. Nothing in the scene moves, and nothing is blurred by motion. The background is a single plain tone with a slow gradient from top to bottom.",
+    "seed": 1411595786,
+    "width": 832,
+    "height": 1216,
+    "batch": 2,
+    "group": "practice",
+    "kind": "4"
+  },
+  {
+    "id": "p05",
+    "prompt": "a cereal box with the words \"ORCHARD LUCKY\" in bold letters, in a market stall. The composition is centered and symmetrical, with wide margins on every side. There is no text, no watermark and no border anywhere in the picture.",
+    "seed": 2255617903,
+    "width": 1344,
+    "height": 768,
+    "batch": 4,
+    "group": "practice",
+    "kind": "5"
+  }
+]
