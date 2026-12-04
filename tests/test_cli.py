@@ -81,6 +81,15 @@ def test_a_campaign_on_another_host_is_put_in_the_store_and_continued_from_it(tm
     state = json.loads(LocalStore(tmp_path / "store").get(f"campaigns/{campaign_id}/state.json"))
     assert state["host"] == "modal-cpu" and state["message"] == "Try it."
 
+    # A cap that a continued campaign is given replaces its own, also on the host.
+    main(["campaign", "--host", "modal-cpu", "--resume", campaign_id, *common, "--gpu-dollars", "5", "--hours", "6",
+          "--max-iterations", "0"])
+    (_, passed, hours, _) = started[-1]
+    assert hours == 6 and passed[-4:] == ["--gpu-dollars", "5.0", "--hours", "6.0"]
+    main(["campaign", "--folder", str(tmp_path / "campaigns" / campaign_id), *passed])  # as on this machine
+    main(["status", "--campaign", campaign_id, "--store", str(tmp_path / "store")])
+    assert "caps: GPU $5.00, agent $2.00, 6 hours" in capsys.readouterr().out
+
 
 def test_calibrate_writes_the_step_limits_of_a_stored_run_and_keeps_the_pixel_limits(tmp_path, capsys, monkeypatch):
     store = LocalStore(tmp_path / "store")

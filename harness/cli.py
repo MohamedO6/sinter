@@ -247,9 +247,16 @@ def cleanup_command(args) -> None:
     print("The volumes are deleted.")
 
 
+CAPS = ("gpu_dollars", "agent_dollars", "hours", "max_failures_in_a_row")
+
+
+def given_caps(args) -> dict:
+    """The caps that the command names. A campaign that continues takes them in place of its own."""
+    return {name: getattr(args, name) for name in CAPS if getattr(args, name) is not None}
+
+
 def new_campaign(args, parent: Path) -> Campaign:
-    caps = {"gpu_dollars": args.gpu_dollars, "agent_dollars": args.agent_dollars, "hours": args.hours,
-            "max_failures_in_a_row": args.max_failures_in_a_row}
+    caps = {name: getattr(args, name) for name in CAPS}
     if not args.target or None in caps.values():
         raise SystemExit("A new campaign needs --target, --gpu-dollars, --agent-dollars, --hours and "
                          "--max-failures-in-a-row.")
@@ -268,6 +275,7 @@ def start_on_host(args) -> None:
         confirm(None, args.yes, "the campaign loop and the agent run in it")
     if args.resume:
         state = stored_state(args, args.resume)
+        state["caps"] |= given_caps(args)
         paid(args, args.gpu, state["caps"])
     else:
         with tempfile.TemporaryDirectory() as parent:
@@ -275,8 +283,9 @@ def start_on_host(args) -> None:
             current.backup()
             state = current.state
     passed = ["--yes"] + (["--local"] if args.local else [])  # the person was asked here; the sandbox has no terminal
+    caps = [(f"--{name.replace('_', '-')}", value) for name, value in given_caps(args).items()] if args.resume else []
     for name, value in (("--store", args.store or store_uri()), ("--model", args.model), ("--max-iterations", args.max_iterations),
-                        ("--message", args.message if args.resume else None)):
+                        ("--message", args.message if args.resume else None), *caps):
         passed += [name, str(value)] if value is not None else []
     sandbox = hosts.HOSTS[args.host](state["id"], passed, state["caps"]["hours"], state["target"])
     print(f"campaign {state['id']} runs in the sandbox {sandbox}. This machine can go offline.")
@@ -292,14 +301,16 @@ def campaign(args) -> None:
         state = stored_state(args, args.resume)
         if (CAMPAIGNS / args.resume).exists():
             raise SystemExit(f"{CAMPAIGNS / args.resume} exists. Continue it with --folder.")
-        paid(args, args.gpu, state["caps"])
+        paid(args, args.gpu, state["caps"] | given_caps(args))
         current = Campaign.restore(CAMPAIGNS / args.resume, runner(args))
     else:
         current = Campaign(args.folder, runner(args)) if args.folder else new_campaign(args, CAMPAIGNS)
         if args.folder:
-            paid(args, current.runner.gpu, current.state["caps"])
-    if (args.folder or args.resume) and args.message is not None:
-        current.state["message"] = args.message
+            paid(args, current.runner.gpu, current.state["caps"] | given_caps(args))
+    if args.folder or args.resume:
+        current.state["caps"] |= given_caps(args)
+        if args.message is not None:
+            current.state["message"] = args.message
         current.save()
     print(f"campaign {current.state['id']} in {current.folder}", flush=True)
     reason = current.run(args.model, args.max_iterations)
@@ -414,6 +425,7 @@ def main(argv: list[str] | None = None) -> None:
     sub.add_argument("--resume", metavar="ID", help="continue this campaign from the store, in a new folder")
     sub.add_argument("--start-from", metavar="BRANCH", help="a branch of this repository that export made, for "
                      "example campaign/<id>: the new campaign starts from its kept commits")
+    # With --folder or --resume, a cap that is given replaces the campaign's own.
     sub.add_argument("--gpu-dollars", type=float, help="cap on the GPU cost, the final measurement included; 0 allows only runs that cost nothing")
     sub.add_argument("--agent-dollars", type=float, help="cap on the cost of the agent, as Claude Code reports it")
     sub.add_argument("--hours", type=float, help="cap on the wall time")
