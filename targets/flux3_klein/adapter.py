@@ -15,6 +15,7 @@ starting from ``start``. A state crosses to the harness as a float32 array of to
 import os
 import sys
 import time
+from contextlib import contextmanager
 from pathlib import Path
 
 import numpy as np
@@ -26,6 +27,29 @@ MODEL, STEPS = "distilled", 16
 WARM_STEPS = 2  # the first step records what a shape needs, and the second step uses it
 WEIGHTS_ENV = "WEIGHTS_DIR"  # the folder that holds flux-3-image-klein/
 WATCHED = (("text_encode", "text_encoder", "encode"), ("decode", "autoencoder", "decode"))
+
+
+@contextmanager
+def no_fill_of_copies(torch):
+    """transformers 5.8.1, at the end of ``from_pretrained``, fills a float32 copy of each bf16 linear weight of the
+    text encoder with random numbers and drops the copy (``PreTrainedModel._init_weights``): 10 to 16 s of a load that
+    change no weight. Inside this, its ``normal_`` fills parameters only, so a weight that the checkpoint lacks is
+    still filled. Only the global random state after the load differs, and no output reads it."""
+    try:
+        from transformers import initialization
+    except ImportError:
+        yield
+        return
+    fill = initialization.normal_
+
+    def normal_(tensor, *args, **kwargs):
+        return fill(tensor, *args, **kwargs) if isinstance(tensor, torch.nn.Parameter) else tensor
+
+    initialization.normal_ = normal_
+    try:
+        yield
+    finally:
+        initialization.normal_ = fill
 
 
 def size(case: Case) -> tuple[int, int]:
@@ -48,7 +72,8 @@ class Target(Base):
         self.torch = torch
         root = Path(os.environ[WEIGHTS_ENV]) / "flux-3-image-klein"
         dits = {MODEL: str(root / "variants" / "fp8r")}
-        self.pipeline = Pipeline(dits, str(root / "text_encoder"), str(root / "ae.safetensors"))
+        with no_fill_of_copies(torch):
+            self.pipeline = Pipeline(dits, str(root / "text_encoder"), str(root / "ae.safetensors"))
         self.spans, self.total = {}, 0.0
         for stage, owner, method in WATCHED:
             self._watch(stage, getattr(self.pipeline, owner, None), method)
