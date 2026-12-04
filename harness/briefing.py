@@ -274,8 +274,9 @@ def kinds(target: str, workload: str = DEFAULT) -> str:
     cases, share, about = practice_cases(target, workload), shares(target, workload), definition(target, workload)
     names = " x ".join(dict.fromkeys(name for case in cases for name in case.params)) or "size"
     width = max(len(names), *(len(case.label) for case in cases)) + 2
-    batch = (" `batch` is the number of images of one call, which a case makes with the seeds after its own; its time "
-             "is the time of the call." if any("batch" in case.params for case in cases) else "")
+    output = load_target(target).output
+    batch = (f" `batch` is the number of {output}s of one call, which a case makes with the seeds after its own; its "
+             "time is the time of the call." if output == "image" and any("batch" in c.params for c in cases) else "")
     told = f": {about['about'].rstrip('.')}" if about.get("about") else ""
     lines = [f"A kind is {load_target(target).kind}. The full stage of a test runs every kind. This campaign is for "
              f"the workload {workload!r}{told}. A kind counts in the gain by its share of the requests.{batch}", "",
