@@ -40,4 +40,4 @@ Add a folder under `targets/`. See [Add a target](docs/add-a-target.md) and the 
 
 ## Docs
 
-[How it works](docs/how-it-works.md) · [Commands](docs/commands.md) · [Modal and the store](docs/modal-and-store.md) · [Add a target](docs/add-a-target.md) · [Layout](docs/layout.md) · [Features](FEATURES.md)
+[How it works](docs/how-it-works.md) · [Commands](docs/commands.md) · [Modal and the store](docs/modal-and-store.md) · [Add a target](docs/add-a-target.md) · [Layout](docs/layout.md) · [Model licences](docs/model-licences.md) · [Security](docs/security.md) · [Glossary](docs/glossary.md) · [Features](FEATURES.md)

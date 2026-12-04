@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Security vulnerability
+    url: https://github.com/lucasliao0403/sinter/security/advisories/new
+    about: Report it privately, not in an issue.

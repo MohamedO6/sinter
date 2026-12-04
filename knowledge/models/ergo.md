@@ -10,7 +10,7 @@ Sources read 2026-11-28 to 2026-12-02. Code facts are from the starting code in 
 ## Model
 
 - Made by Amazon. A mixture of experts with 1.1T parameters, 55B of them active per token, and a context of 1M tokens, for software engineering and agentic work. [card](https://huggingface.co/Amazon-FMR/Ergo)
-- Released in MXFP4 (626 GB), MXFP8 (1.17 TB) and BF16 (2.22 TB), under the Amazon Ergo Open Weight License. The Hub repository is not gated. [card](https://huggingface.co/Amazon-FMR/Ergo)
+- Released in MXFP4 (626 GB), MXFP8 (1.17 TB) and BF16 (2.22 TB), under the Amazon Ergo Open-Weights License. The Hub repository is not gated. [card](https://huggingface.co/Amazon-FMR/Ergo)
 - The card gives over 400 output tokens per second on Amazon Bedrock. [card](https://huggingface.co/Amazon-FMR/Ergo)
 - 64 layers, hidden size 8,192, 64 query heads and 8 key-value heads of 128 dimensions, a vocabulary of 262,144 tokens, RMS norm epsilon 1e-12, rotary base 1e6. [config](https://huggingface.co/Amazon-FMR/Ergo/blob/5700ec7df58ec686f71aff5705e640c03aa530f9/config.json)
 - Layer 0 is dense, with an MLP of 32,768. Each other layer has 256 routed experts of 4,096, 8 per token, chosen by sigmoid scores plus a bias, weighted by the scores scaled by 2.83, and a shared expert of 8,192. The MLPs use the square of ReLU. [config](https://huggingface.co/Amazon-FMR/Ergo/blob/5700ec7df58ec686f71aff5705e640c03aa530f9/config.json) [transformers](https://github.com/huggingface/transformers/tree/v5.25.0/src/transformers/models/ergo)
