@@ -67,3 +67,9 @@ def test_practice_cases_that_are_not_the_kinds_of_the_workload_stop_it(targets):
     (targets / "fake" / "workloads" / "busy.json").write_text(json.dumps({"kinds": [KINDS[0] | {"share": 0}]}))
     with pytest.raises(SystemExit, match="share above 0"):
         workload.shares("fake", "busy")
+
+
+def test_a_workload_with_no_practice_cases_stops_with_a_message(targets):
+    (targets / "fake" / "cases" / "busy" / "practice.json").unlink()
+    with pytest.raises(SystemExit, match="not one case of each"):
+        workload.check("fake", "busy")

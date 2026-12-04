@@ -1,14 +1,14 @@
 """Puts one hidden case for each kind of input in the store. The practice cases in cases/practice.json are kept; it
 draws them too when the file is missing or with --new-practice. See `targets/shared/command.py`.
 
-  python -m targets.flux3_klein.make_cases [--new-practice] [--yes]
-      the cases. A paid Modal CPU sandbox counts the tokens; it asks first, unless given --yes.
+  python -m targets.flux3_klein.make_cases [--workload <name>] [--new-practice] [--yes]
+      the cases of a workload. A paid Modal CPU sandbox counts the tokens; it asks first, unless given --yes.
   python -m targets.flux3_klein.make_cases table
       the table of the kinds, for README.md
 
-The kinds are those of the default workload, in `workloads/default.json`. A kind is one image size with one text
-length. The text length is the number of tokens after the text encoder has padded the prompt to a multiple of 80. So
-each prompt is fitted with the model's own tokenizer.
+The kinds are those of a workload, in `workloads/<name>.json`. A kind is one image size with one text length, and as
+many images per call as its ``batch``, 1 when it has none. The text length is the number of tokens after the text
+encoder has padded the prompt to a multiple of 80. So each prompt is fitted with the model's own tokenizer.
 
 The cases are drawn at random, and the hidden ones are never printed. So no person and no agent has seen them.
 The prompts do not need to be good. They need to differ in what a lossy change damages: lettering, faces, fine
@@ -108,7 +108,7 @@ def draw(count_tokens, groups=GROUPS, workload: str = DEFAULT) -> list[Case]:
         if not fits:
             raise SystemExit(f"No prompt of kind {kind['kind']} has {kind['text_tokens']} tokens. Run it again.")
         cases.append(Case(f"{group[0]}{int(kind['kind']):02d}", secrets.choice(fits), secrets.randbelow(2**32), group,
-                          kind["kind"], {"width": kind["width"], "height": kind["height"]}))
+                          kind["kind"], {name: kind[name] for name in ("width", "height", "batch") if name in kind}))
     return cases
 
 
@@ -128,8 +128,8 @@ def table(workload: str = DEFAULT) -> str:
 
 
 def main(argv: list[str] | None = None) -> None:
-    command.main("flux3_klein", lambda groups: draw(count_in_sandbox, groups), table(), argv,
-                 modal="a sandbox counts the tokens of the prompts")
+    command.main("flux3_klein", lambda groups, workload: draw(count_in_sandbox, groups, workload), table(), argv,
+                 modal="a sandbox counts the tokens of the prompts", workloads=True)
 
 
 if __name__ == "__main__":

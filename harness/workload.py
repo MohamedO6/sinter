@@ -72,6 +72,7 @@ def shares(target: str, workload: str = DEFAULT) -> dict[str, float]:
 def check(target: str, workload: str = DEFAULT) -> None:
     """Stops unless the practice cases of a workload are one case of each of its kinds."""
     kinds = sorted(shares(target, workload))
-    if sorted(case.kind for case in practice_cases(target, workload)) != kinds:
+    path = cases_folder(target, workload) / "practice.json"
+    if not path.is_file() or sorted(case.kind for case in practice_cases(target, workload)) != kinds:
         raise SystemExit(f"The practice cases of workload {workload!r} of {target} are not one case of each of its "
                          "kinds. Its make_cases.py draws them.")
