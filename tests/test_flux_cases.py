@@ -1,6 +1,7 @@
 from pathlib import Path
 
-from targets.flux3_klein.make_cases import KINDS, PAD, draw, table
+from harness.workload import definition
+from targets.flux3_klein.make_cases import PAD, draw, table
 
 
 def words(prompts: list[str]) -> list[int]:
@@ -9,9 +10,9 @@ def words(prompts: list[str]) -> list[int]:
 
 
 def test_each_kind_gets_a_practice_and_a_hidden_case_of_its_size_and_text_length():
-    cases = draw(words)
-    assert len(KINDS) == 24 and len({case.id for case in cases}) == len(cases) == 48
-    for kind, width, height, tokens, _ in KINDS:
+    cases, kinds = draw(words), definition("flux3_klein")["kinds"]
+    assert len(kinds) == 24 and len({case.id for case in cases}) == len(cases) == 48
+    for kind, width, height, tokens in [(k["kind"], k["width"], k["height"], k["text_tokens"]) for k in kinds]:
         practice, hidden = [case for case in cases if case.kind == kind]
         assert (practice.group, hidden.group) == ("practice", "hidden") and practice.prompt != hidden.prompt
         for case in (practice, hidden):
