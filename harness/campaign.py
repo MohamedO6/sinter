@@ -975,23 +975,14 @@ class Campaign:
             self.state.setdefault("strategy_sessions", []).append(self.state["iterations"])
             # A strategy session is no evaluation. One that failed with no list, for example at a usage limit, runs
             # again after the wait.
-            if report.get("is_error") and not stored:
-                if not unstarted:
-                    print(f"the strategy session failed: {str(report.get('result'))[:200]}; waiting {RETRY_S} s",
-                          flush=True)
-                    time.sleep(RETRY_S)
-            else:
+            lost = bool(report.get("is_error")) and not stored
+            if not lost:
                 self.state["strategy_due"] = False
         else:
             self.keep_unfinished()
             lost = bool(report.get("is_error")) and not self.tests
-            if lost:
-                # The session failed before it ran a test, for example at a usage limit. It is no failure of a
-                # change. The wait counts toward the time limit, so the campaign still ends.
-                if not unstarted:
-                    print(f"the session failed: {str(report.get('result'))[:200]}; waiting {RETRY_S} s", flush=True)
-                    time.sleep(RETRY_S)
-            elif not self.kept:
+            # A session that failed before it ran a test, for example at a usage limit, is no failure of a change.
+            if not lost and not self.kept:
                 self.failed()  # a session with no kept test counts as one evaluation with no kept change
             self.end_step(lost)
         workspace.reset(self.workspace, self.state["best"])
@@ -999,7 +990,7 @@ class Campaign:
         self.started = None
         self.backup()
         return report | {"seconds": time.time() - started, "attempts": [record["id"] for record in self.records],
-                         "unstarted": unstarted}
+                         "unstarted": unstarted, "lost": lost}
 
     def watch(self, process, deadline: float) -> None:
         """Answers the agent's commands until its session ends, or until the deadline."""
@@ -1023,11 +1014,19 @@ class Campaign:
 
     def run(self, model: str | None = None, max_iterations: int | None = None) -> str:
         """Runs iterations until a cap stops the campaign. Returns the reason."""
-        done, self.state["stopped"] = 0, None
+        done, self.state["stopped"], wait = 0, None, False
         while not (reason := self.stop_reason()):
             if max_iterations is not None and done >= max_iterations:
                 reason = f"{max_iterations} iterations are done"
                 break
+            if wait:
+                # The last session failed, for example at a usage limit. The wait comes before the next iteration,
+                # so that a campaign that stops does not wait, and it counts toward the time limit.
+                print(f"the session failed: {str(report.get('result'))[:200]}; waiting {RETRY_S} s", flush=True)
+                time.sleep(RETRY_S)
+                self.state["seconds"] += RETRY_S
+                wait = False
+                continue
             report = self.iteration(model)
             done += 1
             if report["unstarted"]:
@@ -1036,6 +1035,7 @@ class Campaign:
                           f"{model or AGENT_MODEL[backends.DEFAULT]}: {error}. Check the agent's login, or pass "
                           "--model to choose another model")
                 break
+            wait = report["lost"]
             print(f"iteration {self.state['iterations']}: attempts {', '.join(report['attempts']) or 'none'}, "
                   f"best {self.state['best'][:8]}, "
                   f"GPU ${self.state['gpu_dollars']:.2f}, agent ${self.state['agent_dollars']:.2f}", flush=True)
