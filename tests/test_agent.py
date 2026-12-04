@@ -28,6 +28,8 @@ def test_the_session_gets_no_keys_and_no_user_settings(tmp_path, monkeypatch):
     made = claude.settings(tmp_path)
     assert made["sandbox"]["enabled"] and made["sandbox"]["network"]["allowedDomains"] == agent.SHELL_DOMAINS
     assert "*" not in agent.SHELL_DOMAINS and not made["sandbox"]["allowUnsandboxedCommands"]
+    files = claude.settings(tmp_path / "campaign" / "workspace")["sandbox"]["filesystem"]
+    assert str(tmp_path / "campaign") in files["denyRead"] and files["allowRead"] == ["."]  # the shell reads the workspace
     line = claude.command("prompt", tmp_path / "s.json", None, 1.0)
     assert "--restricted" in line and "dontAsk" in line and "--max-turns" not in line
     assert "WebFetch" in line[line.index("--tools") + 1] and "WebFetch" not in line[line.index("--disallowedTools"):]

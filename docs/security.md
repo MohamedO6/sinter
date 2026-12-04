@@ -8,7 +8,7 @@ Set in `harness/backends/claude.py` and `harness/agent.py`:
 
 - Tools: `Bash`, `Read`, `Edit`, `Write`, `Grep`, `Glob`, `WebSearch`, `WebFetch`. No MCP servers, connectors, hooks, subagents or user settings.
 - File tools stay in the workspace (`--restricted`). They are denied the repository, `~/.aws`, `~/.ssh`, `~/.claude`, `~/.claude.json` and `~/.modal.toml`.
-- The shell runs in the Claude Code sandbox: it writes only the workspace, cannot read the home folder, and reaches only the hosts in `SHELL_DOMAINS`. No command runs outside the sandbox.
+- The shell runs in the Claude Code sandbox: it writes only the workspace, cannot read the home folder or the campaign folders outside the workspace, and reaches only the hosts in `SHELL_DOMAINS`. No command runs outside the sandbox.
 - The session gets only the variables in `KEPT` (path, locale, proxy, Claude Code login). Shell commands do not get the login.
 - `--max-budget-usd` and the iteration's deadline bound each session.
 
@@ -35,7 +35,6 @@ Set in `harness/gpu/arm.py`, `harness/gpu/scratch.py` and `harness/runners.py`. 
 
 ## Known gaps
 
-- The agent's shell reads the campaign folder outside its workspace: [#72](https://github.com/lucasliao0403/sinter/issues/72).
 - The agent needs a stronger sandbox: [#27](https://github.com/lucasliao0403/sinter/issues/27).
 - Prompt injection from web pages is possible: the agent reads any page that `WebFetch` reaches.
 
