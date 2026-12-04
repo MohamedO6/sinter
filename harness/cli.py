@@ -10,7 +10,7 @@ from collections import Counter
 from dataclasses import asdict
 from pathlib import Path
 
-from harness import calibration, hosts, report, smoke
+from harness import calibration, cleanup, hosts, report, smoke
 from harness.adapter import TARGETS, load_target, names, option_text, starting_code
 from harness.campaign import Campaign, scratch
 from harness.compare import Limits
@@ -236,6 +236,17 @@ def stop(args) -> None:
     print(f"Continue the campaign with: sinter campaign --host modal-cpu --resume {args.campaign}")
 
 
+def cleanup_command(args) -> None:
+    found = cleanup.unneeded(cleanup.modal_volumes(), open_store(args.store or store_uri()))
+    if not found:
+        return print("No Modal volume of the harness is left to delete.")
+    for name, why in found.items():
+        print(f"{name}: {why}")
+    cleanup.ask("Delete the volumes above?", args.yes)
+    cleanup.remove(list(found))
+    print("The volumes are deleted.")
+
+
 def new_campaign(args, parent: Path) -> Campaign:
     caps = {"gpu_dollars": args.gpu_dollars, "agent_dollars": args.agent_dollars, "hours": args.hours,
             "max_failures_in_a_row": args.max_failures_in_a_row}
@@ -427,6 +438,10 @@ def main(argv: list[str] | None = None) -> None:
                   ("store",))
     sub.add_argument("--campaign", metavar="ID", help="the campaign, read from the store")
     sub.add_argument("--folder", type=folder, help="the folder of the campaign on this machine")
+    sub = command("cleanup", cleanup_command, "delete the Modal volumes of the harness that are no longer needed: "
+                                              "scratch homes of campaigns that are not running, practice originals "
+                                              "of an earlier starting code", ("store",))
+    sub.add_argument("--yes", "-y", action="store_true", help="delete without asking")
     args = parser.parse_args(argv)
     args.function(args)
 
