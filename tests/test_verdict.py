@@ -306,7 +306,8 @@ def test_rule_b_passes_an_image_outside_the_tight_limits_when_its_single_steps_p
 @pytest.mark.parametrize("bad, part", [
     (check(error=0.05), "step"), (check(bias=0.9), "bias"), (check(decode=FAR), "decode"),
     (check(loop=FAR | {"same": False}), "loop"), (check(arm_steps=7), "steps"), (check(error="x") | {"error": "boom"},
-                                                                                 "unchecked"), (None, "unchecked")])
+                                                                                 "unchecked"), (None, "unchecked"),
+    ({"steps": 12, "arm_steps": 11, "error": "IndexError: index 11 is out of bounds"}, "steps")])
 def test_rule_b_fails_a_case_on_any_part_of_it(bad, part):
     made = decide(stepped(("p1", "practice", FAR, bad), ("h1", "hidden", NEAR, None)), STEPS, RULE)
     assert made["correct"] == {"practice": False, "hidden": True} and made["practice"][0]["checks"]["failed"] == [part]
