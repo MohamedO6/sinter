@@ -5,6 +5,7 @@ from conftest import FAST, FEWER_STEPS, edited
 from test_campaign import campaign, scripted  # noqa: F401  (campaign is a fixture)
 
 from harness.adapter import starting_code
+from harness.gpu import bench
 from harness.runners import LocalRunner
 
 CHECK = '''import json, os
@@ -59,3 +60,11 @@ def test_a_campaigns_scratch_run_checks_against_the_originals_of_its_gpu_type(ca
                       f"pathlib.Path('scratch/probe.py').write_text('import os\\n' + {probe!r})\n"
                       f"edit({FAST[0]!r}, {FAST[1]!r})\nout['probe'] = run('.harness/bin/scratch', 'scratch/probe.py')")
     assert "fails [] True" in report["probe"]
+
+
+def test_a_script_reads_the_practice_cases_of_the_workload_of_its_campaign(monkeypatch):
+    monkeypatch.setenv("SCRATCH_TARGET", "fake")
+    monkeypatch.setenv("PRACTICE_ORIGINALS", "originals")
+    assert [case.id for case in bench.cases()] == ["p1", "p2", "p3"] and "workload" not in bench.job()
+    monkeypatch.setenv("SCRATCH_WORKLOAD", "batched")
+    assert [case.id for case in bench.cases([2])] == ["p2b"] and bench.job()["workload"] == "batched"

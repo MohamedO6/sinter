@@ -264,7 +264,8 @@ def new_campaign(args, parent: Path) -> Campaign:
     run_on = runner(args)
     paid(args, run_on.gpu, caps)
     return Campaign.create(parent / f"{args.target}-{new_id()}", args.target, run_on, caps,
-                           message=args.message or "", host=args.host, start=start, option=target_option(args))
+                           message=args.message or "", host=args.host, start=start, option=target_option(args),
+                           workload=workload(args))
 
 
 def start_on_host(args) -> None:
@@ -293,8 +294,9 @@ def start_on_host(args) -> None:
 def campaign(args) -> None:
     if args.host != "laptop":
         return start_on_host(args)
-    if (args.resume or args.folder) and args.option:
-        raise SystemExit("A campaign keeps the options it started with: --option goes only with a new campaign.")
+    if (args.resume or args.folder) and (args.option or args.workload):
+        raise SystemExit("A campaign keeps the options and the workload it started with: --option and --workload go "
+                         "only with a new campaign.")
     if args.resume:
         state = stored_state(args, args.resume)
         if (CAMPAIGNS / args.resume).exists():
@@ -417,7 +419,7 @@ def main(argv: list[str] | None = None) -> None:
     sub.add_argument("--candidate", required=True, type=folder, help="a folder of inference code")
     sub.add_argument("--best", type=folder, help="the folder of the current best; the default is the starting code")
     sub = command("campaign", campaign, "start a campaign of the agent, or continue one",
-                  ("target", "gpu", "local", "store", "option", "yes"), target=False)
+                  ("target", "gpu", "local", "store", "option", "workload", "yes"), target=False)
     sub.add_argument("--host", choices=list(hosts.HOSTS), default="laptop",
                      help="where the campaign loop and the agent run")
     sub.add_argument("--folder", type=folder, help="continue the campaign in this folder")

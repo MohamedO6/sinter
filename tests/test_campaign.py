@@ -732,3 +732,22 @@ def test_a_session_may_spend_what_is_left_of_the_agent_dollars(campaign, monkeyp
     campaign.state["agent_dollars"] = 2.5
     campaign.iteration(arguments=[sys.executable, "-c", "print('{}')"])
     assert caps[0] == campaign.state["caps"]["agent_dollars"] - 2.5
+
+
+def test_a_campaign_of_a_workload_tests_its_kinds_weighs_them_and_keeps_it(tmp_path, capsys):
+    store = LocalStore(tmp_path / "store")
+    runner = LocalRunner(str(store.root), homes=tmp_path / "homes")
+    runner.run([originals_job("fake", "cpu", "originals-run", workload="batched")])
+    made = Campaign.create(tmp_path / "fake-1", "fake", runner, dict(CAPS), workload="batched")
+    report = session(made, tmp_path, FAST, "compute each row once", kind="2")
+    (record,) = attempts(made.store, "fake")
+    assert record["verdict"] == "kept" and record["workload"] == "batched"
+    assert {row["kind"]: row["share"] for row in record["decision"]["speed"]["kinds"]} == {"1": 0.6, "2": 0.3, "3": 0.1}
+    assert "64x64x4" in report["tested"]
+    made.backup()
+    again = Campaign.restore(tmp_path / "again" / "fake-1", runner)
+    assert again.workload == "batched"
+    with pytest.raises(SystemExit, match="workload"):
+        main(["campaign", "--resume", "fake-1", "--workload", "batched", "--local", "--store", str(store.root)])
+    with pytest.raises(SystemExit, match="no workload"):
+        Campaign.create(tmp_path / "fake-2", "fake", runner, dict(CAPS), workload="rush")

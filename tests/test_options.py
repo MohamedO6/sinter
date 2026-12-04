@@ -37,7 +37,7 @@ def test_two_selections_have_their_own_originals_and_limits_and_the_default_keep
 
 
 def test_a_campaign_keeps_its_options_when_it_resumes(tmp_path, monkeypatch):
-    monkeypatch.setattr("harness.campaign.limits", lambda target, gpu, option: option)
+    monkeypatch.setattr("harness.campaign.limits", lambda target, gpu, option, workload: option)
     store = LocalStore(tmp_path / "store")
     store.put("targets/fake/kinds/hidden.json", dumps([]).encode())
     runner = LocalRunner(str(store.root), homes=tmp_path / "homes")

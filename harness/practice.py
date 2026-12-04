@@ -11,7 +11,7 @@ import sys
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from harness.workload import practice_cases
+from harness.workload import names, practice_cases
 from harness.gpu.evaluate import original_key, state_key
 from harness.store import open_store
 
@@ -19,8 +19,8 @@ THREADS = 16
 
 
 def keys(store, target: str, originals: str) -> list[str]:
-    """The keys under ``originals`` that belong to a practice case of ``target``."""
-    cases = practice_cases(target)
+    """The keys under ``originals`` that belong to a practice case of a workload of ``target``."""
+    cases = [case for workload in names(target) for case in practice_cases(target, workload)]
     outputs = {original_key(originals, case) for case in cases}
     states = tuple(state_key(originals, case, 0).rpartition("/")[0] + "/" for case in cases)
     return [key for key in store.keys(f"{originals}/") if key in outputs or key.startswith(states)]
