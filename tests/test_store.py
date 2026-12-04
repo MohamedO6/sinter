@@ -51,4 +51,4 @@ def test_an_s3_store_reads_an_object_back_in_parts(size):
     data = (bytes(range(251)) * (size // 251 + 1))[:size]
     store.put("a.npy", data)
     assert store.get("a.npy") == data
-    assert client.ranges == list(range(0, size, PART))
+    assert sorted(client.ranges) == list(range(0, size, PART))  # the parts come in parallel, in any order

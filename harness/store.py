@@ -22,7 +22,7 @@ class LocalStore:
 
     def put(self, key: str, data: bytes) -> None:
         if not self.root.exists():
-            self.root.mkdir(mode=0o700, parents=True)
+            self.root.mkdir(mode=0o700, parents=True, exist_ok=True)  # several threads can put at once
         path = self.root / key
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(data)
