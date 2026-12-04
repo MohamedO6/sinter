@@ -4,7 +4,7 @@ import hashlib
 
 import pytest
 
-from harness.adapter import practice_cases
+from harness.workload import practice_cases
 from harness.cases import loads
 from harness.gpu.evaluate import original_key, state_key
 

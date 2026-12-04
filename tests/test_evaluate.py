@@ -4,7 +4,8 @@ from dataclasses import asdict
 import pytest
 from conftest import FAST, FAST_BUT_ONE_KIND_SLOW, FEWER_STEPS, base_job, edited
 
-from harness.adapter import Target, practice_cases, starting_code
+from harness.adapter import Target, starting_code
+from harness.workload import practice_cases
 from harness.compare import Limits
 from harness import verdict
 from harness.gpu import evaluate

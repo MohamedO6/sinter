@@ -20,7 +20,8 @@ from itertools import takewhile
 from pathlib import Path
 
 from harness import agent, backends, kb, strategy, workspace
-from harness.adapter import load_target, practice_cases
+from harness.adapter import load_target
+from harness.workload import practice_cases
 from harness.briefing import FILE as BRIEFING, briefing, strategy_briefing
 from harness.config import (AGENT_MODEL, GRACE_S, ITERATION_S, PROJECT_MISSES, QUICK_REPEATS, SCRATCH_SECONDS,
                             STEPS_PER_PROJECT, STRATEGY_EVERY, TIMED_PASSES, dollars_per_second)

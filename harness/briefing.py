@@ -10,7 +10,8 @@ from collections import Counter
 
 from harness import kb, strategy
 from harness.agent import SHELL_DOMAINS
-from harness.adapter import TARGETS, Target, load_target, practice_cases
+from harness.adapter import TARGETS, Target, load_target
+from harness.workload import practice_cases
 from harness.compare import Limits
 from harness.config import (GRACE_S, ITERATION_S, PROJECT_MISSES, QUICK_REPEATS, SCRATCH_SECONDS, STEPS_PER_PROJECT,
                             TIMED_PASSES, gpu_type)

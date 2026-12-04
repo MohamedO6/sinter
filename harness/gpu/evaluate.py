@@ -94,7 +94,8 @@ from pathlib import Path
 
 import numpy as np
 
-from harness.adapter import TARGETS, Target, load_target, practice_cases
+from harness.adapter import TARGETS, Target, load_target
+from harness.workload import practice_cases
 from harness.cases import Case, loads
 from harness.compare import Limits, within
 from harness.gpu.arm import UNPRIVILEGED, Arm

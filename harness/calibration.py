@@ -37,7 +37,8 @@ from pathlib import Path
 import numpy as np
 
 from harness import checks, workspace
-from harness.adapter import TARGETS, Target, load_target, practice_cases, starting_code
+from harness.adapter import TARGETS, Target, load_target, starting_code
+from harness.workload import practice_cases
 from harness.compare import Limits, StepLimits, within
 from harness.evaluation import base_job, read_result
 from harness.gpu.evaluate import original_key

@@ -17,7 +17,7 @@ from pathlib import Path
 
 import numpy as np
 
-from harness.cases import Case, loads
+from harness.cases import Case
 from harness.compare import difference, png
 
 TARGETS = Path(__file__).resolve().parent.parent / "targets"
@@ -150,7 +150,3 @@ def option_text(name: str, given: list[str]) -> str:
 
 def starting_code(name: str) -> Path:
     return TARGETS / name / "code"
-
-
-def practice_cases(name: str) -> list[Case]:
-    return loads((TARGETS / name / "cases" / "practice.json").read_text())

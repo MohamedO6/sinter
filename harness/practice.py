@@ -11,7 +11,7 @@ import sys
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from harness.adapter import practice_cases
+from harness.workload import practice_cases
 from harness.gpu.evaluate import original_key, state_key
 from harness.store import open_store
 

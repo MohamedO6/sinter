@@ -29,7 +29,8 @@ from pathlib import Path
 import numpy as np
 
 from harness import evaluation
-from harness.adapter import load_target, practice_cases
+from harness.adapter import load_target
+from harness.workload import practice_cases
 from harness.cases import Case
 from harness.checks import rule_b
 from harness.compare import Limits, within
