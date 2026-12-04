@@ -59,6 +59,19 @@ def test_originals_then_submit_on_this_machine_with_relative_paths(tmp_path, cap
     assert "worst" in out and "128x64" in out  # the table of the kinds, for a person
 
 
+def test_originals_and_submit_of_a_workload_run_its_cases_and_weigh_its_kinds(tmp_path, capsys, monkeypatch):
+    edited(tmp_path, "fast", *FAST)
+    monkeypatch.chdir(tmp_path)
+    common = ["--target", "fake", "--local", "--store", "store", "--workload", "batched"]
+    main(["originals", *common])
+    assert "6 originals" in capsys.readouterr().out
+    main(["submit", *common, "--candidate", "fast"])
+    out = capsys.readouterr().out
+    assert '"share": 0.6' in out and '"hidden": true' in out and "64x64x4" in out
+    with pytest.raises(SystemExit, match="no workload"):
+        main(["originals", "--target", "fake", "--local", "--store", "store", "--workload", "rush"])
+
+
 def test_a_campaign_on_another_host_is_put_in_the_store_and_continued_from_it(tmp_path, capsys, monkeypatch):
     started = []
     monkeypatch.setitem(hosts.HOSTS, "modal-cpu", lambda *arguments: started.append(arguments) or "sb-1")

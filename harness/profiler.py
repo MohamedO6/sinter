@@ -5,6 +5,7 @@ Also the profile of a load, for a person: what the time before the first output 
 import json
 
 from harness.evaluation import base_job
+from harness.workload import DEFAULT
 from harness.store import open_store
 
 TOP = 15  # the operations and the kernels that a summary lists
@@ -12,12 +13,14 @@ CHANGED = 5  # the operations, and the kernels, that a comparison lists
 SHOWN_CHARS = 100  # of a name in a summary or a comparison; the stored profile keeps the whole name
 
 
-def profile_job(target: str, gpu: str, out: str, code, option: str = "", **fields) -> dict:
-    return base_job(target, gpu, option) | {"mode": "profile", "arms": {"best": str(code)}, "out": out} | fields
+def profile_job(target: str, gpu: str, out: str, code, option: str = "", workload: str = DEFAULT, **fields) -> dict:
+    return base_job(target, gpu, option, workload) | {"mode": "profile", "arms": {"best": str(code)}, "out": out} \
+        | fields
 
 
-def load_profile_job(target: str, gpu: str, out: str, code, option: str = "", **fields) -> dict:
-    return profile_job(target, gpu, out, code, option, **fields) | {"mode": "load"}
+def load_profile_job(target: str, gpu: str, out: str, code, option: str = "", workload: str = DEFAULT,
+                     **fields) -> dict:
+    return profile_job(target, gpu, out, code, option, workload, **fields) | {"mode": "load"}
 
 
 def read_profile(store_uri: str, out: str, name: str = "profile.json") -> dict | None:

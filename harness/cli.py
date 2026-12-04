@@ -23,6 +23,7 @@ from harness.records import attempts, new_id
 from harness.runners import LocalRunner, ModalRunner, confirm
 from harness.store import open_store
 from harness.verdict import decide, hidden_report, kind_table
+from harness.workload import DEFAULT, check
 
 
 def folder(text: str) -> Path:
@@ -52,10 +53,15 @@ def target_option(args) -> str:
     return option_text(args.target, args.option or [])
 
 
+def workload(args) -> str:
+    """The workload that the command gives, once its practice cases are checked to be one of each of its kinds."""
+    name = args.workload or DEFAULT
+    check(args.target, name)
+    return name
+
+
 def options(args) -> dict:
     made = {"release_memory": True} if args.release_memory else {}
-    if args.hidden_cases:
-        made["hidden_cases"] = args.hidden_cases
     if args.groups:
         made["groups"] = args.groups.split(",")
     if args.kinds:
@@ -78,8 +84,8 @@ def originals(args) -> None:
     run_on = runner(args)
     paid(args, run_on.gpu)
     out = f"originals-runs/{args.target}/{new_id()}"
-    run = run_on.run([originals_job(args.target, run_on.gpu, out, target_option(args), repeats=args.repeats,
-                                    **options(args))])
+    run = run_on.run([originals_job(args.target, run_on.gpu, out, target_option(args), workload(args),
+                                    repeats=args.repeats, **options(args))])
     # A case that already has an original is skipped, so a second set of cases adds only its own originals.
     try:
         result = read_result(run_on.store, out)
@@ -119,10 +125,10 @@ def submit(args) -> None:
     run_on = runner(args)
     paid(args, run_on.gpu)
     out = f"attempts/{args.target}/{new_id()}"
-    option = target_option(args)
-    best, allowed = args.best or starting_code(args.target), limits(args.target, run_on.gpu, option)
+    option, chosen = target_option(args), workload(args)
+    best, allowed = args.best or starting_code(args.target), limits(args.target, run_on.gpu, option, chosen)
     checks = {"checks": {"limits": asdict(allowed)}} if allowed.steps else {}
-    run = run_on.run([evaluation_job(args.target, run_on.gpu, out, best, args.candidate, option, **checks,
+    run = run_on.run([evaluation_job(args.target, run_on.gpu, out, best, args.candidate, option, chosen, **checks,
                                      **options(args))])
     result = read_result(run_on.store, out)
     report_run(run, result)
@@ -133,7 +139,7 @@ def submit(args) -> None:
 
 
 def calibrate(args) -> None:
-    run_on, option = runner(args), target_option(args)
+    run_on, option, chosen = runner(args), target_option(args), workload(args)
     extra = calibration.from_attempts(args.attempt)
     if args.reuse:
         results = calibration.read(args.target, run_on.store, args.reuse, extra)
@@ -141,8 +147,9 @@ def calibrate(args) -> None:
         paid(args, run_on.gpu)
         with scratch() as workdir:  # an arm that runs as another user must read the candidates
             results = calibration.run(args.target, run_on, Path(workdir), new_id(), args.arms_per_job,
-                                      args.only and args.only.split(","), extra, option=option, **options(args))
-    path, key = TARGETS / args.target / "limits.json", limits_key(run_on.gpu, option)
+                                      args.only and args.only.split(","), extra, option=option, workload=chosen,
+                                      **options(args))
+    path, key = TARGETS / args.target / "limits.json", limits_key(run_on.gpu, option, chosen)
     known = json.loads(path.read_text()) if path.exists() else {}
     if args.write_steps and key not in known:
         raise SystemExit(f"--write-steps keeps the tight limits of {key}, and {path} has none. Use --write.")
@@ -316,7 +323,7 @@ def profile(args) -> None:
     out = f"profiles/{args.target}/{new_id()}"
     job = load_profile_job if args.load else profile_job
     run = run_on.run([job(args.target, run_on.gpu, out, args.candidate or starting_code(args.target),
-                          target_option(args), **options(args))])
+                          target_option(args), workload(args), **options(args))])
     report_run(run, read_result(run_on.store, out))
     if args.load:
         made = read_profile(run_on.store, out, "load_profile.json")
@@ -369,7 +376,10 @@ def main(argv: list[str] | None = None) -> None:
                                   "help": "an option of the target, such as layers=0-7 for a language model; "
                                           "repeatable. A run with options has originals and limits of its own. A "
                                           "campaign keeps its options"}),
-        "hidden_cases": (["--hidden-cases"], {"help": "the store key of another set of hidden cases"}),
+        "workload": (["--workload"], {"metavar": "NAME", "help": "the workload, a file in the target's workloads/: "
+                                                                 "its kinds of request and the share of each; the "
+                                                                 "default is the target's default workload. A campaign "
+                                                                 "keeps its workload"}),
         "kinds": (["--kinds"], {"help": "the kinds of input to run, separated by commas; the default is every kind"}),
         "groups": (["--groups"], {"help": "the case groups to run, separated by commas; the default is both"}),
         "release_memory": (["--release-memory"], {
@@ -377,7 +387,7 @@ def main(argv: list[str] | None = None) -> None:
             "help": "return cached GPU memory after each output, for a GPU that is too small for two arms"}),
         "yes": (["--yes", "-y"], {"action": "store_true", "help": "start the paid Modal run without asking"}),
     }
-    run = ("target", "gpu", "local", "store", "option", "hidden_cases", "kinds", "groups", "release_memory", "yes")
+    run = ("target", "gpu", "local", "store", "option", "workload", "kinds", "groups", "release_memory", "yes")
 
     def command(name, function, text, flags, target=True):
         sub = commands.add_parser(name, help=text, description=text)

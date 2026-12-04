@@ -46,17 +46,20 @@ def read_result(store_uri: str, out: str) -> dict:
     return json.loads(open_store(store_uri).get(f"{out}/result.json"))
 
 
-def limits_key(gpu: str, option: str = "") -> str:
-    """The key of ``limits.json``: the GPU type, and the options of the run after a space when it has any."""
-    return f"{gpu} {option}" if option else gpu
+def limits_key(gpu: str, option: str = "", workload: str = DEFAULT) -> str:
+    """The key of ``limits.json``: the GPU type, then the options of the run and ``workload=<name>`` for a workload
+    other than the default, each after a space."""
+    return " ".join([gpu] + ([option] if option else []) + ([f"workload={workload}"] if workload != DEFAULT else []))
 
 
-def limits(target: str, gpu: str, option: str = "") -> Limits:
+def limits(target: str, gpu: str, option: str = "", workload: str = DEFAULT) -> Limits:
     """The allowed difference of a target on a GPU type with a set of options, with its step limits if it has them.
-    Calibration writes the file, and it is in git."""
+    Calibration writes the file, and it is in git. A workload with no limits of its own has those of the default
+    workload: the limits bound the difference of one output from its original, whatever the kind."""
     path = TARGETS / target / "limits.json"
     known = json.loads(path.read_text()) if path.exists() else {}
-    key = limits_key(gpu, option)
-    if key not in known:
-        raise SystemExit(f"No allowed difference is set for {target} on {key}. Run `sinter calibrate --write` first.")
+    key = next((key for key in (limits_key(gpu, option, workload), limits_key(gpu, option)) if key in known), None)
+    if key is None:
+        raise SystemExit(f"No allowed difference is set for {target} on {limits_key(gpu, option)}. Run "
+                         "`sinter calibrate --write` first.")
     return Limits.of(known[key])
