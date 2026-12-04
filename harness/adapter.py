@@ -6,6 +6,10 @@ output of the chain: ``decode`` of the state after the last ``step``, starting f
 ``steps`` is 0 has no single steps. For a language model a step can be a layer, and a state the hidden states
 between two layers.
 
+An image model can make several images in one call: a case with the parameter ``batch`` asks for that many images of
+its prompt, with the seeds ``seeds`` gives, and its output is the images stacked (``stacked``). The time of a case is
+the time of the whole call.
+
 A target can take options (``options``): named settings that change what a run measures, such as the layers of a
 language model that run. An option given with its default value is no option, so the default runs keep their store
 keys and limits. A run with options has originals and limits of its own (``harness.evaluation``).
@@ -58,7 +62,8 @@ class Target:
 
     def generate(self, case: Case) -> np.ndarray:
         """The output of ``case``: an array of any shape and type that ``difference`` can compare with the original's.
-        For an image model: uint8, height x width x 3, or x 4 for a model that makes an alpha channel."""
+        For an image model: uint8, height x width x 3, or x 4 for a model that makes an alpha channel; for a case of
+        more than one image, batch x height x width x channels."""
         raise NotImplementedError
 
     def difference(self, made: np.ndarray, original: np.ndarray) -> dict[str, float]:
@@ -118,6 +123,16 @@ class Target:
 
     def release_memory(self) -> None:
         """Returns cached GPU memory, so that two arms fit on a small GPU."""
+
+
+def seeds(case: Case) -> list[int]:
+    """The seed of each image of a case of an image model: its ``batch`` (1 when it has none) seeds from its own."""
+    return [case.seed + index for index in range(case.params.get("batch", 1))]
+
+
+def stacked(images: list[np.ndarray]) -> np.ndarray:
+    """The output of a case of an image model from its images: the image alone, or the images one after another."""
+    return np.stack(images) if len(images) > 1 else images[0]
 
 
 def names() -> list[str]:
