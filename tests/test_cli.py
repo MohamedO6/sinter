@@ -72,6 +72,12 @@ def test_a_campaign_on_another_host_is_put_in_the_store_and_continued_from_it(tm
     assert campaign_id.startswith("fake-") and hours == 3 and target == "fake" and f"campaign {campaign_id} runs in the sandbox sb-1" in \
         capsys.readouterr().out
     assert passed == ["--yes", *common, "--max-iterations", "0"] and not (tmp_path / "campaigns").exists()
+    ended = type("Ended", (), {"poll": lambda self: 137})()
+    monkeypatch.setattr(hosts, "find", lambda campaign_id: ended)  # the sandbox ended before the campaign stopped
+    main(["status", "--campaign", campaign_id, "--store", str(tmp_path / "store")])
+    assert ("sandbox: ended with code 137\nThe campaign is not running and has no stop reason. Continue it with: "
+            f"sinter campaign --host modal-cpu --resume {campaign_id}\n") in capsys.readouterr().out
+    monkeypatch.setattr(hosts, "find", lambda campaign_id: None)
 
     main(["campaign", "--resume", campaign_id, *passed])  # what the host runs
     assert asked == ["Continue? [y/N] "]

@@ -206,6 +206,9 @@ def status(args) -> None:
         sandbox = hosts.find(state["id"])
         code = sandbox and sandbox.poll()
         print("sandbox: " + ("none" if sandbox is None else "running" if code is None else f"ended with code {code}"))
+        if not state["stopped"] and (sandbox is None or code is not None):
+            print("The campaign is not running and has no stop reason. Continue it with: "
+                  f"sinter campaign --host modal-cpu --resume {state['id']}")
     print(f"attempts: {counts}; evaluations in a row with no kept change: {state['streak']} of "
           f"{caps['max_failures_in_a_row']}")
     print("; ".join(report.long_summary(state)))
