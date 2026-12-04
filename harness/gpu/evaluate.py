@@ -113,7 +113,7 @@ CHECKS = {"arms": ["candidate"], "steps": "all", "loop_cases": 3}
 # Where Triton and PyTorch keep compiled kernels, under the home folder of an arm. The cache of the CUDA driver in
 # .nv is left out: it is about 200 MB, and a load is not faster with it.
 CACHE_FOLDERS = (".triton", ".cache")
-CACHE_LIMIT = 32 * 2**20  # a larger cache is not stored
+CACHE_LIMIT = 256 * 2**20  # a larger cache is not stored
 
 
 SPENT = defaultdict(float)  # the wall time of each part of the job that runs now; result.json holds it
