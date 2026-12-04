@@ -1,7 +1,7 @@
 """Writes the cases of Qwen 3.8 27B: one practice case for each kind of workload to cases/practice.json, and one
 hidden case for each to the store. See `targets/shared/make_cases.py` for the commands and what a kind is.
 
-  python -m targets.qwen.make_cases [again | table]
+  python -m targets.qwen.make_cases [again | table] [--new-practice]
 """
 
 from targets.shared import make_cases

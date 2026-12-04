@@ -58,7 +58,7 @@ The kinds cover:
 | 6 | 32 | 1,024 | 32 | A batch of 32 requests with mid-size prompts. |
 | 7 | 64 | 256 | 32 | The largest decode batch: the float32 states of the linear layers of 64 requests, 9.7 GB, are read and written at each step. |
 
-`python -m targets.qwen.make_cases` draws the cases and uploads the hidden ones, and `python -m targets.qwen.make_cases again` draws new seeds in place of the cases that exist; `python -m targets.qwen.make_cases table` prints this table.
+`python -m targets.qwen.make_cases` draws the hidden cases of the kinds of `cases/practice.json` and uploads them, and `python -m targets.qwen.make_cases again` draws new seeds in place of those in the store; `--new-practice` draws new practice cases too; `python -m targets.qwen.make_cases table` prints this table.
 
 Not in the set:
 

@@ -1,0 +1,66 @@
+"""The make_cases.py of each real target, with a store in a folder and the tokens counted here, never on Modal."""
+
+import shutil
+
+import pytest
+
+from harness.adapter import TARGETS
+from harness.cases import loads
+from harness.runners import ModalRunner
+from harness.store import LocalStore
+from targets.ergo import make_cases as ergo
+from targets.flux3_klein import make_cases as flux
+from targets.ming_image_02_design import make_cases as ming
+from targets.qwen import make_cases as qwen
+from targets.shared import command
+
+
+def words(prompts: list[str]) -> list[int]:
+    """Stands in for the tokenizers: one token for each word, and 12 for the chat template."""
+    return [len(prompt.split()) + 12 for prompt in prompts]
+
+
+@pytest.fixture
+def store(tmp_path, monkeypatch) -> LocalStore:
+    """A store in a folder, a copy of each target's practice cases, and no Modal."""
+    monkeypatch.setattr(command, "TARGETS", tmp_path / "targets")
+    monkeypatch.setattr(command, "load_env", lambda: None)
+    local = LocalStore(tmp_path / "store")
+    monkeypatch.setattr(command, "open_store", lambda uri: local)
+    monkeypatch.setattr(ModalRunner, "__init__", lambda *args, **kwargs: pytest.fail("make_cases started Modal"))
+    for module in (flux, ming):
+        monkeypatch.setattr(module, "count_in_sandbox", words)
+    for name in ("flux3_klein", "ming_image_02_design", "qwen", "ergo"):
+        shutil.copytree(TARGETS / name / "cases", tmp_path / "targets" / name / "cases")
+    return local
+
+
+@pytest.mark.parametrize("name, run, argv", [
+    ("flux3_klein", flux.main, ["--yes"]), ("ming_image_02_design", ming.main, ["--yes"]),
+    ("qwen", lambda argv: qwen.make_cases.main("qwen", qwen.KINDS, argv), []),
+    ("ergo", lambda argv: ergo.make_cases.main("ergo", ergo.KINDS, argv), [])])
+def test_the_practice_cases_stay_and_each_hidden_case_is_of_the_kind_of_one(store, tmp_path, name, run, argv, capsys):
+    path = tmp_path / "targets" / name / "cases" / "practice.json"
+    committed = path.read_bytes()
+    run(argv)
+    assert path.read_bytes() == committed
+    practice, hidden = loads(committed.decode()), loads(store.get(f"targets/{name}/kinds/hidden.json").decode())
+    assert sorted((case.kind, case.params) for case in hidden) == sorted((case.kind, case.params) for case in practice)
+    assert len({case.kind for case in hidden}) == len(hidden) and {case.group for case in hidden} == {"hidden"}
+    assert not {case.prompt for case in practice if case.prompt} & {case.prompt for case in hidden}
+    assert all(case.prompt not in capsys.readouterr().out for case in hidden if case.prompt)
+
+
+@pytest.mark.parametrize("main", [flux.main, ming.main])
+def test_an_image_model_asks_before_it_starts_the_paid_sandbox(store, main, monkeypatch, capsys):
+    monkeypatch.setattr("sys.stdin.isatty", lambda: False)
+    with pytest.raises(SystemExit, match="pass --yes"):
+        main([])
+    monkeypatch.setattr("sys.stdin.isatty", lambda: True)
+    monkeypatch.setattr("builtins.input", lambda question: "n")
+    with pytest.raises(SystemExit, match="Nothing was started"):
+        main([])
+    assert not store.keys("targets")
+    monkeypatch.setattr("builtins.input", lambda question: "y")
+    main([])
+    assert "Paid Modal run on a CPU" in capsys.readouterr().out and store.keys("targets")
