@@ -8,7 +8,7 @@ from conftest import FAST, HIDDEN
 
 from harness import calibration, workspace
 from harness.adapter import TARGETS, starting_code
-from harness.calibration import build, from_attempts, report, run, table
+from harness.calibration import build, from_attempts, report, run, step_limits, table
 from harness.records import write_attempt
 from harness.cases import dumps
 from harness.compare import Limits
@@ -38,6 +38,20 @@ def test_a_reordering_is_reported_and_sets_no_limit():
 def test_a_harmful_candidate_inside_the_noise_means_no_limits():
     made = report([result("harmless", 0.5, 5.0, "a"), result("harmful", 0.4, 4.0, "b")])
     assert not made["separable"] and made["limits"] is None
+
+
+def test_the_backstop_is_never_above_the_largest_difference_there_is():
+    """A reordering whose image moves far from the original sets a backstop of a margin above it, at most 255. The
+    harmful candidate is caught by its step error, so it sets no backstop."""
+    def checked(group: str, worst: float, error: float, name: str) -> tuple[dict, dict]:
+        entry, made = result(group, 1.0, worst, name)
+        made["arms"][name]["checks"] = {"cases": [{"case": "p1", "step": {"error": error, "bias": 0.1, "error_step": 3},
+                                                   "decode": {"mean": 0.0, "worst": 0.0}}]}
+        return entry, made
+
+    made = step_limits([checked("reorder", 180.0, 0.1, "a"), checked("harmful", 250.0, 0.9, "b")],
+                       Limits(0.01, 0.2))
+    assert made["limits"]["backstop_worst"] == 255.0 and made["limits"]["backstop_mean"] == 4.0
 
 
 def test_the_fake_model_calibrates_on_this_machine(tmp_path):
