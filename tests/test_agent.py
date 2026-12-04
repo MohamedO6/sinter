@@ -24,7 +24,7 @@ def test_the_session_gets_no_keys_and_no_user_settings(tmp_path, monkeypatch):
     monkeypatch.setattr("os.geteuid", lambda: 1000)
     env = claude.environment()
     assert "secret" not in env.values() and env["CLAUDE_CODE_OAUTH_TOKEN"] == "login" and agent.other_user() is None
-    assert env["PATH"] and env["LC_ALL"] == "C"
+    assert env["PATH"] and env["LC_ALL"] == "C" and "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS" not in env
     made = claude.settings(tmp_path)
     assert made["sandbox"]["enabled"] and made["sandbox"]["network"]["allowedDomains"] == agent.SHELL_DOMAINS
     assert "*" not in agent.SHELL_DOMAINS and not made["sandbox"]["allowUnsandboxedCommands"]

@@ -63,7 +63,7 @@ def command(prompt: str, settings_file: Path, model: str | None, max_dollars: fl
 def environment() -> dict:
     # The scrub keeps Claude Code's own login out of the shell commands.
     return agent.environment(KEPT) | {"CLAUDE_CODE_SUBPROCESS_ENV_SCRUB": "1", "CLAUDE_CODE_DISABLE_CLAUDE_MDS": "1",
-                  "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1", "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS": "1", "BASH_DEFAULT_TIMEOUT_MS": str(BASH_TIMEOUT_MS),
+                  "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1", "BASH_DEFAULT_TIMEOUT_MS": str(BASH_TIMEOUT_MS),
                   "BASH_MAX_TIMEOUT_MS": str(BASH_TIMEOUT_MS)}
 
 
