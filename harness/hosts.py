@@ -20,14 +20,14 @@ from harness.adapter import TARGETS
 from harness.config import AWS_KEYS, MODAL_APP, MODAL_PREFIX, ROOT, modal_name
 from harness.gpu.arm import CUDA_BIN
 from harness.runners import gpu_image, modal_app, tar_bytes
-from harness.store import STORE_ENV
 
 CLAUDE_CODE = "2.1.310"  # the flags in harness/backends/claude.py are those of this version
 LOGIN_SECRET = "claude-code"  # the Modal secret that holds CLAUDE_CODE_OAUTH_TOKEN
 AGENT_USER = "agent"
 MAX_SANDBOX_S = 24 * 3600  # Modal ends a sandbox after this long
-# What the harness in the sandbox needs from this machine's environment: the store, the Modal token and prefix.
-PASSED = (*AWS_KEYS, "BENCH_S3_BUCKET", STORE_ENV, "MODAL_TOKEN_ID", "MODAL_TOKEN_SECRET", MODAL_PREFIX)
+# What the harness in the sandbox needs from this machine's environment: the store's keys, the Modal token and prefix.
+# The store itself comes as --store.
+PASSED = (*AWS_KEYS, "MODAL_TOKEN_ID", "MODAL_TOKEN_SECRET", MODAL_PREFIX)
 UPLOADED = ("harness", "targets", "knowledge")
 VENV = "/opt/harness-python"  # the harness's own Python; plain `python` is the one of the image
 PATH = f"{CUDA_BIN}:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"  # with the CUDA tools of the image

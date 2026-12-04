@@ -115,7 +115,7 @@ def test_a_missing_store_and_an_unknown_target_are_named_in_one_line(monkeypatch
     monkeypatch.setattr("harness.cli.load_env", lambda: None)
     for name in ("HARNESS_STORE", "BENCH_S3_BUCKET"):
         monkeypatch.delenv(name, raising=False)
-    with pytest.raises(SystemExit, match="Pass --store <folder>.*HARNESS_STORE.*BENCH_S3_BUCKET"):
+    with pytest.raises(SystemExit, match="Pass --store <folder>.*HARNESS_STORE"):
         main(["status", "--campaign", "x"])
     with pytest.raises(SystemExit):
         main(["originals", "--target", "nope", "--local"])
