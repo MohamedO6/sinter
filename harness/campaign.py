@@ -188,7 +188,8 @@ class Campaign:
         for one more run at the cost of the last one, or the time of the campaign is used. A GPU that costs nothing, as in a local
         campaign, uses no budget, so even a cap of 0 lets it run."""
         state, caps, left = self.state, self.state["caps"], self.left()
-        if left < 0 or left < (state.get("run_dollars") or 0.0) or (left == 0 and dollars_per_second(self.runner.gpu)):
+        paid = dollars_per_second(self.runner.gpu) > 0
+        if left < 0 or left < (state.get("run_dollars") or 0.0) or (left == 0 and paid):
             return "the GPU budget is used"
         if self.seconds() >= caps["hours"] * 3600:
             return "the time limit is reached"
