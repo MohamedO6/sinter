@@ -33,9 +33,6 @@ class LocalStore:
     def exists(self, key: str) -> bool:
         return (self.root / key).is_file()
 
-    def delete(self, key: str) -> None:
-        (self.root / key).unlink(missing_ok=True)
-
     def keys(self, prefix: str) -> list[str]:
         base = self.root / prefix
         return sorted(str(path.relative_to(self.root)) for path in base.rglob("*") if path.is_file())
@@ -76,9 +73,6 @@ class S3Store:
 
     def exists(self, key: str) -> bool:
         return self.prefix + key in self._keys(key)
-
-    def delete(self, key: str) -> None:
-        self.client.delete_object(Bucket=self.bucket, Key=self.prefix + key)
 
     def keys(self, prefix: str) -> list[str]:
         return sorted(key[len(self.prefix):] for key in self._keys(prefix))

@@ -128,7 +128,10 @@ def test_stop_finish_ends_a_campaign_with_its_final_measurement_on_this_machine_
     main(["campaign", "--folder", str(tmp_path / "campaigns" / here), "--local", *store, "--yes"])
     assert "stopped: a stop is requested" in capsys.readouterr().out and finished == [here]
     main(["status", "--campaign", here, *store])
-    assert "A stop is requested" not in capsys.readouterr().out  # the loop deleted the request it met
+    assert "A stop is requested" not in capsys.readouterr().out  # the loop acted on the request
+    main(["campaign", "--folder", str(tmp_path / "campaigns" / here), "--local", *store, "--yes",
+          "--max-iterations", "0"])
+    assert "stopped: 0 iterations are done" in capsys.readouterr().out  # the request it acted on does not stop it
 
     main(["campaign", "--host", "modal-cpu", "--target", "fake", "--local", *store, *caps, "--max-iterations", "0",
           "--yes"])

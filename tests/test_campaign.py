@@ -288,7 +288,7 @@ STOPPED = """
 import json, pathlib, subprocess, sys, time
 run = lambda *line: subprocess.run(line, capture_output=True, text=True).stdout
 pathlib.Path(sys.argv[1]).parent.mkdir(parents=True, exist_ok=True)
-pathlib.Path(sys.argv[1]).write_text("{}")  # sinter stop --finish, during the session
+pathlib.Path(sys.argv[1]).write_text('{"id": "stop-1"}')  # sinter stop --finish, during the session
 time.sleep(0.5)
 out = {"tested": run(".harness/bin/test", "1", "a change")}
 run(".harness/bin/handoff", "stopped before the change")
@@ -312,7 +312,10 @@ def test_a_stop_request_ends_the_session_as_the_time_limit_does_and_then_the_cam
     assert time.time() - started < 30 and campaign.state["iterations"] == 1
     assert campaign.state["handoffs"][-1]["text"] == "stopped before the change"
     assert campaign.state["stopped"] == STOPPING and campaign.state["saved"]
-    assert not request.exists() and campaign.stop_reason() is None  # a campaign that continues does not stop at once
+    assert campaign.state["stops_handled"] == ["stop-1"]
+    assert campaign.stop_reason() is None  # a campaign that continues does not stop at once on the same request
+    request.write_text('{"id": "stop-2"}')
+    assert campaign.stop_reason() == STOPPING
 
 
 def test_a_stop_request_is_read_from_the_store_at_most_every_poll(campaign, monkeypatch):
@@ -320,7 +323,7 @@ def test_a_stop_request_is_read_from_the_store_at_most_every_poll(campaign, monk
     exists = campaign.store.exists
     monkeypatch.setattr(campaign.store, "exists", lambda key: looked.append(key) or exists(key))
     assert campaign.spent() is None and campaign.spent() is None and len(looked) == 1
-    campaign.store.put(stop_key(campaign.state["id"]), b"{}")
+    campaign.store.put(stop_key(campaign.state["id"]), b'{"id": "stop-1"}')
     campaign.stop_looked = 0.0
     text, code = campaign.answer({"command": "test", "arguments": ["1", "a change"]})
     assert code == 1 and text.startswith("A stop is requested, so the campaign is ending") and "handoff" in text

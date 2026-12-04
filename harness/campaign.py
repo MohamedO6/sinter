@@ -48,8 +48,17 @@ STOPPING = "a stop is requested"
 
 
 def stop_key(campaign_id: str) -> str:
-    """Where ``sinter stop --finish`` leaves its request for the campaign loop."""
+    """Where ``sinter stop --finish`` leaves its request for the campaign loop: its id and the time it was made."""
     return f"campaigns/{campaign_id}/stop.json"
+
+
+def pending_stop(store, state: dict) -> str | None:
+    """The id of the stop request in the store that the campaign has not acted on, or None."""
+    key = stop_key(state["id"])
+    if not store.exists(key):
+        return None
+    request = json.loads(store.get(key))["id"]
+    return None if request in state.get("stops_handled", []) else request
 
 
 @contextmanager
@@ -132,6 +141,7 @@ class Campaign:
         self.started = None  # when the iteration in progress started
         self.worked = False  # whether a session of the agent has cost anything since this process started
         self.stop_seen = None  # when this process found a stop request in the store
+        self.stop_id = None  # and the id of that request
         self.stop_looked = 0.0  # when it last looked
 
     @classmethod
@@ -267,7 +277,8 @@ class Campaign:
         if self.stop_seen is None and time.time() - self.stop_looked >= STOP_POLL_S:
             self.stop_looked = time.time()
             try:
-                if self.store.exists(stop_key(self.state["id"])):
+                self.stop_id = pending_stop(self.store, self.state)
+                if self.stop_id:
                     self.stop_seen = time.time()
             except Exception as error:
                 print(f"could not look for a stop request: {error!r}", flush=True)
@@ -1142,13 +1153,10 @@ class Campaign:
                   f"best {self.state['best'][:8]}, "
                   f"GPU ${self.state['gpu_dollars']:.2f}, agent ${self.state['agent_dollars']:.2f}", flush=True)
         self.state["stopped"] = reason
-        self.backup()
         if reason == STOPPING:  # the request is met: a campaign that continues later does not stop at once
-            self.stop_seen = None
-            try:
-                self.store.delete(stop_key(self.state["id"]))
-            except Exception as error:  # the final measurement still runs
-                print(f"could not delete the stop request: {error!r}", flush=True)
+            self.state["stops_handled"] = self.state.get("stops_handled", []) + [self.stop_id]
+            self.stop_seen = self.stop_id = None
+        self.backup()
         return reason
 
     def finish(self, passes: int = TIMED_PASSES) -> dict | None:

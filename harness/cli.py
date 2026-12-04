@@ -13,7 +13,7 @@ from pathlib import Path
 
 from harness import calibration, cleanup, hosts, report, smoke
 from harness.adapter import TARGETS, load_target, names, option_text, starting_code
-from harness.campaign import Campaign, scratch, stop_key
+from harness.campaign import Campaign, pending_stop, scratch, stop_key
 from harness.compare import Limits
 from harness.config import CAMPAIGNS, load_env, store_uri
 from harness.export import code_patches, export_branch
@@ -210,7 +210,7 @@ def status(args) -> None:
     if newer:  # the iteration in progress, which the saved state does not count yet
         counts += f"; after the last save: {count(newer)}"
     print(f"{'stopped: ' + state['stopped'] if state['stopped'] else 'not stopped'}; saved {state['saved']}")
-    if store.exists(stop_key(state["id"])):
+    if pending_stop(store, state):
         print("A stop is requested: the session in progress ends, then the final measurement runs.")
     if state["host"] == "modal-cpu":
         sandbox = hosts.find(state["id"])
@@ -258,7 +258,8 @@ def request_stop(args) -> None:
         raise SystemExit("No sandbox of this campaign is running, so no loop would read the request. Continue it with "
                          f"a GPU cap below its spend to get the final measurement: sinter campaign --host modal-cpu "
                          f"--resume {state['id']} --gpu-dollars <dollars>")
-    open_store(args.store or store_uri()).put(stop_key(state["id"]), json.dumps({"requested": time.time()}).encode())
+    request = {"id": new_id(), "created": time.time()}
+    open_store(args.store or store_uri()).put(stop_key(state["id"]), json.dumps(request).encode())
     print("The stop is requested. Within a minute the session in progress gets the time to write its handoff, as at "
           "the time limit, then the campaign saves and runs the final measurement. A campaign that is not running "
           f"reads the request when it continues. Follow it with: sinter status --campaign {state['id']}")
