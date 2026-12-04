@@ -1,5 +1,7 @@
+import hashlib
 import os
 import shutil
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -10,6 +12,15 @@ from harness.gpu.evaluate import run_job
 from harness.store import LocalStore
 
 HIDDEN = loads((TARGETS / "fake" / "cases" / "hidden.json").read_text())
+
+@pytest.hookimpl(tryfirst=True)
+def pytest_configure(config):
+    """Each worktree keeps the temporary folders of its tests in a folder of its own. In pytest's shared default
+    folder, a session removes old folders, also those of a session that runs in another worktree."""
+    if config.option.basetemp is None:
+        worktree = hashlib.sha256(str(config.rootpath).encode()).hexdigest()[:8]
+        config.option.basetemp = str(Path(tempfile.gettempdir()) / f"sinter-tests-{worktree}")
+
 
 FAST = ("        for _ in range(4):  # the same row, computed four times\n    ", "        if True:\n    ")
 # Faster on two kinds, and three times slower on the kind that is 128 pixels wide.

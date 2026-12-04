@@ -1,6 +1,7 @@
 import io
 import json
 import os
+import subprocess
 import sys
 import tarfile
 from types import SimpleNamespace
@@ -9,7 +10,7 @@ import pytest
 
 from harness.adapter import TARGETS
 from harness import hosts
-from harness.config import GPU_DOLLARS_PER_SECOND, MODAL_PREFIX, gpu_type
+from harness.config import AWS_KEYS, GPU_DOLLARS_PER_SECOND, MODAL_PREFIX, gpu_type
 from harness.gpu.arm import unreadable
 from harness.runners import (RESTORE_HOME, SAVE_HOME, LocalRunner, ModalRunner, harness_tar, scratch_volume,
                              tool_commands)
@@ -23,6 +24,17 @@ def test_the_kernel_tools_install_next_to_the_pinned_packages():
     assert commands.index(install) < next(index for index, command in enumerate(commands) if "/opt/tools.txt" in
                                           command and command.startswith("python"))
     assert any("/usr/local/cuda" in command and "cu13" in command for command in commands)
+
+
+def test_the_cuda_runtime_is_linked_whatever_its_major_version(tmp_path):
+    cuda = tmp_path / "cuda"
+    (tmp_path / "wheel" / "lib").mkdir(parents=True)
+    for name in ("libcudart.so.12", "libcudart.so.12.8.90"):
+        (tmp_path / "wheel" / "lib" / name).write_text(name)
+    command, = [command for command in tool_commands({"pip": [], "cuda": "cu12"}) if "libcudart" in command]
+    command = command.replace("/usr/local/cuda", str(cuda))
+    subprocess.run(["bash", "-c", f"ln -s {tmp_path / 'wheel'} {cuda} && {command}"], check=True)
+    assert (cuda / "lib64" / "libcudart.so").read_text() == "libcudart.so.12"
 
 
 def test_the_commands_of_the_kernel_tools_run_last():
@@ -141,18 +153,36 @@ def test_the_volume_of_an_ended_campaign_is_removed(monkeypatch):
     assert made == [("deleted", "scratch-fake-1", {"allow_missing": True})]
 
 
-def test_weights_download_at_the_pinned_revision_and_need_a_token_only_when_one_is_set(monkeypatch):
-    made = []
-    monkeypatch.setitem(sys.modules, "modal", fake_modal(made))
+def test_weights_download_at_the_pinned_revision_and_return_once_the_volume_shows_every_file(monkeypatch):
+    made, looks = [], []
+    modal = fake_modal(made)
+
+    class Box(FakeBox):
+        def exec(self, *command, timeout=None):
+            self.commands.append(command)
+            printed = "vae/a.safetensors 10\nconfig.json 2\n" if command[0] == "find" else ""
+            return SimpleNamespace(stdout=io.StringIO(printed), wait=lambda: 0)
+
+    def listdir(path, recursive=False):  # the volume commits the files of a sandbox some time after it ended
+        looks.append(path)
+        shown = [("model/config.json", 2), ("model/vae/a.safetensors", 4 if len(looks) < 3 else 10)]
+        return [SimpleNamespace(path=name, size=size, type=1) for name, size in shown]
+
+    modal.Volume.from_name = lambda name, **options: SimpleNamespace(name=name, listdir=listdir)
+    modal.Sandbox.create = lambda **settings: Box(made, **settings)
+    monkeypatch.setitem(sys.modules, "modal", modal)
+    monkeypatch.setattr("harness.runners.time.sleep", lambda seconds: None)
     monkeypatch.delenv("HF_TOKEN", raising=False)
-    weights = {"repo": "maker/model", "files": ["vae/*"], "folder": "model", "revision": "abc123"}
-    monkeypatch.setattr("harness.runners.runtime", lambda target: {"weights": weights})
+    monkeypatch.setattr("harness.runners.runtime",
+                        lambda target: {"weights": {"repo": "maker/model", "files": ["vae/*"], "folder": "model",
+                                                    "revision": "abc123"}})
     runner = ModalRunner("fake", "store", gpu="L40S")
     monkeypatch.setattr(runner, "image", lambda: "image")
     runner.download_weights()
     box, = made
-    assert box.settings["secrets"] == [] and box.ended
+    assert box.settings["secrets"] == [] and box.ended  # a token is passed only when one is set
     assert box.commands[0][-4:] == ("maker/model", '["vae/*"]', "/weights/model", "abc123")
+    assert looks == ["model"] * 3
 
 
 def test_a_python_script_runs_on_a_cpu_or_on_the_runners_gpu(monkeypatch):
@@ -186,3 +216,26 @@ def test_a_local_run_or_scratch_run_ends_at_once_when_the_user_of_the_arms_canno
     with pytest.raises(SystemExit, match=f"cannot read {hidden / 'code'}"):
         LocalRunner(str(tmp_path / "store")).scratch({"target": "fake", "campaign": "c1", "code": str(hidden / "code"),
                                                       "script": "try.py", "arguments": [], "seconds": 30})
+
+
+class TimedOutBox(FakeBox):
+    """A sandbox that Modal stopped at its time limit, with exit code 124, after the run printed two lines."""
+    stdout = io.StringIO("loaded\ncase 3\n")
+
+    def poll(self):
+        return 124
+
+
+def test_a_run_stopped_by_the_time_limit_of_its_sandbox_says_so_after_its_log(tmp_path, monkeypatch):
+    made = []
+    modal = fake_modal(made)
+    modal.Sandbox.create = lambda *command, **settings: TimedOutBox(made, **settings)
+    modal.Secret = SimpleNamespace(from_dict=lambda keys: keys)
+    monkeypatch.setitem(sys.modules, "modal", modal)
+    for key in AWS_KEYS:
+        monkeypatch.setenv(key, "x")
+    monkeypatch.setattr("harness.runners.runtime", lambda target: {})
+    runner = ModalRunner("fake", str(tmp_path / "store"), gpu="L40S", timeout_s=30)
+    monkeypatch.setattr(runner, "image", lambda: "image")
+    log = runner.run([{"arms": {"best": str(tmp_path / "code")}, "out": "attempts/fake/1"}]).log
+    assert log.startswith("loaded\ncase 3\n") and "time limit of 30 s" in log and made[0].ended

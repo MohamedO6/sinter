@@ -111,8 +111,9 @@ def tool_commands(tools: dict) -> list[str]:
     """The commands that install the kernel tools of a runtime next to its pinned packages.
 
     Every package that is installed already is a constraint, so pip installs only packages that are new. The CUDA
-    toolkit of the pip wheels (``nvidia/<cuda>``, for example ``nvidia/cu13``) becomes ``/usr/local/cuda``, where ``torch.utils.cpp_extension``
-    looks for ``nvcc`` and the headers. The runtime's own ``commands`` run last, for tools that pip does not have.
+    toolkit of the pip wheels (``nvidia/<cuda>``, for example ``nvidia/cu13``) becomes ``/usr/local/cuda``, where
+    ``torch.utils.cpp_extension`` looks for ``nvcc`` and the headers, and ``libcudart.so`` links to the CUDA runtime
+    that it holds, of any major version. The runtime's own ``commands`` run last, for tools that pip does not have.
     """
     packages = " ".join(shlex.quote(package) for package in tools["pip"])
     cuda = f"$(python -c 'import nvidia, os; print(os.path.join(nvidia.__path__[0], \"{tools['cuda']}\"))')"
@@ -121,7 +122,8 @@ def tool_commands(tools: dict) -> list[str]:
             "pip freeze --all > /opt/tools.txt",
             f"python -c {shlex.quote(SAME_PACKAGES)} /opt/pinned.txt /opt/tools.txt",
             f"ln -s {cuda} /usr/local/cuda",
-            "ln -s lib /usr/local/cuda/lib64 && ln -s libcudart.so.13 /usr/local/cuda/lib/libcudart.so",
+            "ln -s lib /usr/local/cuda/lib64 && "
+            "ln -s \"$(cd /usr/local/cuda/lib && ls libcudart.so.* | head -1)\" /usr/local/cuda/lib/libcudart.so",
             *tools.get("commands", [])]
 
 
@@ -222,18 +224,28 @@ class ModalRunner:
 
         weights = load_target(self.target, option).weights(runtime(self.target)["weights"])
         token = {"HF_TOKEN": os.environ["HF_TOKEN"]} if os.environ.get("HF_TOKEN") else {}
-        sandbox = modal.Sandbox.create(
-            app=modal_app(), image=self.image(), timeout=3600,
-            volumes={"/weights": modal.Volume.from_name(modal_name(WEIGHTS_VOLUME), create_if_missing=True)},
-            secrets=[modal.Secret.from_dict(token)] if token else [])
+        volume = modal.Volume.from_name(modal_name(WEIGHTS_VOLUME), create_if_missing=True)
+        sandbox = modal.Sandbox.create(app=modal_app(), image=self.image(), timeout=3600, volumes={"/weights": volume},
+                                       secrets=[modal.Secret.from_dict(token)] if token else [])
         try:
             process = sandbox.exec("bash", "-c", 'python -c "$0" "$@" 2>&1 | tail -5 && sync /weights && du -sh "$3"',
                                    DOWNLOAD, weights["repo"], json.dumps(weights["files"]),
                                    f"/weights/{weights['folder']}", weights.get("revision", ""))
             print("".join(process.stdout))
             process.wait()
+            made = sandbox.exec("find", f"/weights/{weights['folder']}", "-type", "f", "-printf",
+                                "%P %s\n").stdout.read()
         finally:
             sandbox.terminate()
+        # The weights volume is of Modal's first version, which commits what a sandbox wrote after the sandbox ends.
+        wanted = {f"{weights['folder']}/{line.rsplit(' ', 1)[0]}": int(line.rsplit(" ", 1)[1])
+                  for line in made.splitlines()}
+        for _ in range(90):
+            shown = {entry.path: entry.size for entry in volume.listdir(weights["folder"], recursive=True)}
+            if not (missing := [path for path, size in wanted.items() if shown.get(path) != size]):
+                return
+            time.sleep(10)
+        raise SystemExit(f"after 15 minutes the weights volume still lacks {len(missing)} files, such as {missing[0]}")
 
     def python(self, script: str, files: dict[str, str], *arguments: str, timeout_s: int = 900,
                gpu: bool = False) -> str:
@@ -291,14 +303,19 @@ class ModalRunner:
                 files.write_bytes(tar_bytes(Path(folder)), f"{path}.tar")
             files.write_text(json.dumps(jobs), "/job/jobs.json")
             files.write_text("", "/job/ready")
-            while time.time() - start < self.timeout_s + 60:
+            # The limit of the sandbox counts from its start, which can come long after it was asked for.
+            while time.time() - start < self.timeout_s + 1800:
                 try:  # a lost connection is not the end of the run: the results go to the store
-                    if sandbox.poll() is not None:
+                    if (code := sandbox.poll()) is not None:
                         log = sandbox.stdout.read()
+                        if code == 124:  # Modal's exit code for a sandbox that it stopped at its limit
+                            log += f"\nthe sandbox reached its time limit of {self.timeout_s} s and was stopped"
                         break
                 except Exception as error:
                     log = f"lost the connection to the sandbox: {error!r}"
                 time.sleep(5)
+            else:
+                log += f"\nthe harness stopped the sandbox after waiting {time.time() - start:.0f} s for its end"
         finally:
             seconds = time.time() - start
             run = Run(self.gpu, seconds, seconds * dollars_per_second(self.gpu), log)

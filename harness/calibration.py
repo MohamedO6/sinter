@@ -31,6 +31,7 @@ import math
 import shutil
 import subprocess
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict
 from pathlib import Path
 
@@ -89,6 +90,9 @@ def build(target: str, entry: dict, workdir: Path, store, originals: str) -> Pat
     return folder
 
 
+SANDBOXES = 5  # the jobs that run at once
+
+
 def from_attempts(attempts: list[str]) -> list[dict]:
     """Candidates from stored attempts, each given as ``<group>:<attempt id>``."""
     entries = []
@@ -102,8 +106,9 @@ def from_attempts(attempts: list[str]) -> list[dict]:
 
 def run(target: str, runner, workdir: Path, run_id: str, arms_per_job: int = 2, only: list[str] | None = None,
         extra: list[dict] = (), option: str = "", **fields) -> list[tuple[dict, dict]]:
-    """Evaluates the candidates and the ``extra`` ones. Returns each candidate with the raw result that holds its
-    arm."""
+    """Evaluates the candidates and the ``extra`` ones, in jobs of ``arms_per_job`` arms. Each job is a run of its
+    own (on Modal a sandbox of its own), ``SANDBOXES`` at a time. Returns each candidate with the raw result that
+    holds its arm."""
     entries = [entry for entry in candidates(target) if not only or entry["name"] in only] + list(extra)
     job = base_job(target, runner.gpu, option)
     store = open_store(runner.store)
@@ -116,13 +121,18 @@ def run(target: str, runner, workdir: Path, run_id: str, arms_per_job: int = 2, 
         jobs.append(job | {"mode": "evaluate", "arms": arms, "out": f"calibration/{target}/{run_id}/{index}",
                            "save_images": names, "checks": {"arms": names, "steps": "all", "loop_cases": "all"}}
                     | fields)
-    done = runner.run(jobs)
-    print(f"ran {done.seconds:.0f} s on {done.gpu}, about ${done.dollars:.2f}, run id {run_id}")
+    with ThreadPoolExecutor(SANDBOXES) as pool:
+        done = list(pool.map(lambda job: runner.run([job]), jobs))
+    print(f"ran {len(jobs)} jobs, {sum(run.seconds for run in done):.0f} s on {runner.gpu}, about "
+          f"${sum(run.dollars for run in done):.2f}, run id {run_id}")
     results = []
-    for job in jobs:
-        result = read_result(runner.store, job["out"])
+    for job, ran in zip(jobs, done):
+        try:
+            result = read_result(runner.store, job["out"])
+        except Exception as error:
+            raise SystemExit(f"job {job['out']} wrote no result: {error!r}\n{ran.log[-3000:]}")
         if "harness_error" in result:
-            raise SystemExit(result["harness_error"] + done.log[-3000:])
+            raise SystemExit(result["harness_error"] + ran.log[-3000:])
         results += [(entry, result) for entry in entries if entry["name"] in job["arms"]]
     return results
 
