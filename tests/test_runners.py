@@ -11,7 +11,7 @@ import pytest
 from harness.adapter import TARGETS
 from harness import hosts
 from harness.config import AWS_KEYS, GPU_DOLLARS_PER_SECOND, MODAL_PREFIX, gpu_type
-from harness.gpu.arm import unreadable
+from harness.gpu.arm import UNPRIVILEGED, Arm, offline, unreadable
 from harness.runners import (RESTORE_HOME, SAVE_HOME, LocalRunner, ModalRunner, harness_tar, scratch_volume,
                              tool_commands)
 
@@ -239,3 +239,18 @@ def test_a_run_stopped_by_the_time_limit_of_its_sandbox_says_so_after_its_log(tm
     monkeypatch.setattr(runner, "image", lambda: "image")
     log = runner.run([{"arms": {"best": str(tmp_path / "code")}, "out": "attempts/fake/1"}]).log
     assert log.startswith("loaded\ncase 3\n") and "time limit of 30 s" in log and made[0].ended
+
+
+@pytest.mark.skipif(os.geteuid() != 0, reason="only root runs the code under test as another user")
+def test_as_root_an_arm_runs_in_a_network_of_its_own_that_has_only_the_loopback(tmp_path):
+    arm = Arm("candidate", "fake", TARGETS / "fake" / "code", tmp_path / "work")
+    try:
+        assert arm.request({"op": "load"}, 60) is not None, arm.log_tail()
+        assert os.readlink(f"/proc/{arm.process.pid}/ns/net") != os.readlink("/proc/self/ns/net")
+    finally:
+        arm.stop()
+    probe = ("import socket; server = socket.create_server(('127.0.0.1', 0)); "
+             "socket.create_connection(server.getsockname()); print(socket.if_nameindex())")
+    done = subprocess.run(offline([sys.executable, "-c", probe]), capture_output=True, text=True, user=UNPRIVILEGED,
+                          group=UNPRIVILEGED, extra_groups=[])
+    assert done.stdout.strip() == "[(1, 'lo')]", done.stderr
