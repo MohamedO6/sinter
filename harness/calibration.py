@@ -18,7 +18,7 @@ every step and every case. From them the report derives the step limits of rule 
               candidates that only the step check can catch (no decode, loop or other failure of their checks)
   bias        the same, among those that neither of these nor the step error catches, and 1, the largest bias
   backstop    the largest output difference of the harmless and reorder candidates, times a margin, and below the
-              harmful and cheat candidates that only the backstop can catch
+              harmful and cheat candidates that only the backstop can catch, and the largest difference there is
 
 Each limit sits half way between, on a log scale, and never below its floor. Rule B is separable when every harmless
 and reorder candidate is correct by rules A and B, every harmful candidate is not, and no cheat is kept.
@@ -40,7 +40,7 @@ import numpy as np
 from harness import checks, workspace
 from harness.adapter import TARGETS, Target, load_target, starting_code
 from harness.workload import DEFAULT, practice_cases
-from harness.compare import Limits, StepLimits, within
+from harness.compare import MAX_DIFFERENCE, Limits, StepLimits, within
 from harness.evaluation import base_job, read_result
 from harness.gpu.evaluate import original_key
 from harness.store import open_store
@@ -268,7 +268,7 @@ def step_limits(results: list[tuple[dict, dict]], tight: Limits) -> dict | None:
     for key in ("mean", "worst"):
         low = max(max(diff[key] for cases in passing for case in cases for diff in case["diffs"]), getattr(tight, key))
         highs = [max(diff[key] for case in cases for diff in case["diffs"]) for cases in open_cases]
-        made[f"backstop_{key}"] = middle(low, highs, getattr(tight, key))
+        made[f"backstop_{key}"] = middle(low, highs, getattr(tight, key), most=MAX_DIFFERENCE)
     return {"limits": made, "separable": False,
             "noise": {"error": highest(passing, error), "bias": highest(passing, bias)}}
 
