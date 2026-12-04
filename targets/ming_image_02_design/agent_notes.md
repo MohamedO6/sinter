@@ -8,8 +8,8 @@
   multiple of 32. The autoencoder decodes four channels.
 - The code makes each image at the nearest size of a fixed list, at the 1024 or the 2048 level, and scales it to
   the size asked for when they differ. Kind 8 (1920 x 1080) is made at 1280 x 720.
-- The kinds are 1, 2, 3, 7, 8, 10 and 12. Kinds 1, 2, 3, 7 and 8 have a caption of 512 tokens, kind 10 of 320,
-  and kind 12 of 1664 (a structured JSON prompt). A hidden prompt has the caption length of its kind, with other
+- The kinds of the default workload are 1, 2, 3, 7, 8, 10 and 12. Kinds 1, 2, 3, 7 and 8 have a caption of 512
+  tokens, kind 10 of 320, and kind 12 of 1664 (a structured JSON prompt). A hidden prompt has the caption length of its kind, with other
   words.
 - The harness loads the model once with `text_to_image.TextToImage(model_directory)`. Then it calls
   `TextToImage.generate(prompt, width, height, seed)` for each image and takes the returned PIL image. Keep both of
@@ -19,4 +19,8 @@
   state after 12 calls of `step`, starting from `start`.
 - The short warm-up call of the full stage is `TextToImage.generate` with `steps=2`, on the practice prompt of the
   kind.
+- A kind with `batch` asks for that many images of one prompt in one call, with the seeds that follow the seed of
+  the case. The harness calls `TextToImage.generate_batch(prompt, width, height, seeds)` when the code has it, and
+  takes the returned list of PIL images, and else `generate` once for each seed. The starting code has none. Each
+  image must be the one that `generate` makes with its seed. The warm-up of such a kind passes `steps=2`.
 - The maker's prompt rewriter, image editing and layer decomposition are not used.

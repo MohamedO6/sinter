@@ -699,8 +699,9 @@ class Campaign:
             hidden = decision.get("rules", {}).get("hidden")
             rules = f" ({hidden['A']} by rule A, {hidden['B']} by rule B)" if hidden else ""
             passed = "pass" if decision["correct"]["hidden"] else "fail"
+            shared = ", each by its share" if "share" in speed["kinds"][0] else ""
             text.append(f"Hidden prompts: {self.output}s {passed}{rules}. Faster by "
-                        f"{measured(speed)} on average over the {len(speed['kinds'])} kinds. The slowest "
+                        f"{measured(speed)} on average over the {len(speed['kinds'])} kinds{shared}. The slowest "
                         f"kind is {speed['slowest_kind']}: {speed['slowest_change']:+.1%}.")
             text.append(timings_text(speed, result["arms"]["candidate"].get("looks", []), self.rule))
             text.append("The hidden prompt of each kind:\n" + kind_table(speed["kinds"]))
@@ -934,7 +935,8 @@ class Campaign:
         if not self.state["profile"]:
             self.profile_best()
         self.write_profiles()
-        records = attempts(self.store, self.state["target"])
+        records = [record for record in attempts(self.store, self.state["target"])
+                   if (record.get("workload") or DEFAULT) == self.workload]  # the attempts of this workload only
         if self.strategy:
             page = strategy_briefing(self.state, records, self.profile_text(), self.limits, self.rule,
                                      "\n\n".join(filter(None, [self.handoffs(), self.earlier_lists()])))
