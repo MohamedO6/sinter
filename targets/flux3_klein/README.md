@@ -1,6 +1,6 @@
 # FLUX 3 Image Klein
 
-- `code/`: the starting code. It is a copy of https://github.com/black-forest-labs/flux-3-image-klein at commit `bfc8889a4497f846416f253a3972a1941ac698b9`, without the `assets/` and `examples/` folders. Its license is `code/LICENSE` (Apache 2.0). A campaign edits a copy of this folder, and this folder makes the original images, so do not edit it.
+- `code/`: the starting code. It is modified from https://github.com/black-forest-labs/flux-3-image-klein at commit `bfc8889a4497f846416f253a3972a1941ac698b9`, without the `assets/` and `examples/` folders. Its license is `code/LICENSE` (Apache 2.0). A campaign edits a copy of this folder, and this folder makes the original images, so do not edit it.
 - `adapter.py`: how the harness loads the model and makes one image.
 - `runtime.json`: the GPU, the Python packages and the weight files of a run.
 - `cases/practice.json`: one practice case for each kind of input. The hidden cases are only in the store, at `targets/flux3_klein/kinds/hidden.json`.
