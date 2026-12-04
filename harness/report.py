@@ -34,7 +34,8 @@ def named(counts: Counter, names: tuple[str, ...]) -> str:
 
 
 def host_seconds(state: dict, text: str) -> float:
-    """A time that the campaign's host wrote in its local time, as seconds since the epoch."""
+    """A time that the campaign's host wrote in its local time, as seconds since the epoch. Only records and states
+    with no ``created_at`` or ``saved_at`` need it."""
     parsed = time.strptime(text, "%Y-%m-%d %H:%M:%S")
     return calendar.timegm(parsed) if state.get("host") == "modal-cpu" else time.mktime(parsed)  # the sandbox is UTC
 
@@ -54,7 +55,7 @@ def saved(state: dict, result: dict | None, record: dict | None) -> bool:
         return True
     if not state.get("saved"):
         return False
-    started = result["started"] if result else host_seconds(state, record["created"])
+    started = result["started"] if result else record.get("created_at") or host_seconds(state, record["created"])
     return started <= saved_at(state)
 
 

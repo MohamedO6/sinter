@@ -387,6 +387,19 @@ def test_a_failed_session_after_one_that_worked_waits(campaign, monkeypatch):
     assert report["is_error"] and not report["unstarted"]
 
 
+def test_the_wait_after_a_failed_session_comes_before_the_next_iteration(campaign, monkeypatch):
+    monkeypatch.setattr("harness.campaign.RETRY_S", 1000)
+    slept = []
+    monkeypatch.setattr("harness.campaign.time.sleep", lambda seconds: slept.append(seconds))
+    campaign.worked = True  # a session of this process reached the model, so the failure is worth a wait
+    iteration = campaign.iteration
+    failed = [sys.executable, "-c", "print('{\"is_error\": true, \"result\": \"usage limit reached\"}')"]
+    campaign.iteration = lambda model: iteration(model, arguments=failed)
+    assert campaign.run(max_iterations=1) == "1 iterations are done" and 1000 not in slept
+    assert campaign.run(max_iterations=2) == "2 iterations are done" and slept.count(1000) == 1
+    assert campaign.state["seconds"] >= 1000  # the wait counts toward the time limit
+
+
 def test_the_time_of_an_iteration_includes_the_first_profile(campaign):
     profile_best = campaign.profile_best
     campaign.profile_best = lambda: time.sleep(1) or profile_best()
