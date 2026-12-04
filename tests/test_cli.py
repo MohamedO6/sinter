@@ -111,6 +111,39 @@ def test_a_campaign_on_another_host_is_put_in_the_store_and_continued_from_it(tm
     assert "caps: GPU $5.00, agent $2.00, 6 hours" in capsys.readouterr().out
 
 
+def test_stop_finish_ends_a_campaign_with_its_final_measurement_on_this_machine_and_on_a_host(tmp_path, capsys,
+                                                                                               monkeypatch):
+    started, finished = [], []
+    monkeypatch.setitem(hosts.HOSTS, "modal-cpu", lambda *arguments: started.append(arguments) or "sb-1")
+    monkeypatch.setattr("harness.cli.CAMPAIGNS", tmp_path / "campaigns")
+    monkeypatch.setattr("harness.cli.Campaign.finish", lambda self: finished.append(self.state["id"]))
+    monkeypatch.setattr(hosts, "stop", lambda campaign_id: pytest.fail("the sandbox was ended"))
+    store = ["--store", str(tmp_path / "store")]
+    caps = ["--gpu-dollars", "0", "--agent-dollars", "1", "--hours", "1", "--max-failures-in-a-row", "1"]
+    main(["campaign", "--target", "fake", "--local", *store, *caps, "--max-iterations", "0"])
+    (here,) = [path.name for path in (tmp_path / "campaigns").iterdir()]
+    main(["stop", "--finish", "--campaign", here, *store])
+    main(["status", "--campaign", here, *store])
+    assert "A stop is requested" in capsys.readouterr().out
+    main(["campaign", "--folder", str(tmp_path / "campaigns" / here), "--local", *store, "--yes"])
+    assert "stopped: a stop is requested" in capsys.readouterr().out and finished == [here]
+    main(["status", "--campaign", here, *store])
+    assert "A stop is requested" not in capsys.readouterr().out  # the loop deleted the request it met
+
+    main(["campaign", "--host", "modal-cpu", "--target", "fake", "--local", *store, *caps, "--max-iterations", "0",
+          "--yes"])
+    (there, passed, _, _), = started
+    monkeypatch.setattr(hosts, "find", lambda campaign_id: None)
+    with pytest.raises(SystemExit, match="No sandbox of this campaign is running"):
+        main(["stop", "--finish", "--campaign", there, *store])
+    running = type("Running", (), {"poll": lambda self: None})()
+    monkeypatch.setattr(hosts, "find", lambda campaign_id: running)
+    main(["stop", "--finish", "--campaign", there, *store])
+    assert passed[-2:] == ["--max-iterations", "0"]
+    main(["campaign", "--resume", there, *passed[:-2]])  # what the host runs, with no iteration cap
+    assert "stopped: a stop is requested" in capsys.readouterr().out and finished == [here, there]
+
+
 def test_calibrate_writes_the_step_limits_of_a_stored_run_and_keeps_the_pixel_limits(tmp_path, capsys, monkeypatch):
     store = LocalStore(tmp_path / "store")
     store.put("targets/fake/kinds/hidden.json", dumps(HIDDEN).encode())

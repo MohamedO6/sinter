@@ -6,13 +6,14 @@ import argparse
 import json
 import statistics
 import tempfile
+import time
 from collections import Counter
 from dataclasses import asdict
 from pathlib import Path
 
 from harness import calibration, cleanup, hosts, report, smoke
 from harness.adapter import TARGETS, load_target, names, option_text, starting_code
-from harness.campaign import Campaign, scratch
+from harness.campaign import Campaign, scratch, stop_key
 from harness.compare import Limits
 from harness.config import CAMPAIGNS, load_env, store_uri
 from harness.export import code_patches, export_branch
@@ -209,6 +210,8 @@ def status(args) -> None:
     if newer:  # the iteration in progress, which the saved state does not count yet
         counts += f"; after the last save: {count(newer)}"
     print(f"{'stopped: ' + state['stopped'] if state['stopped'] else 'not stopped'}; saved {state['saved']}")
+    if store.exists(stop_key(state["id"])):
+        print("A stop is requested: the session in progress ends, then the final measurement runs.")
     if state["host"] == "modal-cpu":
         sandbox = hosts.find(state["id"])
         code = sandbox and sandbox.poll()
@@ -242,8 +245,23 @@ def smoke_command(args) -> None:
 
 
 def stop(args) -> None:
+    if args.finish:
+        return request_stop(args)
     print("The sandbox is stopped." if hosts.stop(args.campaign) else "No sandbox of this campaign is running.")
     print(f"Continue the campaign with: sinter campaign --host modal-cpu --resume {args.campaign}")
+
+
+def request_stop(args) -> None:
+    """Leaves a stop request in the store, where the campaign loop reads it, on this machine or in a sandbox."""
+    state = stored_state(args, args.campaign)
+    if state["host"] == "modal-cpu" and ((sandbox := hosts.find(state["id"])) is None or sandbox.poll() is not None):
+        raise SystemExit("No sandbox of this campaign is running, so no loop would read the request. Continue it with "
+                         f"a GPU cap below its spend to get the final measurement: sinter campaign --host modal-cpu "
+                         f"--resume {state['id']} --gpu-dollars <dollars>")
+    open_store(args.store or store_uri()).put(stop_key(state["id"]), json.dumps({"requested": time.time()}).encode())
+    print("The stop is requested. Within a minute the session in progress gets the time to write its handoff, as at "
+          "the time limit, then the campaign saves and runs the final measurement. A campaign that is not running "
+          f"reads the request when it continues. Follow it with: sinter status --campaign {state['id']}")
 
 
 def cleanup_command(args) -> None:
@@ -460,7 +478,10 @@ def main(argv: list[str] | None = None) -> None:
                   ("store", "yes"))
     sub.add_argument("--host", choices=list(hosts.HOSTS), default="laptop", help="where the loop and the agent run")
     sub.add_argument("--model", help="the model of the agent; the default is AGENT_MODEL in harness/config.py")
-    command("stop", stop, "end the sandbox of a campaign", ()).add_argument("--campaign", metavar="ID", required=True)
+    sub = command("stop", stop, "end the sandbox of a campaign", ("store",))
+    sub.add_argument("--campaign", metavar="ID", required=True)
+    sub.add_argument("--finish", action="store_true", help="end the session in progress as at the time limit, save, "
+                                                           "and run the final measurement")
     sub = command("export", export, "put the kept commits of a campaign on a branch of this repository",
                   ("store",))
     sub.add_argument("--campaign", metavar="ID", help="the campaign, read from the store")

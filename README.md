@@ -29,6 +29,7 @@ sinter weights --target <name>
 sinter originals --target <name>
 sinter campaign --target <name> --gpu-dollars G --agent-dollars A --hours H --max-failures-in-a-row N
 sinter status --campaign <id>
+sinter stop --finish --campaign <id>   # end it early, with its final measurement
 sinter export --campaign <id>      # kept commits on branch campaign/<id>
 ```
 
