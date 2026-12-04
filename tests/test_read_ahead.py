@@ -31,3 +31,15 @@ def test_the_parts_of_a_file_read_it_whole_and_the_job_waits_for_them(tmp_path, 
     read_weights()
     assert evaluate.AHEAD == [] and "read_ahead" in evaluate.SPENT
 
+
+def test_the_first_load_of_a_script_reads_the_weights_ahead(monkeypatch):
+    from harness.gpu import bench
+
+    started = []
+    monkeypatch.setattr(bench, "READ", [])
+    monkeypatch.setattr(bench, "read_ahead", lambda job: started.append(job) or evaluate.ThreadPoolExecutor(1))
+    monkeypatch.setattr(bench, "InProcess", lambda name, code: type("Loaded", (), {"request": lambda *a: {}})())
+    monkeypatch.setenv("SCRATCH_TARGET", "fake")
+    bench.load()
+    bench.load()
+    assert started == [{"target": "fake", "option": ""}]

@@ -34,12 +34,14 @@ from harness.cases import Case
 from harness.checks import rule_b
 from harness.compare import Limits, within
 from harness.gpu.arm import Arm
-from harness.gpu.evaluate import DEFAULTS, difference, loop_check, original_key, run_case, state_key, step_checks
+from harness.gpu.evaluate import (DEFAULTS, difference, loop_check, original_key, read_ahead, run_case, state_key,
+                                  step_checks)
 from harness.gpu.worker import handle
 from harness.store import LocalStore
 
 WORK = Path(tempfile.mkdtemp(prefix="bench-"))
 atexit.register(shutil.rmtree, WORK, ignore_errors=True)
+READ = []  # holds True once a load of this process has read the weight files ahead
 
 
 def target() -> str:
@@ -76,11 +78,19 @@ class InProcess:
 
 
 def load(folder: str | Path = ".", worker: bool = False, name: str | None = None):
-    """The code in ``folder``, loaded. ``.target`` of a version in this process is its adapter."""
+    """The code in ``folder``, loaded. ``.target`` of a version in this process is its adapter. The first load reads
+    the weight files ahead, as a test does, and returns when that read has ended."""
     code = Path(folder).resolve()
     name = name or f"{code.name}-{secrets.token_hex(2)}"
+    ahead = None
+    if not READ:
+        READ.append(True)
+        ahead = read_ahead({"target": target(), "option": option()})
     arm = Arm(name, target(), code, WORK, option()) if worker else InProcess(name, code)
-    if arm.request({"op": "load"}, DEFAULTS["load_timeout_s"]) is None:
+    loaded = arm.request({"op": "load"}, DEFAULTS["load_timeout_s"])
+    if ahead:
+        ahead.shutdown()
+    if loaded is None:
         raise RuntimeError(f"{code} did not load: {arm.error}\n{arm.log_tail()}")
     return arm
 
