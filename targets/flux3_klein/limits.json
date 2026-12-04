@@ -8,5 +8,9 @@
       "backstop_mean": 75.531862894694,
       "backstop_worst": 255.0
     }
+  },
+  "B200 workload=batched": {
+    "mean": 0.014961857660509276,
+    "worst": 0.1961544353309402
   }
 }
