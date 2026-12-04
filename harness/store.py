@@ -1,9 +1,16 @@
 """Where run outputs are kept: an S3 bucket, or a local folder for tests."""
 
+import io
 import os
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 STORE_ENV = "HARNESS_STORE"  # "s3://<bucket>/<prefix>" or a local path
+# One stream to S3 is as fast as the round trip allows: about 100 MB/s from a Modal sandbox in the bucket's region,
+# 4 to 20 MB/s from one in another continent. Modal places a sandbox in any region, so an object moves in parts of
+# PART bytes, PART_THREADS at a time.
+PART = 8 << 20
+PART_THREADS = 32
 
 
 class LocalStore:
@@ -32,17 +39,37 @@ class LocalStore:
 
 
 class S3Store:
-    def __init__(self, bucket: str, prefix: str = ""):
+    def __init__(self, bucket: str, prefix: str = "", client=None):
         import boto3
+        from boto3.s3.transfer import TransferConfig
+        from botocore.config import Config
 
-        self.client, self.bucket = boto3.client("s3"), bucket
-        self.prefix = prefix.strip("/") + "/" if prefix.strip("/") else ""
+        self.client = client or boto3.client("s3", config=Config(max_pool_connections=64))
+        self.bucket, self.prefix = bucket, prefix.strip("/") + "/" if prefix.strip("/") else ""
+        self.transfer = TransferConfig(multipart_threshold=PART, multipart_chunksize=PART, max_concurrency=PART_THREADS)
 
     def put(self, key: str, data: bytes) -> None:
-        self.client.put_object(Bucket=self.bucket, Key=self.prefix + key, Body=data)
+        self.client.upload_fileobj(io.BytesIO(data), self.bucket, self.prefix + key, Config=self.transfer)
 
     def get(self, key: str) -> bytes:
-        return self.client.get_object(Bucket=self.bucket, Key=self.prefix + key)["Body"].read()
+        """The first part tells the size; the other parts come in parallel, from the same version of the object."""
+        from botocore.exceptions import ClientError
+
+        read = lambda start, **more: self.client.get_object(Bucket=self.bucket, Key=self.prefix + key,
+                                                            Range=f"bytes={start}-{start + PART - 1}", **more)
+        try:
+            first = read(0)
+        except ClientError as error:
+            if error.response["Error"]["Code"] == "InvalidRange":  # an empty object has no first byte
+                return b""
+            raise
+        size = int(first["ContentRange"].rpartition("/")[2])
+        parts = [first["Body"].read()]
+        if size > PART:
+            with ThreadPoolExecutor(PART_THREADS) as pool:
+                parts += pool.map(lambda start: read(start, IfMatch=first["ETag"])["Body"].read(),
+                                  range(PART, size, PART))
+        return b"".join(parts)
 
     def exists(self, key: str) -> bool:
         return self.prefix + key in self._keys(key)
