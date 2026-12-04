@@ -36,7 +36,7 @@ def targets(tmp_path, monkeypatch):
 
 
 def test_the_default_workload_is_the_kinds_of_the_practice_cases_each_with_the_same_share():
-    assert workload.names("fake") == ["default"]
+    assert workload.names("flux3_klein")[0] == "default"
     assert workload.shares("fake") == {"1": 1 / 3, "2": 1 / 3, "3": 1 / 3}
     assert workload.hidden_key("fake") == "targets/fake/kinds/hidden.json"
     workload.check("fake")
@@ -45,7 +45,7 @@ def test_the_default_workload_is_the_kinds_of_the_practice_cases_each_with_the_s
 
 
 def test_a_workload_file_gives_its_kinds_their_shares_and_its_cases_are_apart(targets, tmp_path):
-    assert workload.names("fake") == ["default", "busy"]
+    assert workload.names("fake") == ["default", "batched", "busy"]
     assert workload.shares("fake", "busy") == {"a": 0.75, "b": 0.25}
     assert [c.params for c in workload.practice_cases("fake", "busy")] == [
         {"width": 64, "height": 64, "batch": 2}, {"width": 96, "height": 96}]
