@@ -688,9 +688,10 @@ class Campaign:
                         f"test looked first at look {result['job']['first_look']}.")
         if "improvement" in speed:
             self.state["final_dollars"] = max(run["dollars"], self.state.get("final_dollars") or 0.0)
-            self.state["best_s"] = speed["candidate_s" if decision["verdict"] == "kept" else "best_s"]
             if self.state["baseline_s"] is None:
-                self.state["baseline_s"] = speed["best_s"]
+                self.state["baseline_s"] = self.state["best_s"] = speed["best_s"]
+            if decision["verdict"] == "kept":  # the gain of one host: the times of two hosts do not compare
+                self.state["best_s"] *= speed["candidate_s"] / speed["best_s"]
             hidden = decision.get("rules", {}).get("hidden")
             rules = f" ({hidden['A']} by rule A, {hidden['B']} by rule B)" if hidden else ""
             passed = "pass" if decision["correct"]["hidden"] else "fail"

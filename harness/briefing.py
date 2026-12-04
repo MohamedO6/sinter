@@ -298,9 +298,9 @@ def standing(state: dict) -> str:
              f"of {caps['max_failures_in_a_row']}."]
     if state.get("baseline_s"):
         lines.append(f"- The code at the start of this campaign: about {state['baseline_s']:.3f} s per "
-                     f"{load_target(state['target']).output}, averaged "
-                     f"over the kinds. The current best: about {state['best_s']:.3f} s. Kept changes so far: "
-                     f"{state['kept']}.")
+                     f"{load_target(state['target']).output}, averaged over the kinds. The current best: about "
+                     f"{state['best_s']:.3f} s, from the gain that each kept change measured against its best. Kept "
+                     f"changes so far: {state['kept']}.")
     else:
         lines.append("- No evaluation has run yet. The current best is the code at the start of this campaign.")
     lines.append(f"- GPU budget: ${state['gpu_dollars']:.2f} of ${caps['gpu_dollars']:.2f} used. The last GPU run "
