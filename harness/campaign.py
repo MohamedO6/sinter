@@ -1144,8 +1144,11 @@ class Campaign:
         self.state["stopped"] = reason
         self.backup()
         if reason == STOPPING:  # the request is met: a campaign that continues later does not stop at once
-            self.store.delete(stop_key(self.state["id"]))
             self.stop_seen = None
+            try:
+                self.store.delete(stop_key(self.state["id"]))
+            except Exception as error:  # the final measurement still runs
+                print(f"could not delete the stop request: {error!r}", flush=True)
         return reason
 
     def finish(self, passes: int = TIMED_PASSES) -> dict | None:
