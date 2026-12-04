@@ -38,3 +38,5 @@ Set in `harness/gpu/arm.py`, `harness/gpu/scratch.py` and `harness/runners.py`. 
 - The agent's shell reads the campaign folder outside its workspace: [#72](https://github.com/lucasliao0403/sinter/issues/72).
 - The agent needs a stronger sandbox: [#27](https://github.com/lucasliao0403/sinter/issues/27).
 - Prompt injection from web pages is possible: the agent reads any page that `WebFetch` reaches.
+
+Report a vulnerability as [`SECURITY.md`](../SECURITY.md) says.

@@ -1,0 +1,15 @@
+name: Feature
+description: A capability the agent or the operator needs.
+labels: [feature]
+body:
+  - type: textarea
+    id: need
+    attributes:
+      label: Need
+      description: What a run showed that the agent or the operator cannot do now. Name the run if you have one.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposal
