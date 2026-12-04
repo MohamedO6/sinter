@@ -62,13 +62,13 @@ def load_env(path: Path = ROOT / ".env") -> None:
             os.environ.setdefault(key, value.strip().strip("'\""))
 
 
-def bucket() -> str:
-    """The S3 bucket of the store."""
-    if not os.environ.get("BENCH_S3_BUCKET"):
-        raise SystemExit(f"No store is set. Pass --store <folder> (a folder serves a run with --local), or set "
-                         f"{STORE_ENV} to a folder or to s3://<bucket>/<prefix>, or set BENCH_S3_BUCKET.")
-    return os.environ["BENCH_S3_BUCKET"]
-
-
 def store_uri() -> str:
-    return os.environ.get(STORE_ENV) or f"s3://{bucket()}/harness"
+    """The store that ``HARNESS_STORE`` names: ``s3://<bucket>/<prefix>``, or a folder, as an absolute path because the
+    evaluator and the arms run in other folders. When it is not set, a bucket in ``BENCH_S3_BUCKET`` stands for
+    ``s3://<bucket>/harness``."""
+    uri = os.environ.get(STORE_ENV) or (f"s3://{os.environ['BENCH_S3_BUCKET']}/harness"
+                                        if os.environ.get("BENCH_S3_BUCKET") else "")
+    if not uri:
+        raise SystemExit(f"No store is set. Pass --store <folder> (a folder serves a run with --local), or set "
+                         f"{STORE_ENV} to a folder or to s3://<bucket>/<prefix>.")
+    return uri if uri.startswith("s3://") else str(Path(uri).resolve())

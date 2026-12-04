@@ -1,7 +1,7 @@
 import re
 from pathlib import Path
 
-from harness.config import AWS_KEYS, ROOT, default_campaigns
+from harness.config import AWS_KEYS, ROOT, default_campaigns, store_uri
 from harness.hosts import PASSED
 
 
@@ -17,6 +17,18 @@ def test_env_example_names_every_variable_that_the_harness_reads():
     # os.environ["X"], os.environ.get("X"), X_ENV = "X", LOGIN = "X", and the names that scratch.py sets for a script
     read = re.compile(r"""environ(?:\[|\.get\()["'](\w+)|(?:_ENV|LOGIN) = "(\w+)"|"([A-Z_]+)": "[a-z]+",""")
     names = {name for path in sources for match in read.findall(path.read_text()) for name in match if name}
-    names = (names | {*AWS_KEYS, *PASSED}) - {"PATH", "HOME"}
+    # BENCH_S3_BUCKET is a fallback of HARNESS_STORE that .env.example leaves out, so that it names one setting.
+    names = (names | {*AWS_KEYS, *PASSED}) - {"PATH", "HOME", "BENCH_S3_BUCKET"}
     listed = set(re.findall(r"\b[A-Z][A-Z0-9_]{2,}\b", (ROOT / ".env.example").read_text()))
     assert {"PRACTICE_STORE", "CLAUDE_CODE_OAUTH_TOKEN"} <= names and not names - listed
+
+
+def test_the_store_is_harness_store_with_a_folder_made_absolute_or_else_the_bucket(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("BENCH_S3_BUCKET", "b")
+    monkeypatch.setenv("HARNESS_STORE", "store")
+    assert store_uri() == str(tmp_path / "store")
+    monkeypatch.setenv("HARNESS_STORE", "s3://other/runs")
+    assert store_uri() == "s3://other/runs"
+    monkeypatch.delenv("HARNESS_STORE")
+    assert store_uri() == "s3://b/harness"

@@ -81,7 +81,7 @@ def test_scratch_runs_return_their_output_and_the_iteration_goes_on(campaign, tm
     assert f"SCRATCH  7 runs, {state['scratch_seconds']:.0f} s of GPU, ${state['scratch_dollars']:.2f}" in text
     assert f"scratch runs {state['scratch_seconds']:.0f} s" in text
     assert "TESTS    0 quick only" in text and "1 ran all kinds" in text  # scratch runs are no tests
-    main(["status", "--campaign", "fake-1", "--local", "--store", str(campaign.store.root)])
+    main(["status", "--campaign", "fake-1", "--store", str(campaign.store.root)])
     assert f"scratch runs: 7, ${state['scratch_dollars']:.2f} of the GPU cost" in capsys.readouterr().out
     campaign.iteration(arguments=[sys.executable, "-c", "print('{}')"])  # the next iteration starts with none
     assert not (campaign.workspace / ".harness" / "scratch").exists()

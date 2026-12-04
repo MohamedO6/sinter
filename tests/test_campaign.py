@@ -150,7 +150,7 @@ def test_another_machine_continues_a_campaign_from_the_store(campaign, tmp_path,
     session(campaign, tmp_path, FAST, "compute each row once")
     assert campaign.run(max_iterations=0) == "0 iterations are done"
     store = str(campaign.store.root)
-    main(["status", "--campaign", "fake-1", "--local", "--store", store])
+    main(["status", "--campaign", "fake-1", "--store", store])
     out = capsys.readouterr().out
     assert "stopped: 0 iterations are done" in out and "attempts: 1 kept, 0 rejected" in out
     assert "1 iterations, 1 kept" in out and "compute each row once" in out
@@ -172,7 +172,7 @@ def test_another_machine_continues_a_campaign_from_the_store(campaign, tmp_path,
     for line in (["init", "-q", "-b", "main"], ["add", "-A"], ["commit", "-q", "-m", "start"]):
         workspace.git(repo, *line)
     monkeypatch.setattr("harness.export.ROOT", repo)
-    main(["export", "--campaign", "fake-1", "--local", "--store", store])
+    main(["export", "--campaign", "fake-1", "--store", store])
     assert "branch: campaign/fake-1" in capsys.readouterr().out
     assert "if True" in workspace.git(repo, "show", "campaign/fake-1:targets/fake/code/fakemodel.py")
 
