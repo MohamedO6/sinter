@@ -172,12 +172,22 @@ class Campaign:
         """The time of the campaign: of its iterations, with the one in progress. A pause does not count."""
         return self.state["seconds"] + (time.time() - self.started if self.started else 0.0)
 
+    def final_dollars(self) -> float:
+        """What the final measurement is expected to cost: the most that one test with a full stage has cost. Until a
+        test has run its full stage, a tenth of the GPU cap."""
+        known = self.state.get("final_dollars")
+        return 0.1 * self.state["caps"]["gpu_dollars"] if known is None else known
+
+    def left(self) -> float:
+        """The GPU budget that is left for iterations: the cap, less the spend so far and the expected cost of the
+        final measurement, which runs after the loop and must fit in the cap too."""
+        return self.state["caps"]["gpu_dollars"] - self.state["gpu_dollars"] - self.final_dollars()
+
     def spent(self) -> str | None:
-        """Why the agent's GPU commands run nothing more: what is left of the GPU budget does not pay for one more
-        run at the cost of the last one, or the time of the campaign is used. A GPU that costs nothing, as in a local
+        """Why the agent's GPU commands run nothing more: what is left of the GPU budget for iterations does not pay
+        for one more run at the cost of the last one, or the time of the campaign is used. A GPU that costs nothing, as in a local
         campaign, uses no budget, so even a cap of 0 lets it run."""
-        state, caps = self.state, self.state["caps"]
-        left = caps["gpu_dollars"] - state["gpu_dollars"]
+        state, caps, left = self.state, self.state["caps"], self.left()
         if left < 0 or left < (state.get("run_dollars") or 0.0) or (left == 0 and dollars_per_second(self.runner.gpu)):
             return "the GPU budget is used"
         if self.seconds() >= caps["hours"] * 3600:
@@ -195,8 +205,7 @@ class Campaign:
             return why
         # The budget is also used when what is left does not pay for one more iteration at the mean cost so far.
         # With less than that, the agent can start work and cannot test it.
-        left = caps["gpu_dollars"] - state["gpu_dollars"]
-        if left < state["gpu_dollars"] / max(1, state["iterations"]):
+        if self.left() < state["gpu_dollars"] / max(1, state["iterations"]):
             return "the GPU budget is used"
         if state["agent_dollars"] >= caps["agent_dollars"]:
             return "the agent budget is used"
@@ -660,6 +669,7 @@ class Campaign:
                         "each pair of processes counting the same, and the looks of the earlier tests count, so this "
                         f"test looked first at look {result['job']['first_look']}.")
         if "improvement" in speed:
+            self.state["final_dollars"] = max(run["dollars"], self.state.get("final_dollars") or 0.0)
             self.state["best_s"] = speed["candidate_s" if decision["verdict"] == "kept" else "best_s"]
             if self.state["baseline_s"] is None:
                 self.state["baseline_s"] = speed["best_s"]

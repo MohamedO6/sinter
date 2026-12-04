@@ -2,6 +2,7 @@ import json
 import shutil
 import sys
 import time
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -217,6 +218,22 @@ def test_a_session_with_no_submit_counts_as_a_failure_in_a_row(campaign):
 def test_the_gpu_budget_stops_a_campaign(campaign):
     campaign.state["gpu_dollars"] = 10.0
     assert campaign.stop_reason() == "the GPU budget is used" and campaign.test([])[1] == 1
+
+
+def test_the_final_measurement_fits_in_the_gpu_cap(campaign, tmp_path):
+    local = campaign.runner.run
+    campaign.runner.run = lambda jobs: replace(local(jobs), dollars=3.0)  # every run costs $3 of the $10 cap
+    assert campaign.final_dollars() == 1.0  # a tenth of the cap, before any test has run its full stage
+    report = scripted(campaign, tmp_path, f"edit({FAST[0]!r}, {FAST[1]!r})\n"
+                      "out['kept'] = run('.harness/bin/test', '1', 'compute each row once')\n"
+                      f"edit({FEWER_STEPS[0]!r}, {FEWER_STEPS[1]!r})\n"
+                      "out['refused'] = run('.harness/bin/test', '1', 'one step less')")
+    # The first profile and the test cost $6, and the final measurement is expected to cost what the test did.
+    assert "Verdict: kept." in report["kept"] and campaign.final_dollars() == 3.0
+    assert report["refused"].startswith("The GPU budget is used") and campaign.state["gpu_dollars"] == 6.0
+    assert campaign.run() == "the GPU budget is used"
+    campaign.finish()
+    assert campaign.state["final"] and campaign.state["gpu_dollars"] == 9.0
 
 
 def test_a_gpu_cap_of_0_stops_a_paid_campaign_and_not_a_free_one(campaign):
