@@ -26,7 +26,7 @@ def targets(tmp_path, monkeypatch):
     """The fake target with a workload "busy" of two kinds, its cases in git."""
     root = tmp_path / "targets"
     shutil.copytree(TARGETS / "fake", root / "fake", ignore=shutil.ignore_patterns("code"))
-    (root / "fake" / "workloads").mkdir()
+    (root / "fake" / "workloads").mkdir(exist_ok=True)
     (root / "fake" / "workloads" / "busy.json").write_text(json.dumps({"about": "test", "kinds": KINDS}))
     (root / "fake" / "cases" / "busy").mkdir()
     for group in ("practice", "hidden"):
