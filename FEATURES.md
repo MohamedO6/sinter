@@ -4,7 +4,7 @@ Every feature of the harness on `main`: the ones it has now, and the ones it had
 
 Each entry names the commits that added it (short hash and date, and the merge commit when there is one) and the evidence that the history gives. "Not recorded" means the history gives none. To restore a removed feature, revert the commit that removed it, or read the commits that added it.
 
-Campaign ids in the evidence are shortened to their last part: `063b` is `flux3_klein-20261128-171015-063b` (Fable 5.2 at high effort, 12 sessions, 7 kept changes), and `0828` is `flux3_klein-20261130-093441-0828` (Fable 5.2 at high effort, 6 sessions, 7 kept changes).
+Campaign ids in the evidence are shortened to their last part: `063b` is `flux3_klein-20261128-171015-063b` (Fable 5.2 at high effort, 12 sessions, 7 kept changes), and `0828` is `flux3_klein-20261130-093441-0828` (Fable 5.2 at high effort, 6 sessions, 7 kept changes). `1f69` is `ming_image_02_design-20261203-062328-1f69` and `65d1` is `ergo-20261202-075808-65d1`.
 
 ## Current features
 
@@ -62,6 +62,7 @@ Campaign ids in the evidence are shortened to their last part: `063b` is `flux3_
 | Unfinished attempt | Files that no attempt holds at the end of a session are stored as an attempt with the verdict `unfinished`. | `Campaign.keep_unfinished` | 57bdb6f (2026-11-24), 4b7bfa4 (2026-11-30) | The next step of a project starts from them |
 | Session time bounds | A session ends after 3 hours (`ITERATION_S`), or 10 minutes (`GRACE_S`) after the hours of the campaign are used. No turn limit. | `harness/config.py` | 4916409 (2026-11-19); d3d122f, merge 8d7f85c (2026-11-30) | Issues 57 and 73 |
 | Briefing as a file | The briefing is also `.harness/briefing.md` in the workspace. | `FILE` in `harness/briefing.py` | 683fff9; merge 8d7f85c (2026-11-30) | `063b`: the agent read its briefing back with sed from `../sessions/` after compactions |
+| Commands at once | Each command of the agent runs in a thread of its own, so a command does not wait for the GPU run of another, and the agent can start a command with Claude Code's `run_in_background` and go on working. A test commits the files when it starts and measures that commit. A test that ends after another test was kept while it ran is rejected; a second test of the same files against the same best is refused while the first runs; the GPU budget counts each run in progress at the cost of the last run. | `Campaign.serve`, `Campaign.reply`, `Campaign.on_gpu` in `harness/campaign.py`; `environment` in `harness/backends/claude.py` | c89e702, 0f13e7b, 90ecb5b (2026-12-04) | `1f69`: 12 tests started with nohup, a 6.5 s scratch run waited 483 s and a `kb` call 392 s for a test, and one empty test log was polled for 30 minutes; `65d1`: 465 s of scratch runs waited for tests. Sessions of four campaigns: the agent thinks 35% of the time and waits for scratch runs 31%, tests 23%. Issue 38 |
 
 ### Projects and directions
 
