@@ -10,6 +10,7 @@ A target is one model, in the folder `targets/<name>/`. The harness finds every 
 - `adapter.py`: a class `Target` that loads the code and makes the output of a case (see below).
 - `agent_notes.md`: notes on this model, which every briefing shows, such as the entry points that the agent must keep.
 - `cases/practice.json`: one practice prompt for each kind of input.
+- `workloads/<name>.json` (optional): a workload, its kinds with the share of each (see `harness/workload.py`). Its cases are in `cases/<name>/`. Without `workloads/default.json`, the default workload is the kinds of `cases/practice.json`, each with the same share.
 - the hidden cases: in the store, at `targets/<name>/kinds/hidden.json`. A target whose hidden cases are no secret, such as a fake one, keeps them in the repository, in `cases/hidden.json`, which serves when the store has none.
 - `calibration/`: the candidates that set the allowed difference: `candidates.json` lists them with their group, and `<name>.patch` is each one's change to the starting code (see `harness/calibration.py`).
 - `limits.json`: the allowed difference for each GPU type (`cpu` for `fake`), and the step limits when the target has single steps. `sinter calibrate --write` writes it.
@@ -17,12 +18,12 @@ A target is one model, in the folder `targets/<name>/`. The harness finds every 
 A target that runs on a GPU adds:
 
 - `runtime.json`: the GPU, the pinned packages, the weight files of a run and the kernel tools (`kernel_tools`: compilers and packages that the image installs after the pinned packages, without changing any of their versions; see `knowledge/kernels/tools.md`).
-- `make_cases.py`: puts the hidden cases in the store, one of each kind of `cases/practice.json`, which it keeps; it draws the practice cases only when the file is missing or with `--new-practice` (`targets/shared/command.py`). `targets/shared/make_cases.py` does it for a language model.
+- `make_cases.py`: puts the hidden cases in the store, one of each kind of `cases/practice.json`, which it keeps; it draws the practice cases only when the file is missing or with `--new-practice` (`targets/shared/command.py`). `targets/shared/make_cases.py` does it for a language model. A `make_cases.py` that passes `workloads=True` takes `--workload <name>` and draws the kinds of that workload.
 - `README.md`: the source of the code, the licenses of the code and the weights, and the table of the kinds.
 
 ## What a target provides
 
-An adapter (`harness/adapter.py`) loads the code and makes the output of a case with `generate`. The output is any numpy array: an image for FLUX 3 Image Klein, the scores of the new tokens for a language model. The adapter also says:
+An adapter (`harness/adapter.py`) loads the code and makes the output of a case with `generate`. The output is any numpy array: an image for FLUX 3 Image Klein, the scores of the new tokens for a language model. An image case with `batch` above 1 asks for that many images of its prompt, with seeds `seed`, `seed + 1`, ..., in one call; the adapter stacks them (`seeds` and `stacked` in `harness/adapter.py`), each is compared with its own original, and the time is that of the call. The adapter also says:
 
 - `difference`: how far an output is from its original, as the two numbers that the limits bound, `mean` and `worst`. The default compares images: the mean difference and the worst 16 x 16 spot, on the 0 to 255 scale.
 - `output_file`: the file of an output for a person to look at. The default is a PNG image.

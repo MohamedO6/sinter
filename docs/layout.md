@@ -14,7 +14,7 @@
 - `knowledge/`: the knowledge base that the agent reads; [`knowledge/README.md`](../knowledge/README.md) holds its rules.
 - `docs/`: these pages.
 
-`targets/flux3_klein/README.md` lists the 24 kinds of FLUX 3 Image Klein, and `targets/ming_image_02_design/README.md` the 7 kinds of Ming-Image-0.2-Design. `targets/ergo/README.md` and `targets/qwen/README.md` list their kinds of workload.
+`targets/<name>/workloads/` holds the workloads of a target. `targets/flux3_klein/README.md` lists the 24 kinds of the default workload of FLUX 3 Image Klein, and `targets/ming_image_02_design/README.md` the 7 kinds of Ming-Image-0.2-Design. `targets/ergo/README.md` and `targets/qwen/README.md` list their kinds of workload.
 
 ## Where things live
 
