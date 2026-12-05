@@ -119,6 +119,9 @@ def main() -> None:
     parser.add_argument("--replies", required=True)
     args = parser.parse_args()
     os.environ |= tool_env(Path(os.environ["HOME"]))  # the tools of this Python, before a library reads them
+    # Triton keeps the timings of triton.autotune in its cache, keyed by the source of the kernel, so a script tunes
+    # again only a kernel whose source changed.
+    os.environ.setdefault("TRITON_CACHE_AUTOTUNING", "1")
     held.install()
     session = Session(load_target(args.target, args.option), args.runs)
     with open(args.requests) as requests, open(args.replies, "w") as replies:

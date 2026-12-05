@@ -157,3 +157,7 @@ def test_a_restored_process_is_seen_to_end_though_it_is_no_child(tmp_path):
     process.kill()
     assert restored.wait() == -9
     process.wait()
+
+
+def test_a_session_keeps_the_timings_of_triton_autotune(scripts):
+    assert scripts.run("import os\nprint(os.environ['TRITON_CACHE_AUTOTUNING'])\n")["stdout"] == "1\n"
