@@ -12,6 +12,7 @@ from pathlib import Path
 from harness import agent
 from harness.agent import SHELL_DOMAINS
 from harness.config import AGENT_EFFORT, AGENT_MODEL, CAMPAIGNS, ROOT
+from harness.machine import default_store
 
 NAME = "claude"
 TOOLS = "Bash,Read,Edit,Write,Grep,Glob,WebSearch,WebFetch"
@@ -37,7 +38,9 @@ def settings(workspace: Path) -> dict:
             "autoAllowBashIfSandboxed": True,  # any shell command may run, but only inside the sandbox
             "allowUnsandboxedCommands": False,
             # The campaign folder around the workspace holds the harness's state and the logs of the sessions.
-            "filesystem": {"denyRead": ["~/", str(CAMPAIGNS), str(workspace.resolve().parent)], "allowRead": ["."]},
+            # The machine's default store holds the hidden cases.
+            "filesystem": {"denyRead": ["~/", str(CAMPAIGNS), str(workspace.resolve().parent),
+                                        str(default_store())], "allowRead": ["."]},
             "network": {"allowedDomains": SHELL_DOMAINS},
         },
     }

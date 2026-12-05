@@ -1,6 +1,6 @@
 import pwd
 
-from harness import agent, backends
+from harness import agent, backends, machine
 from harness.backends import claude
 from harness.config import AGENT_EFFORT, AGENT_MODEL
 
@@ -30,6 +30,7 @@ def test_the_session_gets_no_keys_and_no_user_settings(tmp_path, monkeypatch):
     assert "*" not in agent.SHELL_DOMAINS and not made["sandbox"]["allowUnsandboxedCommands"]
     files = claude.settings(tmp_path / "campaign" / "workspace")["sandbox"]["filesystem"]
     assert str(tmp_path / "campaign") in files["denyRead"] and files["allowRead"] == ["."]  # the shell reads the workspace
+    assert str(machine.default_store()) in files["denyRead"]
     line = claude.command("prompt", tmp_path / "s.json", None, 1.0)
     assert "--restricted" in line and "dontAsk" in line and "--max-turns" not in line
     assert "WebFetch" in line[line.index("--tools") + 1] and "WebFetch" not in line[line.index("--disallowedTools"):]
