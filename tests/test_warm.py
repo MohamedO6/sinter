@@ -1,5 +1,6 @@
 import os
 import shutil
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -8,6 +9,7 @@ import pytest
 
 from harness.adapter import starting_code
 from harness.gpu.arm import HARNESS_ROOT
+from harness.gpu import snapshot
 from harness.gpu.processes import SCRATCH_USER, of_user
 from harness.gpu.warm import WarmSession
 
@@ -113,3 +115,45 @@ def test_a_held_value_lasts_until_a_script_changes_it_in_place(scripts):
     changed = scripts.run(keep + "w[0] = 1.0\n")
     assert changed["stdout"] == "" and changed["dropped"] == ["w"]
     assert scripts.run(keep)["stdout"] == "made\n"
+
+
+def test_without_the_tools_of_a_snapshot_a_session_set_aside_ends(scripts, monkeypatch):
+    monkeypatch.setattr(snapshot, "available", lambda *tools: False)
+    scripts.run("print(1)\n")
+    scripts.session.set_aside()
+    assert not scripts.session.alive()
+    again = scripts.run("print(1)\n")
+    assert again["new"] and not again["restored"]
+
+
+def test_a_session_whose_gpu_state_moves_to_host_memory_stays_warm(scripts, monkeypatch):
+    moved = []
+    monkeypatch.setattr(snapshot, "suspend", lambda pid: moved.append(("suspend", pid)) or True)
+    monkeypatch.setattr(snapshot, "resume", lambda pid: moved.append(("resume", pid)) or True)
+    scripts.run("import harness.gpu.processes as kept\nkept.MARK = 1\n")
+    scripts.session.set_aside()
+    scripts.session.set_aside()  # once is enough
+    again = scripts.run("import harness.gpu.processes as kept\nprint(kept.MARK)\n")
+    pid = scripts.session.process.pid
+    assert not again["new"] and again["stdout"] == "1\n" and moved == [("suspend", pid), ("resume", pid)]
+
+
+def test_a_session_that_ends_starts_again_from_its_snapshot_or_anew(scripts, monkeypatch):
+    dumped = []
+    monkeypatch.setattr(snapshot, "dump", lambda pid, folder: dumped.append(pid) or True)
+    monkeypatch.setattr(snapshot, "restore", lambda folder: None)  # a snapshot that does not start
+    first = scripts.run("print(1)\n")
+    scripts.run("print(2)\n")
+    assert dumped == [scripts.session.process.pid] and scripts.session.saved  # after the first script only
+    scripts.run("import os\nos._exit(1)\n")
+    after = scripts.run("print(3)\n")
+    assert first["new"] and after["new"] and not after["restored"] and after["stdout"] == "3\n"
+
+
+def test_a_restored_process_is_seen_to_end_though_it_is_no_child(tmp_path):
+    process = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+    restored = snapshot.Restored(process.pid)
+    assert restored.poll() is None
+    process.kill()
+    assert restored.wait() == -9
+    process.wait()

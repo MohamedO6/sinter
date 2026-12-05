@@ -861,7 +861,10 @@ class Campaign:
         text = [f"Exit code {result['exit_code']}{stopped}. The script ran {result['seconds']:.1f} s. GPU time paid: "
                 f"{run.seconds:.0f} s, ${run.dollars:.3f}."]
         if warm := result.get("warm"):
-            if warm["new"]:
+            if warm.get("restored"):
+                text.append("The warm session started again for this script, from its state after its first script: "
+                            "what later scripts set up is not there.")
+            elif warm["new"]:
                 text.append("The warm session started for this script, so nothing of an earlier script was there.")
             if warm.get("dropped"):
                 text.append("The script changed held values in place, which the session dropped: "

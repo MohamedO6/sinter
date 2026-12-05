@@ -162,8 +162,8 @@ class LocalRunner:
     Like a Modal sandbox, a run gets a copy of the harness and of the code of its arms, in a folder that the user of
     the code under test can read, wherever the repository is.
 
-    A script can run in the warm session of its campaign, which lasts between scripts. Any other run sets the
-    sessions aside first: it ends them, so that their GPU memory is free."""
+    A script can run in the warm session of its campaign, which lasts between scripts. Any other GPU run sets the
+    sessions aside first, so that their GPU memory is free (``WarmSession.set_aside``)."""
 
     warm = True  # it runs scripts in warm sessions
 
@@ -335,7 +335,7 @@ class LocalRunner:
                                  run / "stderr", out)
         for path in (out, run / "stdout", run / "stderr"):
             shutil.rmtree(path) if path.is_dir() else path.unlink()
-        return result | {"warm": {key: done[key] for key in ("new", "dropped", "ended")}}
+        return result | {"warm": {key: done[key] for key in ("new", "restored", "dropped", "ended")}}
 
     def own(self, folders: list[Path]) -> None:
         """As root, makes the user of the scripts the owner of ``folders``."""
@@ -344,12 +344,11 @@ class LocalRunner:
                 scratch.own(folder, SCRATCH_USER)
 
     def set_aside(self) -> None:
-        """Ends the warm sessions before another run on the GPUs, so that their memory is free. Each keeps its
-        folder, and its next script starts a new process. On a CPU they stay."""
+        """Frees the GPU memory of the warm sessions before another run on the GPUs. On a CPU they stay."""
         if self.weights is None:
             return
         for session in self.sessions.values():
-            session.stop()
+            session.set_aside()
 
     def close(self) -> None:
         """Ends the warm sessions and removes their folders."""
