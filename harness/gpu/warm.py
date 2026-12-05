@@ -59,8 +59,8 @@ class WarmSession:
 
     def run(self, request: dict, seconds: float) -> dict:
         """Runs one script (see ``harness.gpu.session``) for at most ``seconds``. The answer has its ``exit_code``,
-        ``timed_out``, ``seconds``, ``new`` when the session started for it, and ``ended``: why the session ended
-        with it, or None."""
+        ``timed_out``, ``seconds``, ``new`` when the session started for it, ``dropped``: the held values that it
+        changed in place, and ``ended``: why the session ended with it, or None."""
         new = not self.alive()
         if new:
             self.stop()
@@ -70,7 +70,8 @@ class WarmSession:
         start = time.monotonic()
         os.write(self.files[0], (json.dumps(request) + "\n").encode())
         answer, ended = self.answer(start + seconds)
-        done = {"new": new, "seconds": time.monotonic() - start, "timed_out": answer is None and self.alive()}
+        done = {"new": new, "seconds": time.monotonic() - start, "timed_out": answer is None and self.alive(),
+                "dropped": answer["dropped"] if answer else []}
         if answer is None:
             self.stop()
             return done | {"exit_code": self.process_code, "ended": ended}

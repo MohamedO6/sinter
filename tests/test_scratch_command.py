@@ -123,7 +123,10 @@ def test_a_warm_script_finds_what_the_warm_script_before_it_set_up(campaign, tmp
     second, _ = campaign.answer({"command": "scratch", "arguments": ["--warm", "scratch/read.py"]})
     cold, _ = campaign.answer({"command": "scratch", "arguments": ["scratch/read.py"]})
     assert "7 True" in second and "started" not in second and "None True" in cold
-    assert campaign.state["scratch_runs"] == 3
+    (campaign.workspace / "scratch" / "change.py").write_text(
+        "import numpy as np\nfrom harness.gpu import bench\nbench.keep('w', lambda: np.zeros(2))[0] = 1.0\n")
+    changed, _ = campaign.answer({"command": "scratch", "arguments": ["--warm", "scratch/change.py"]})
+    assert "which the session dropped: w." in changed and campaign.state["scratch_runs"] == 4
 
 
 def test_a_warm_script_needs_a_gpu_machine(campaign, monkeypatch):

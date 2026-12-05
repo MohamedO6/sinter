@@ -104,3 +104,12 @@ def test_nothing_of_the_session_runs_between_scripts(scripts):
     assert beats.stat().st_size > sizes[0]  # the next script continues them
     scripts.session.stop()
     assert set(of_user(SCRATCH_USER).values()) <= {"Z"}  # what is left waits for its parent to read its end
+
+
+def test_a_held_value_lasts_until_a_script_changes_it_in_place(scripts):
+    keep = ("import numpy as np\nfrom harness.gpu import bench\n"
+            "w = bench.keep('w', lambda: print('made') or np.zeros(4))\n")
+    assert scripts.run(keep)["stdout"] == "made\n"
+    changed = scripts.run(keep + "w[0] = 1.0\n")
+    assert changed["stdout"] == "" and changed["dropped"] == ["w"]
+    assert scripts.run(keep)["stdout"] == "made\n"

@@ -12,8 +12,9 @@ JSON line on the ``--replies`` FIFO. A request:
   stdout     the file that takes what it prints, and ``stderr`` the file of its errors
   variables  the variables of this script, such as ``SCRATCH_OUT``; an empty value removes the variable
 
-The answer has its ``exit_code`` and ``healthy``: false when the process can run no more GPU work, after which the
-session must end.
+The answer has its ``exit_code``, ``dropped``: the held values that the script changed in place, which were dropped
+(``harness.gpu.held``), and ``healthy``: false when the process can run no more GPU work, after which the session
+must end.
 """
 
 import argparse
@@ -27,6 +28,7 @@ import traceback
 from pathlib import Path
 
 from harness.adapter import Target, load_target
+from harness.gpu import held
 from harness.gpu.arm import tool_env
 
 
@@ -105,7 +107,7 @@ class Session:
         sys.argv = [str(script), *request["arguments"]]
         ended = execute(script, request["stdout"], request["stderr"])
         gc.collect()
-        return {"exit_code": ended, "healthy": healthy()}
+        return {"exit_code": ended, "dropped": held.changed(), "healthy": healthy()}
 
 
 def main() -> None:
@@ -117,6 +119,7 @@ def main() -> None:
     parser.add_argument("--replies", required=True)
     args = parser.parse_args()
     os.environ |= tool_env(Path(os.environ["HOME"]))  # the tools of this Python, before a library reads them
+    held.install()
     session = Session(load_target(args.target, args.option), args.runs)
     with open(args.requests) as requests, open(args.replies, "w") as replies:
         for line in requests:

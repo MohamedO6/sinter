@@ -863,6 +863,10 @@ class Campaign:
         if warm := result.get("warm"):
             if warm["new"]:
                 text.append("The warm session started for this script, so nothing of an earlier script was there.")
+            if warm.get("dropped"):
+                text.append("The script changed held values in place, which the session dropped: "
+                            f"{', '.join(warm['dropped'])}. The next script that asks for them makes or reads them "
+                            "again.")
             if warm["ended"]:
                 text.append(f"The warm session ended with this script: {warm['ended']}. The next warm script starts "
                             "a new one.")

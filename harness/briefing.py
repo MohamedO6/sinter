@@ -216,11 +216,19 @@ WARM = """\
 
 `.harness/bin/scratch --warm scratch/<name>.py [arguments]` runs the script in the warm session of this campaign: one
 process on the GPU that runs your warm scripts one after another, so that what one script set up is still there for
-the next: the imported packages, the CUDA setup, the kernels compiled in the process, and the values that a script
-keeps in a module of the harness, such as an attribute of `bench`. A warm script has what a script above has, and:
+the next: the imported packages, the CUDA setup, the kernels compiled in the process, the weights that were read and
+what a script keeps. A warm script has what a script above has, and:
 
 - Your code is imported again for each script, from the script's own copy of this folder. A value that you kept
   from an earlier script still uses the code that made it.
+- The weights that `safetensors`, `torch.load` and the `from_pretrained` of `transformers` and `diffusers` read from
+  `$WEIGHTS_DIR` are read once: a later call with the same arguments returns the same arrays. What your code does
+  with them after the read runs again in each script.
+- `bench.keep(name, make, *code)` holds `make()` for the later scripts, for example the current best loaded or the
+  weights in another layout. It is made again when the source of `code`, such as the function that changes the
+  layout, is not the source it was made with.
+- A held value whose arrays or tensors a script changed in place is dropped at the end of the script, and the
+  answer says so.
 - Between two scripts, every process of the session is stopped. A warm script has no network.
 - A test, a checkpoint or a script without `--warm` ends the session, to free the GPU. So does a warm script that
   reaches its time limit, ends the process or breaks its CUDA setup. The next warm script then starts a new

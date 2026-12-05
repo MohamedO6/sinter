@@ -335,7 +335,7 @@ class LocalRunner:
                                  run / "stderr", out)
         for path in (out, run / "stdout", run / "stderr"):
             shutil.rmtree(path) if path.is_dir() else path.unlink()
-        return result | {"warm": {"new": done["new"], "ended": done["ended"]}}
+        return result | {"warm": {key: done[key] for key in ("new", "dropped", "ended")}}
 
     def own(self, folders: list[Path]) -> None:
         """As root, makes the user of the scripts the owner of ``folders``."""
