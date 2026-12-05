@@ -855,6 +855,20 @@ def test_a_session_may_spend_what_is_left_of_the_agent_dollars(campaign, monkeyp
     assert caps[0] == campaign.state["caps"]["agent_dollars"] - 2.5
 
 
+def test_a_campaign_that_releases_memory_asks_it_of_every_gpu_run(tmp_path):
+    store = LocalStore(tmp_path / "store")
+    runner = LocalRunner(str(store.root), homes=tmp_path / "homes")
+    made = Campaign.create(tmp_path / "fake-1", "fake", runner, dict(CAPS), release_memory=True)
+    jobs = []
+    made.runner.run = lambda sent: jobs.extend(sent) or type("Run", (), {"dollars": 0.0, "seconds": 0.0, "log": ""})()
+    made.paid({"mode": "profile"})
+    assert jobs[0]["release_memory"] is True
+    plain = Campaign.create(tmp_path / "fake-2", "fake", runner, dict(CAPS))
+    plain.runner = made.runner
+    plain.paid({"mode": "profile"})
+    assert "release_memory" not in jobs[1]
+
+
 def test_a_campaign_of_a_workload_tests_its_kinds_weighs_them_and_keeps_it(tmp_path, capsys):
     store = LocalStore(tmp_path / "store")
     runner = LocalRunner(str(store.root), homes=tmp_path / "homes")

@@ -146,8 +146,11 @@ class Campaign:
 
     @classmethod
     def create(cls, folder: Path, target: str, runner, caps: dict, message: str = "",
-               host: str = "laptop", start: str = "", option: str = "", workload: str = DEFAULT) -> "Campaign":
-        """``start`` holds patches to the starting code. With them, the first best is the code that they give."""
+               host: str = "laptop", start: str = "", option: str = "", workload: str = DEFAULT,
+               release_memory: bool = False) -> "Campaign":
+        """``start`` holds patches to the starting code. With them, the first best is the code that they give. With
+        ``release_memory``, every GPU run of the campaign returns cached GPU memory after each output, for a GPU that
+        is too small for two arms."""
         check(target, workload)
         folder.mkdir(parents=True)
         base = workspace.create(folder / "workspace", target)
@@ -158,7 +161,8 @@ class Campaign:
                  "iterations": 0, "kept": 0, "baseline_s": None, "best_s": None, "profile": None, "final": None,
                  "message": message, "seconds": 0.0, "stopped": None, "saved": None, "host": host,
                  "strategy_due": bool(start), "strategy_sessions": [], "strategies": [], "projects": []} \
-            | ({"option": option} if option else {}) | ({"workload": workload} if workload != DEFAULT else {})
+            | ({"option": option} if option else {}) | ({"workload": workload} if workload != DEFAULT else {}) \
+            | ({"release_memory": True} if release_memory else {})
         (folder / "state.json").write_text(json.dumps(state, indent=1))
         return cls(folder, runner)
 
@@ -235,7 +239,8 @@ class Campaign:
     def paid(self, job: dict) -> dict:
         """Runs one job and adds its cost to the campaign. The job names the campaign, so its result does too."""
         with self.on_gpu():
-            run = self.runner.run([job | {"campaign": self.state["id"]}])
+            run = self.runner.run([job | {"campaign": self.state["id"]}
+                                   | ({"release_memory": True} if self.state.get("release_memory") else {})])
         self.state["gpu_dollars"] += run.dollars
         self.state["run_dollars"] = run.dollars
         self.save()
