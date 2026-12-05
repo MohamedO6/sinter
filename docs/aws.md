@@ -75,3 +75,25 @@ The agent works on the same CPUs as the tests. Measure what that costs in timing
 3. Optional worst case: the same three submits next to `stress-ng --cpu $(nproc) --timeout 60m` (`sudo apt-get install -y stress-ng`).
 
 What to look for: every verdict is `rejected`, and each gain is within about twice its uncertainty of 0. The busy uncertainty is no more than about 1.5 times the quiet one, and no kind moves by more than its noise explains. If the busy runs are much noisier, the agent's work spoils the tests' timing on that machine.
+
+## Warm session check: one L40S
+
+How fast a warm script gives its first answer on FLUX 3 Image Klein (issue 123), against a cold script, and what `cuda-checkpoint` and CRIU add. It needs the owner's approval, as every paid run does.
+
+Use a `g6e.2xlarge` (one L40S, 64 GiB): `cuda-checkpoint` moves the session's GPU memory to host memory, which 32 GiB may not hold. Launch and set up as above, with `sinter setup`, `make_cases` and `sinter originals`; no campaign or calibration is needed.
+
+1. The block to time: `sudo .venv/bin/python -m harness.measure_warm --target flux3_klein --list` prints the torch modules of the adapter by name. Pick the first block of the single-stream DiT blocks, for example `pipeline.dits.distilled.single_blocks.0`.
+2. Without the snapshot tools: `sudo .venv/bin/python -m harness.measure_warm --target flux3_klein --block <block> --trials 5 | tee ~/warm-plain.txt`. A set-aside ends the session here, and the trial after it and after the crash loads anew.
+3. Install the snapshot tools. `cuda-checkpoint` is a binary in NVIDIA's repository: `sudo curl -fsSL -o /usr/local/bin/cuda-checkpoint https://raw.githubusercontent.com/NVIDIA/cuda-checkpoint/main/bin/x86_64_Linux/cuda-checkpoint && sudo chmod +x /usr/local/bin/cuda-checkpoint`. CRIU needs version 4 or newer with its CUDA plugin; Ubuntu 22.04 has an older one, so use its PPA: `sudo add-apt-repository -y ppa:criu/ppa && sudo apt-get install -y criu`. Note `criu --version`, `sudo criu check`, and where the package put the CUDA plugin (`dpkg -L criu | grep -i cuda`).
+4. With the tools: the same command, into `~/warm-snapshot.txt`. In a second window, `free -g` while the trials after the set-aside run, and `sudo du -sh /tmp/sinter-warm-*/snapshot` after the first trial.
+5. Terminate the instance.
+
+Each run prints one JSON line per trial, the seconds of each `cuda-checkpoint` and CRIU call, and the median of each kind of trial. Put both outputs in issue 123; they are run outputs and stay out of git.
+
+What to look for:
+
+- `block` and `step`: the median `wall` after the first trial is the first-answer time of a warm script; the goal is about 10 s. `load` is the share of the model build, `first` and `seconds` the first and the later run of the block or step. The `error` of each is 0 or close to it: the code is the starting code.
+- `cold step`: the same trial with a load of the model, for comparison. Its `load` against that of a warm `step` is what the session saves.
+- `aside` and `after aside`: with `cuda-checkpoint`, `after aside` is near a warm `step`, and `snapshot_seconds` shows `suspend` and `resume`. Without it, `after aside` is near the first trial.
+- `crash` and `after crash`: with CRIU, `after crash` says `"restored": true` and is faster than a cold start; `dump` is paid once, after the first trial of a session. A failed `criu dump` or `restore` falls back to a cold start: its log is `dump.log` or `restore.log` in the snapshot folder.
+- A trial with `stderr` in its line failed: the line holds the end of its error.

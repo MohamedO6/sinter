@@ -14,11 +14,11 @@ Set in `harness/backends/claude.py` and `harness/agent.py`:
 
 ## What bounds the code under test
 
-Set in `harness/gpu/arm.py`, `harness/gpu/scratch.py` and `harness/runners.py`. This covers candidates and the agent's scratch scripts.
+Set in `harness/gpu/arm.py`, `harness/gpu/scratch.py`, `harness/gpu/warm.py` and `harness/runners.py`. This covers candidates and the agent's scratch scripts.
 
 - No variable that starts with `AWS_`, `MODAL_`, `HF_`, `BENCH_` or `HARNESS_`.
 - When the harness runs as root (on Modal, or on a GPU machine with sudo), the code of an arm runs as `nobody` and a scratch script as user 65533, which has no account and runs nothing else. Neither can read the evaluator's files or the store's folder, and a script cannot reach the processes of an arm. Every process of user 65533 that still runs when its script ends is ended, also one that left the script's process group.
-- A scratch box on Modal has no network and no secret. On a GPU machine a scratch script runs with the network.
+- A scratch box on Modal has no network and no secret. On a GPU machine a scratch script runs with the network. A warm session (`harness/gpu/warm.py`) lasts between scripts: as root it runs without the network where the machine allows it, as an arm does, and every process of user 65533 is stopped between its scripts, so that nothing of it runs while a test does. It gets the practice originals only.
 - An evaluation sandbox on Modal has network and the AWS keys, for the store. The code under test runs there as `nobody`, without them, in a network of its own that has only the loopback (`offline` in `harness/gpu/arm.py`). On a GPU machine run as root, a test's code runs the same way.
 
 ### Where a GPU machine allows less
