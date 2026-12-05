@@ -22,6 +22,11 @@ def data() -> Path:
     return Path(os.environ.get(DATA_ENV) or "/var/tmp/sinter")
 
 
+def default_store() -> Path:
+    """The store of a run on this machine when none is set. A store folder is readable by its owner only."""
+    return data() / "store"
+
+
 def weights_dir() -> Path:
     """The weights of every target, each in the folder that its runtime.json names, as on the Modal volume."""
     return data() / "weights"

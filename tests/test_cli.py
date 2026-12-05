@@ -8,7 +8,7 @@ import pytest
 
 from conftest import FAST, HIDDEN, edited
 
-from harness import cli, hosts
+from harness import cli, hosts, machine
 from harness.adapter import TARGETS
 from harness.cases import dumps
 from harness.cli import main
@@ -183,8 +183,8 @@ def test_a_missing_store_and_an_unknown_target_are_named_in_one_line(monkeypatch
     monkeypatch.setattr("harness.cli.load_env", lambda: None)
     for name in ("HARNESS_STORE", "BENCH_S3_BUCKET"):
         monkeypatch.delenv(name, raising=False)
-    with pytest.raises(SystemExit, match="Pass --store <folder>.*HARNESS_STORE"):
-        main(["status", "--campaign", "x"])
+    with pytest.raises(SystemExit, match="needs one on S3.*HARNESS_STORE"):
+        main(["originals", "--target", "flux3_klein", "--modal"])
     with pytest.raises(SystemExit):
         main(["originals", "--target", "nope"])
     assert "invalid choice: 'nope'" in capsys.readouterr().err
@@ -279,3 +279,20 @@ def test_the_modal_cpu_host_runs_a_gpu_target_on_modal_and_a_fake_target_in_itse
                             "id": "x", "caps": {"hours": 1}, "target": "flux3_klein"}))
     main(["campaign", "--host", "modal-cpu", "--target", "flux3_klein", *store, *caps])
     assert "--modal" in started[-1][1]
+
+
+def test_on_this_machine_the_store_is_the_machines_folder_and_a_campaign_needs_no_gpu_cap(tmp_path, monkeypatch,
+                                                                                         capsys):
+    monkeypatch.setattr("harness.cli.load_env", lambda: None)
+    for name in ("HARNESS_STORE", "BENCH_S3_BUCKET"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr("harness.cli.CAMPAIGNS", tmp_path / "campaigns")
+    main(["originals", "--target", "fake"])
+    assert machine.default_store().is_dir() and "6 originals" in capsys.readouterr().out
+    caps = ["--agent-dollars", "1", "--hours", "1", "--max-failures-in-a-row", "1"]
+    main(["campaign", "--target", "fake", *caps, "--max-iterations", "0"])
+    (campaign_id,) = [path.name for path in (tmp_path / "campaigns").iterdir()]
+    main(["status", "--campaign", campaign_id])
+    assert "caps: GPU $0.00, agent $1.00, 1 hours" in capsys.readouterr().out
+    with pytest.raises(SystemExit, match="on Modal --gpu-dollars"):
+        main(["campaign", "--target", "flux3_klein", "--modal", "--store", "s3://b/p", *caps])
