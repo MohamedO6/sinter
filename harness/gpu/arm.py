@@ -6,6 +6,7 @@ import select
 import subprocess
 import sys
 import time
+from functools import cache
 from pathlib import Path
 
 HARNESS_ROOT = Path(__file__).resolve().parent.parent.parent
@@ -60,6 +61,33 @@ def offline(command: list[str]) -> list[str]:
     return ["unshare", "--user", "--map-root-user", "--net", sys.executable, "-I", "-c", LOOPBACK_UP, *command]
 
 
+@cache
+def isolated() -> bool:
+    """Whether the user of the code under test can have a network of its own (``offline``). Containers such as
+    RunPod pods and Docker's default settings do not allow new user and network namespaces."""
+    try:
+        done = subprocess.run(offline([sys.executable, "-I", "-c", ""]), cwd="/", capture_output=True,
+                              env={"PATH": os.environ.get("PATH", os.defpath)},
+                              timeout=60, user=UNPRIVILEGED, group=UNPRIVILEGED, extra_groups=[])
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return done.returncode == 0
+
+
+def isolation_warning() -> str | None:
+    """What the code under test can reach on this machine beyond what a full machine run as root allows, or None."""
+    if os.geteuid() != 0:
+        return ("WARNING: the harness does not run as root, so the code under test runs as your user, with the "
+                "network and the files that your user has. Run sinter as root (sudo) to run it as the user nobody "
+                "without the network.")
+    if not isolated():
+        return ("WARNING: this machine does not allow new user and network namespaces, as in most containers. The "
+                "code under test runs as the user nobody but keeps the network, and the sandbox of Claude Code may "
+                "not confine the agent's shell. On Ubuntu 23.10 and later, sysctl "
+                "kernel.apparmor_restrict_unprivileged_userns=0 allows them.")
+    return None
+
+
 def unreadable(paths: list[Path]) -> str | None:
     """As root, the first of the Python of the arms and the existing ``paths`` that the user of the code under test
     cannot read. None when it reads them all, or when the harness does not run as root."""
@@ -93,7 +121,8 @@ class Arm:
             for folder in (self.out, self.out / "home"):
                 os.chown(folder, UNPRIVILEGED, UNPRIVILEGED)
             identity = {"user": UNPRIVILEGED, "group": UNPRIVILEGED, "extra_groups": []}
-            command = offline(command)  # and cannot reach the network, which the evaluator uses with the store's keys
+            if isolated():  # and cannot reach the network, which the evaluator uses with the store's keys
+                command = offline(command)
         with open(self.log_path, "wb") as log:
             self.process = subprocess.Popen(
                 command, stdin=subprocess.PIPE, stdout=log, stderr=subprocess.STDOUT, pass_fds=[write_fd], env=env,

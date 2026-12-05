@@ -248,3 +248,9 @@ def test_smoke_in_a_modal_sandbox_asks_first(monkeypatch):
     monkeypatch.setattr("sys.stdin", io.StringIO())
     with pytest.raises(SystemExit, match="Paid Modal run on a CPU; the loop and the agent run in it. No terminal"):
         main(["smoke", "--host", "modal-cpu"])
+
+
+def test_a_local_run_says_at_its_start_when_the_code_under_test_is_less_isolated(tmp_path, capsys, monkeypatch):
+    monkeypatch.setattr("harness.cli.isolation_warning", lambda: "WARNING: weaker")
+    main(["originals", "--target", "fake", "--local", "--store", str(tmp_path / "store")])
+    assert capsys.readouterr().out.startswith("WARNING: weaker\n")

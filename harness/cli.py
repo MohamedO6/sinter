@@ -17,6 +17,7 @@ from harness.campaign import Campaign, pending_stop, scratch, stop_key
 from harness.compare import Limits
 from harness.config import CAMPAIGNS, load_env, store_uri
 from harness.export import code_patches, export_branch
+from harness.gpu.arm import isolation_warning
 from harness.evaluation import evaluation_job, limits, limits_key, originals_job, read_result
 from harness.profiler import (kinds_table, load_profile_job, load_summary, profile_job, read_profile, read_profiles,
                               summary)
@@ -38,7 +39,11 @@ def store_argument(text: str) -> str:
 
 def runner(args):
     store = args.store or store_uri()
-    return LocalRunner(store, args.target) if args.local else ModalRunner(args.target, store, args.gpu)
+    if not args.local:
+        return ModalRunner(args.target, store, args.gpu)
+    if warning := isolation_warning():
+        print(warning, flush=True)
+    return LocalRunner(store, args.target)
 
 
 def paid(args, gpu: str, caps: dict | None = None) -> None:

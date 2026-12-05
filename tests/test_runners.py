@@ -14,6 +14,7 @@ import pytest
 from harness.adapter import TARGETS
 from harness import hosts
 from harness.config import AWS_KEYS, GPU_DOLLARS_PER_SECOND, MODAL_PREFIX, gpu_type
+from harness.gpu import arm as arm_module
 from harness.gpu.arm import UNPRIVILEGED, Arm, offline, unreadable
 from harness.runners import (RESTORE_HOME, SAVE_HOME, LocalRunner, ModalRunner, harness_tar, scratch_volume,
                              tool_commands)
@@ -316,3 +317,28 @@ def test_as_root_an_arm_runs_in_a_network_of_its_own_that_has_only_the_loopback(
                           group=UNPRIVILEGED, extra_groups=[])
     assert done.stdout.strip() == "[(1, 'lo')]", done.stderr
 
+
+@pytest.mark.skipif(os.geteuid() != 0, reason="only root runs the code under test as another user")
+def test_where_the_machine_allows_no_network_of_its_own_an_arm_runs_with_the_network_and_a_warning(tmp_path,
+                                                                                                   monkeypatch):
+    fake = tmp_path / "bin" / "unshare"
+    fake.parent.mkdir()
+    fake.write_text("#!/bin/sh\necho 'unshare: unshare failed: Operation not permitted' >&2\nexit 1\n")
+    fake.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{fake.parent}:{os.environ['PATH']}")
+    arm_module.isolated.cache_clear()
+    try:
+        assert not arm_module.isolated() and "keeps the network" in arm_module.isolation_warning()
+        arm = Arm("candidate", "fake", TARGETS / "fake" / "code", tmp_path / "work")
+        try:
+            assert arm.request({"op": "load"}, 60) is not None, arm.log_tail()
+            assert os.readlink(f"/proc/{arm.process.pid}/ns/net") == os.readlink("/proc/self/ns/net")
+        finally:
+            arm.stop()
+    finally:
+        arm_module.isolated.cache_clear()
+
+
+def test_a_harness_that_does_not_run_as_root_warns_that_the_code_under_test_runs_as_its_user(monkeypatch):
+    monkeypatch.setattr(arm_module.os, "geteuid", lambda: 1000)
+    assert "does not run as root" in arm_module.isolation_warning()
