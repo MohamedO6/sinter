@@ -329,7 +329,7 @@ def new_campaign(args, parent: Path) -> Campaign:
     paid(args, run_on.gpu, caps)
     return Campaign.create(parent / f"{args.target}-{new_id()}", args.target, run_on, caps,
                            message=args.message or "", host=args.host, start=start, option=target_option(args),
-                           workload=workload(args))
+                           workload=workload(args), release_memory=args.release_memory)
 
 
 def start_on_host(args) -> None:
@@ -377,6 +377,8 @@ def campaign(args) -> None:
         current.state["caps"] |= given_caps(args)
         if args.message is not None:
             current.state["message"] = args.message
+        if args.release_memory:
+            current.state["release_memory"] = True
         current.save()
     print(f"campaign {current.state['id']} in {current.folder}", flush=True)
     reason = current.run(args.model, args.max_iterations)
@@ -492,7 +494,7 @@ def main(argv: list[str] | None = None) -> None:
     sub.add_argument("--candidate", required=True, type=folder, help="a folder of inference code")
     sub.add_argument("--best", type=folder, help="the folder of the current best; the default is the starting code")
     sub = command("campaign", campaign, "start a campaign of the agent, or continue one",
-                  ("target", "gpu", "modal", "store", "option", "workload", "yes"), target=False)
+                  ("target", "gpu", "modal", "store", "option", "workload", "release_memory", "yes"), target=False)
     sub.add_argument("--host", choices=list(hosts.HOSTS), default="laptop",
                      help="where the campaign loop and the agent run")
     sub.add_argument("--folder", type=folder, help="continue the campaign in this folder")
