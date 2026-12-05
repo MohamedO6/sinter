@@ -37,6 +37,7 @@ class WarmSession:
         self.stopped: set[int] = set()  # the processes of the session, stopped between scripts
         self.files: list[int] = []
         self.suspended = False  # its GPU state is in host memory
+        self.paused = False  # every process of the session is stopped, and in ``stopped``
         self.saved: set[int] | None = None  # the processes in the snapshot, stopped as they were then
 
     def alive(self) -> bool:
@@ -79,6 +80,7 @@ class WarmSession:
             self.stop()
             restored = self.start()
         self.signal(signal.SIGCONT)
+        self.paused = False
         if self.suspended or restored:
             self.suspended = False
             if not snapshot.resume(self.process.pid) and snapshot.cuda_state(self.process.pid) is not None:
@@ -107,6 +109,7 @@ class WarmSession:
         if not self.alive() or self.suspended:
             return
         self.signal(signal.SIGCONT)
+        self.paused = False
         self.suspended = snapshot.suspend(self.process.pid)
         self.pause() if self.suspended else self.stop()
 
@@ -139,13 +142,15 @@ class WarmSession:
             self.stopped = stop_all(SCRATCH_USER)
         else:
             self.signal(signal.SIGSTOP)
+        self.paused = True
 
     def stop(self) -> None:
-        """Ends every process of the session."""
+        """Ends every process of the session. While it runs a script, that is every running process of the scripts'
+        user, which holds the lock of the GPUs; while it waits, the processes it stopped."""
         self.process_code = None
         if self.process is not None:
             self.signal(signal.SIGKILL)
-            if self.root:
+            if self.root and not self.paused:
                 end_running(SCRATCH_USER)
             try:
                 os.killpg(self.process.pid, signal.SIGKILL)
@@ -153,7 +158,7 @@ class WarmSession:
                 pass
             self.process_code = self.process.wait()
             self.process = None
-        self.stopped, self.suspended = set(), False
+        self.stopped, self.suspended, self.paused = set(), False, False
         for file in self.files:
             os.close(file)
         self.files = []
