@@ -230,9 +230,11 @@ what a script keeps. A warm script has what a script above has, and:
 - A held value whose arrays or tensors a script changed in place is dropped at the end of the script, and the
   answer says so.
 - Between two scripts, every process of the session is stopped. A warm script has no network.
-- A test, a checkpoint or a script without `--warm` ends the session, to free the GPU. So does a warm script that
-  reaches its time limit, ends the process or breaks its CUDA setup. The next warm script then starts a new
-  session, and its answer says so."""
+- A test, a checkpoint or a script without `--warm` sets the session aside, to free the GPU: where the machine has
+  NVIDIA's `cuda-checkpoint`, the session's GPU memory waits in host memory and the session stays warm, and else
+  the session ends. A warm script that reaches its time limit, ends the process or breaks its CUDA setup ends it
+  too. The next warm script then starts a new session, from a snapshot of the session after its first script
+  where the machine has CRIU, and its answer says so."""
 
 
 CORRECT = """\
