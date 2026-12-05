@@ -2,12 +2,13 @@ import io
 import json
 import re
 import runpy
+from types import SimpleNamespace
 
 import pytest
 
 from conftest import FAST, HIDDEN, edited
 
-from harness import hosts
+from harness import cli, hosts, machine
 from harness.adapter import TARGETS
 from harness.cases import dumps
 from harness.cli import main
@@ -48,9 +49,9 @@ def no_modal(monkeypatch) -> None:
 def test_originals_then_submit_on_this_machine_with_relative_paths(tmp_path, capsys, monkeypatch):
     edited(tmp_path, "fast", *FAST)
     monkeypatch.chdir(tmp_path)
-    at_a_terminal(monkeypatch, None)  # --local never asks
+    at_a_terminal(monkeypatch, None)  # a run on this machine never asks
     # The store holds no hidden cases: those of the fake target are in the repository.
-    common = ["--target", "fake", "--local", "--store", "store"]
+    common = ["--target", "fake", "--store", "store"]
     main(["originals", *common])
     assert "6 originals" in capsys.readouterr().out
     main(["submit", *common, "--candidate", "fast"])
@@ -62,14 +63,14 @@ def test_originals_then_submit_on_this_machine_with_relative_paths(tmp_path, cap
 def test_originals_and_submit_of_a_workload_run_its_cases_and_weigh_its_kinds(tmp_path, capsys, monkeypatch):
     edited(tmp_path, "fast", *FAST)
     monkeypatch.chdir(tmp_path)
-    common = ["--target", "fake", "--local", "--store", "store", "--workload", "batched"]
+    common = ["--target", "fake", "--store", "store", "--workload", "batched"]
     main(["originals", *common])
     assert "6 originals" in capsys.readouterr().out
     main(["submit", *common, "--candidate", "fast"])
     out = capsys.readouterr().out
     assert '"share": 0.6' in out and '"hidden": true' in out and "64x64x4" in out
     with pytest.raises(SystemExit, match="no workload"):
-        main(["originals", "--target", "fake", "--local", "--store", "store", "--workload", "rush"])
+        main(["originals", "--target", "fake", "--store", "store", "--workload", "rush"])
 
 
 def test_a_campaign_on_another_host_is_put_in_the_store_and_continued_from_it(tmp_path, capsys, monkeypatch):
@@ -78,7 +79,7 @@ def test_a_campaign_on_another_host_is_put_in_the_store_and_continued_from_it(tm
     monkeypatch.setattr("harness.cli.CAMPAIGNS", tmp_path / "campaigns")
     monkeypatch.setattr(hosts, "find", lambda campaign_id: None)
     asked = at_a_terminal(monkeypatch, "y")  # the CPU sandbox is paid: the command asks once, the sandbox never
-    common = ["--local", "--store", str(tmp_path / "store")]
+    common = ["--store", str(tmp_path / "store")]
     main(["campaign", "--host", "modal-cpu", "--target", "fake", *common, "--gpu-dollars", "1", "--agent-dollars", "2",
           "--hours", "3", "--max-failures-in-a-row", "4", "--max-iterations", "0", "--message", "Try it."])
     (campaign_id, passed, hours, target), = started
@@ -120,20 +121,20 @@ def test_stop_finish_ends_a_campaign_with_its_final_measurement_on_this_machine_
     monkeypatch.setattr(hosts, "stop", lambda campaign_id: pytest.fail("the sandbox was ended"))
     store = ["--store", str(tmp_path / "store")]
     caps = ["--gpu-dollars", "0", "--agent-dollars", "1", "--hours", "1", "--max-failures-in-a-row", "1"]
-    main(["campaign", "--target", "fake", "--local", *store, *caps, "--max-iterations", "0"])
+    main(["campaign", "--target", "fake", *store, *caps, "--max-iterations", "0"])
     (here,) = [path.name for path in (tmp_path / "campaigns").iterdir()]
     main(["stop", "--finish", "--campaign", here, *store])
     main(["status", "--campaign", here, *store])
     assert "A stop is requested" in capsys.readouterr().out
-    main(["campaign", "--folder", str(tmp_path / "campaigns" / here), "--local", *store, "--yes"])
+    main(["campaign", "--folder", str(tmp_path / "campaigns" / here), *store, "--yes"])
     assert "stopped: a stop is requested" in capsys.readouterr().out and finished == [here]
     main(["status", "--campaign", here, *store])
     assert "A stop is requested" not in capsys.readouterr().out  # the loop acted on the request
-    main(["campaign", "--folder", str(tmp_path / "campaigns" / here), "--local", *store, "--yes",
+    main(["campaign", "--folder", str(tmp_path / "campaigns" / here), *store, "--yes",
           "--max-iterations", "0"])
     assert "stopped: 0 iterations are done" in capsys.readouterr().out  # the request it acted on does not stop it
 
-    main(["campaign", "--host", "modal-cpu", "--target", "fake", "--local", *store, *caps, "--max-iterations", "0",
+    main(["campaign", "--host", "modal-cpu", "--target", "fake", *store, *caps, "--max-iterations", "0",
           "--yes"])
     (there, passed, _, _), = started
     monkeypatch.setattr(hosts, "find", lambda campaign_id: None)
@@ -154,7 +155,7 @@ def test_calibrate_writes_the_step_limits_of_a_stored_run_and_keeps_the_pixel_li
     limits.parent.mkdir(parents=True)
     limits.write_text(json.dumps({"cpu": {"mean": 0.01, "worst": 0.5}, "B200": {"mean": 1.0, "worst": 2.0}}))
     monkeypatch.setattr("harness.cli.TARGETS", tmp_path / "targets")
-    common = ["--target", "fake", "--local", "--store", str(store.root)]
+    common = ["--target", "fake", "--store", str(store.root)]
     main(["originals", *common])
     main(["calibrate", *common, "--arms-per-job", "9"])
     run_id = re.search(r"run id (\S+)", capsys.readouterr().out).group(1)
@@ -171,7 +172,7 @@ def test_a_campaign_that_ends_removes_its_scratch_home(tmp_path, monkeypatch, ca
     dropped = []
     monkeypatch.setattr("harness.cli.CAMPAIGNS", tmp_path / "campaigns")
     monkeypatch.setattr("harness.runners.LocalRunner.drop_scratch", lambda self, campaign: dropped.append(campaign))
-    main(["campaign", "--target", "fake", "--local", "--store", str(tmp_path / "store"), "--gpu-dollars", "0",
+    main(["campaign", "--target", "fake", "--store", str(tmp_path / "store"), "--gpu-dollars", "0",
           "--agent-dollars", "0", "--hours", "1", "--max-failures-in-a-row", "1"])
     (campaign,) = dropped
     assert campaign.startswith("fake-") and (tmp_path / "campaigns" / campaign).is_dir()
@@ -182,10 +183,10 @@ def test_a_missing_store_and_an_unknown_target_are_named_in_one_line(monkeypatch
     monkeypatch.setattr("harness.cli.load_env", lambda: None)
     for name in ("HARNESS_STORE", "BENCH_S3_BUCKET"):
         monkeypatch.delenv(name, raising=False)
-    with pytest.raises(SystemExit, match="Pass --store <folder>.*HARNESS_STORE"):
-        main(["status", "--campaign", "x"])
+    with pytest.raises(SystemExit, match="needs one on S3.*HARNESS_STORE"):
+        main(["originals", "--target", "flux3_klein", "--modal"])
     with pytest.raises(SystemExit):
-        main(["originals", "--target", "nope", "--local"])
+        main(["originals", "--target", "nope"])
     assert "invalid choice: 'nope'" in capsys.readouterr().err
 
 
@@ -193,7 +194,7 @@ def test_a_paid_campaign_says_its_price_and_caps_and_starts_nothing_without_a_ye
     asked = at_a_terminal(monkeypatch, "")
     monkeypatch.setattr("harness.cli.CAMPAIGNS", tmp_path / "campaigns")
     with pytest.raises(SystemExit, match="Nothing was started."):
-        main(["campaign", "--target", "flux3_klein", "--gpu", "B200:8", "--store", str(tmp_path / "store"),
+        main(["campaign", "--target", "flux3_klein", "--modal", "--gpu", "B200:8", "--store", str(tmp_path / "store"),
               "--gpu-dollars", "50", "--agent-dollars", "20", "--hours", "10", "--max-failures-in-a-row", "3"])
     assert capsys.readouterr().out == ("Paid Modal run on 8x B200 at $50.00 per hour; caps: GPU $50.00, agent $20.00, "
                                        "10 hours; the final measurement is kept within the GPU cap.\n")
@@ -202,7 +203,7 @@ def test_a_paid_campaign_says_its_price_and_caps_and_starts_nothing_without_a_ye
 
 def test_a_paid_run_starts_on_yes_or_with_yes_and_stops_with_no_terminal(tmp_path, capsys, monkeypatch):
     no_modal(monkeypatch)
-    command = ["originals", "--target", "flux3_klein", "--gpu", "H100", "--store", str(tmp_path / "store")]
+    command = ["originals", "--target", "flux3_klein", "--modal", "--gpu", "H100", "--store", str(tmp_path / "store")]
     at_a_terminal(monkeypatch, "y")
     with pytest.raises(Started):
         main(command)
@@ -240,7 +241,7 @@ def test_each_command_shows_only_the_flags_it_reads(capsys):
     with pytest.raises(SystemExit):
         main(["status", "-h"])
     out = capsys.readouterr().out
-    assert "--store" in out and "--gpu" not in out and "--local" not in out
+    assert "--store" in out and "--gpu" not in out and "--modal" not in out
 
 
 def test_smoke_in_a_modal_sandbox_asks_first(monkeypatch):
@@ -248,3 +249,50 @@ def test_smoke_in_a_modal_sandbox_asks_first(monkeypatch):
     monkeypatch.setattr("sys.stdin", io.StringIO())
     with pytest.raises(SystemExit, match="Paid Modal run on a CPU; the loop and the agent run in it. No terminal"):
         main(["smoke", "--host", "modal-cpu"])
+
+
+def test_a_local_run_says_at_its_start_when_the_code_under_test_is_less_isolated(tmp_path, capsys, monkeypatch):
+    monkeypatch.setattr("harness.cli.isolation_warning", lambda: "WARNING: weaker")
+    main(["originals", "--target", "fake", "--store", str(tmp_path / "store")])
+    assert capsys.readouterr().out.startswith("WARNING: weaker\n")
+
+
+def test_on_this_machine_a_gpu_target_needs_its_setup_and_its_gpus(tmp_path, monkeypatch):
+    monkeypatch.setattr("harness.install.gpu_python", lambda target: None)
+    with pytest.raises(SystemExit, match="Run: sinter setup --target flux3_klein"):
+        main(["originals", "--target", "flux3_klein", "--store", str(tmp_path / "store")])
+    monkeypatch.setattr("harness.install.gpu_python", lambda target: tmp_path / "python")
+    monkeypatch.setattr("harness.machine.gpu_name", lambda: "L40S")
+    with pytest.raises(SystemExit, match="for B200, and this machine has L40S"):
+        main(["originals", "--target", "flux3_klein", "--gpu", "B200", "--store", str(tmp_path / "store")])
+
+
+def test_the_modal_cpu_host_runs_a_gpu_target_on_modal_and_a_fake_target_in_itself(tmp_path, monkeypatch):
+    started = []
+    monkeypatch.setitem(hosts.HOSTS, "modal-cpu", lambda *arguments: started.append(arguments) or "sb-1")
+    caps = ["--gpu-dollars", "1", "--agent-dollars", "1", "--hours", "1", "--max-failures-in-a-row", "1"]
+    store = ["--store", str(tmp_path / "store"), "--yes"]
+    main(["campaign", "--host", "modal-cpu", "--target", "fake", *store, *caps, "--max-iterations", "0"])
+    assert "--modal" not in started[-1][1]
+    monkeypatch.setattr("harness.cli.new_campaign", lambda args, parent: pytest.fail("on_modal") if not
+                        cli.on_modal(args) else SimpleNamespace(backup=lambda: None, state={
+                            "id": "x", "caps": {"hours": 1}, "target": "flux3_klein"}))
+    main(["campaign", "--host", "modal-cpu", "--target", "flux3_klein", *store, *caps])
+    assert "--modal" in started[-1][1]
+
+
+def test_on_this_machine_the_store_is_the_machines_folder_and_a_campaign_needs_no_gpu_cap(tmp_path, monkeypatch,
+                                                                                         capsys):
+    monkeypatch.setattr("harness.cli.load_env", lambda: None)
+    for name in ("HARNESS_STORE", "BENCH_S3_BUCKET"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr("harness.cli.CAMPAIGNS", tmp_path / "campaigns")
+    main(["originals", "--target", "fake"])
+    assert machine.default_store().is_dir() and "6 originals" in capsys.readouterr().out
+    caps = ["--agent-dollars", "1", "--hours", "1", "--max-failures-in-a-row", "1"]
+    main(["campaign", "--target", "fake", *caps, "--max-iterations", "0"])
+    (campaign_id,) = [path.name for path in (tmp_path / "campaigns").iterdir()]
+    main(["status", "--campaign", campaign_id])
+    assert "caps: GPU $0.00, agent $1.00, 1 hours" in capsys.readouterr().out
+    with pytest.raises(SystemExit, match="on Modal --gpu-dollars"):
+        main(["campaign", "--target", "flux3_klein", "--modal", "--store", "s3://b/p", *caps])

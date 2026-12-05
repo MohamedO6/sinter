@@ -1,8 +1,9 @@
 """Puts one hidden case for each kind of input in the store. The practice cases in cases/practice.json are kept; it
 draws them too when the file is missing or with --new-practice. See `targets/shared/command.py`.
 
-  python -m targets.flux3_klein.make_cases [--workload <name>] [--new-practice] [--yes]
-      the cases of a workload. A paid Modal CPU sandbox counts the tokens; it asks first, unless given --yes.
+  python -m targets.flux3_klein.make_cases [--workload <name>] [--new-practice] [--modal] [--yes]
+      the cases of a workload. The target's GPU Python counts the tokens, or with --modal a paid Modal CPU
+      sandbox, which asks first, unless given --yes.
   python -m targets.flux3_klein.make_cases table
       the table of the kinds, for README.md
 
@@ -112,11 +113,12 @@ def draw(count_tokens, groups=GROUPS, workload: str = DEFAULT) -> list[Case]:
     return cases
 
 
-def count_in_sandbox(prompts: list[str]) -> list[int]:
-    from harness.runners import ModalRunner
+def count_tokens(prompts: list[str], modal: bool) -> list[int]:
+    from harness.runners import LocalRunner, ModalRunner
 
-    out = ModalRunner("flux3_klein", "").python(COUNT_TOKENS, {"prompts.json": json.dumps(prompts)},
-                                                "/weights/flux-3-image-klein/text_encoder", "/job/prompts.json")
+    runner = ModalRunner("flux3_klein", "") if modal else LocalRunner("", "flux3_klein")
+    out = runner.python(COUNT_TOKENS, {"prompts.json": json.dumps(prompts)},
+                        "{weights}/flux-3-image-klein/text_encoder", "{job}/prompts.json")
     return json.loads(out.strip().splitlines()[-1])
 
 
@@ -128,7 +130,8 @@ def table(workload: str = DEFAULT) -> str:
 
 
 def main(argv: list[str] | None = None) -> None:
-    command.main("flux3_klein", lambda groups, workload: draw(count_in_sandbox, groups, workload), table(), argv,
+    command.main("flux3_klein", lambda groups, workload, modal: draw(lambda prompts: count_tokens(prompts, modal),
+                                                                     groups, workload), table(), argv,
                  modal="a sandbox counts the tokens of the prompts", workloads=True)
 
 

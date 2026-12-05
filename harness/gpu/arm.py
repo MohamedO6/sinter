@@ -6,6 +6,7 @@ import select
 import subprocess
 import sys
 import time
+from functools import cache
 from pathlib import Path
 
 HARNESS_ROOT = Path(__file__).resolve().parent.parent.parent
@@ -16,18 +17,28 @@ UNPRIVILEGED = 65534  # the "nobody" user and group
 CUDA_BIN = Path("/usr/local/cuda/bin")  # nvcc, cuobjdump and nvdisasm, where the image has the kernel tools
 
 
+def cuda_home() -> Path:
+    """The CUDA toolkit of the kernel tools: the ``cuda`` folder of a GPU Python that ``sinter setup`` made, or
+    ``/usr/local/cuda`` of the image."""
+    own = Path(sys.prefix) / "cuda"
+    return own if own.is_dir() else CUDA_BIN.parent
+
+
 def tool_env(home: Path) -> dict[str, str]:
-    """Puts the CUDA tools on the path, and the compile caches of the kernel tools under ``home/.cache``, which
-    ``harness.gpu.evaluate`` stores.
+    """Puts the CUDA tools and the commands of a virtual environment, such as ninja, on the path, and the compile
+    caches of the kernel tools under ``home/.cache``, which ``harness.gpu.evaluate`` stores.
 
     Triton uses ``home/.triton`` and ``torch.utils.cpp_extension`` uses ``home/.cache/torch_extensions`` on their own.
     TorchInductor keeps its graphs and the Triton kernels that it compiles in ``TORCHINDUCTOR_CACHE_DIR``. The CuTe
     DSL, FlashAttention 4 and quack default to folders under the temporary folder, and FlashAttention 4 keeps its
     compiled kernels in memory only unless its cache is turned on.
     """
-    cache = home / ".cache"
-    path = os.environ.get("PATH", os.defpath) + (os.pathsep + str(CUDA_BIN) if CUDA_BIN.is_dir() else "")
-    return {"PATH": path, "TORCHINDUCTOR_CACHE_DIR": str(cache / "inductor"), "CUTE_DSL_CACHE_DIR": str(cache / "cute_dsl"),
+    cache, cuda = home / ".cache", cuda_home()
+    path = os.environ.get("PATH", os.defpath) + (os.pathsep + str(cuda / "bin") if (cuda / "bin").is_dir() else "")
+    if sys.prefix != sys.base_prefix:
+        path = str(Path(sys.executable).parent) + os.pathsep + path
+    return ({"CUDA_HOME": str(cuda)} if cuda != CUDA_BIN.parent else {}) | {
+            "PATH": path, "TORCHINDUCTOR_CACHE_DIR": str(cache / "inductor"), "CUTE_DSL_CACHE_DIR": str(cache / "cute_dsl"),
             "FLASH_ATTENTION_CUTE_DSL_CACHE_ENABLED": "1",
             "FLASH_ATTENTION_CUTE_DSL_CACHE_DIR": str(cache / "flash_attn_cute"),
             "QUACK_CACHE_DIR": str(cache / "quack")}
@@ -48,6 +59,33 @@ def offline(command: list[str]) -> list[str]:
     """``command`` in a network of its own that has only the loopback. It runs as root of a user namespace that maps
     that root to the user that starts it, and gains no right outside the namespace."""
     return ["unshare", "--user", "--map-root-user", "--net", sys.executable, "-I", "-c", LOOPBACK_UP, *command]
+
+
+@cache
+def isolated() -> bool:
+    """Whether the user of the code under test can have a network of its own (``offline``). Containers such as
+    RunPod pods and Docker's default settings do not allow new user and network namespaces."""
+    try:
+        done = subprocess.run(offline([sys.executable, "-I", "-c", ""]), cwd="/", capture_output=True,
+                              env={"PATH": os.environ.get("PATH", os.defpath)},
+                              timeout=60, user=UNPRIVILEGED, group=UNPRIVILEGED, extra_groups=[])
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return done.returncode == 0
+
+
+def isolation_warning() -> str | None:
+    """What the code under test can reach on this machine beyond what a full machine run as root allows, or None."""
+    if os.geteuid() != 0:
+        return ("WARNING: the harness does not run as root, so the code under test runs as your user, with the "
+                "network and the files that your user has. Run sinter as root (sudo) to run it as the user nobody "
+                "without the network.")
+    if not isolated():
+        return ("WARNING: this machine does not allow new user and network namespaces, as in most containers. The "
+                "code under test runs as the user nobody but keeps the network, and the sandbox of Claude Code may "
+                "not confine the agent's shell. On Ubuntu 23.10 and later, sysctl "
+                "kernel.apparmor_restrict_unprivileged_userns=0 allows them.")
+    return None
 
 
 def unreadable(paths: list[Path]) -> str | None:
@@ -83,7 +121,8 @@ class Arm:
             for folder in (self.out, self.out / "home"):
                 os.chown(folder, UNPRIVILEGED, UNPRIVILEGED)
             identity = {"user": UNPRIVILEGED, "group": UNPRIVILEGED, "extra_groups": []}
-            command = offline(command)  # and cannot reach the network, which the evaluator uses with the store's keys
+            if isolated():  # and cannot reach the network, which the evaluator uses with the store's keys
+                command = offline(command)
         with open(self.log_path, "wb") as log:
             self.process = subprocess.Popen(
                 command, stdin=subprocess.PIPE, stdout=log, stderr=subprocess.STDOUT, pass_fds=[write_fd], env=env,

@@ -17,20 +17,28 @@ Set in `harness/backends/claude.py` and `harness/agent.py`:
 Set in `harness/gpu/arm.py`, `harness/gpu/scratch.py` and `harness/runners.py`. This covers candidates and the agent's scratch scripts.
 
 - No variable that starts with `AWS_`, `MODAL_`, `HF_`, `BENCH_` or `HARNESS_`.
-- When the harness runs as root (on Modal), it runs as `nobody` and cannot read the evaluator's files.
-- A scratch box on Modal has no network and no secret.
-- An evaluation sandbox on Modal has network and the AWS keys, for the store. The code under test runs there as `nobody`, without them, in a network of its own that has only the loopback (`offline` in `harness/gpu/arm.py`).
+- When the harness runs as root (on Modal, or on a GPU machine with sudo), it runs as `nobody` and cannot read the evaluator's files or the store's folder.
+- A scratch box on Modal has no network and no secret. On a GPU machine a scratch script runs as `nobody` with the network.
+- An evaluation sandbox on Modal has network and the AWS keys, for the store. The code under test runs there as `nobody`, without them, in a network of its own that has only the loopback (`offline` in `harness/gpu/arm.py`). On a GPU machine run as root, a test's code runs the same way.
+
+### Where a GPU machine allows less
+
+A local run checks the machine at its start (`isolation_warning` in `harness/gpu/arm.py`) and prints a warning when:
+
+- The harness does not run as root. The code under test then runs as your user, with the network and every file that your user can read, the store's folder included. Run sinter with sudo.
+- The machine does not allow new user and network namespaces, as in most containers (RunPod pods, Docker's default settings) and on Ubuntu 23.10 and later, whose AppArmor blocks them for unprivileged users. The code under test then runs as `nobody` but keeps the network, and the Claude Code sandbox, which needs the same namespaces, may not confine the agent's shell. On Ubuntu, `sysctl kernel.apparmor_restrict_unprivileged_userns=0` allows them.
 
 ## Hosts
 
 | `--host` | Agent runs as | Keys on the same machine |
 | --- | --- | --- |
-| `laptop` | Your own user | Everything your user can read. Only the Claude Code sandbox and the deny rules keep the agent from them. |
+| `laptop` | Your own user; with sudo, the user that ran sudo (or `HARNESS_AGENT_USER`), which owns only the workspace | Everything that user can read. Only the Claude Code sandbox and the deny rules keep the agent from them; the sandbox also denies the machine's default store. |
 | `modal-cpu` | The user `agent`, which owns only the workspace (`harness/hosts.py`) | The AWS keys, the Modal token and the Claude Code login, held by the harness as root. The agent cannot read the harness's files or environment. |
 
 ## Recommended
 
-- Use `--host modal-cpu`. An escape then reaches one Modal VM, not your machine.
+- Use a GPU machine that holds nothing else, or `--host modal-cpu`. An escape then reaches that machine or one Modal VM, not your own computer.
+- Run sinter with sudo on a full machine, not in a container, so that the code under test has no network.
 - Give the harness an S3 key limited to one bucket.
 
 ## Known gaps

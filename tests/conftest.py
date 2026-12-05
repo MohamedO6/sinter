@@ -46,6 +46,14 @@ def reachable_tmp_path(tmp_path):
             folder.chmod(0o755)
 
 
+@pytest.fixture(autouse=True)
+def machine_folder(tmp_path_factory, monkeypatch):
+    """The machine's folder of local mode, with its scratch homes and its store, is one of the test session's. The
+    agent runs as the user of the tests, also when they run under sudo."""
+    monkeypatch.setenv("HARNESS_DATA", str(tmp_path_factory.getbasetemp() / "machine"))
+    monkeypatch.delenv("SUDO_USER", raising=False)
+
+
 @pytest.fixture
 def store(tmp_path) -> LocalStore:
     """A store that holds the hidden cases and the original images of the fake model."""

@@ -1,6 +1,7 @@
 """The commands of a person who runs the harness by hand. `sinter <command> -h` lists the flags of a command.
 
-A command that starts a paid Modal run says what it costs and asks first; --yes skips the question."""
+A command runs on this machine and its GPUs (`sinter setup` first), or on Modal with --modal. A command that starts a
+paid Modal run says what it costs and asks first; --yes skips the question."""
 
 import argparse
 import json
@@ -10,13 +11,15 @@ import time
 from collections import Counter
 from dataclasses import asdict
 from pathlib import Path
+from types import SimpleNamespace
 
-from harness import calibration, cleanup, hosts, report, smoke
+from harness import calibration, cleanup, hosts, install, machine, report, smoke
 from harness.adapter import TARGETS, load_target, names, option_text, starting_code
 from harness.campaign import Campaign, pending_stop, scratch, stop_key
 from harness.compare import Limits
 from harness.config import CAMPAIGNS, load_env, store_uri
 from harness.export import code_patches, export_branch
+from harness.gpu.arm import isolation_warning
 from harness.evaluation import evaluation_job, limits, limits_key, originals_job, read_result
 from harness.profiler import (kinds_table, load_profile_job, load_summary, profile_job, read_profile, read_profiles,
                               summary)
@@ -36,14 +39,37 @@ def store_argument(text: str) -> str:
     return text if text.startswith("s3://") else str(folder(text))
 
 
+def on_modal(args) -> bool:
+    """Whether the GPU runs of the command run on Modal: with --modal, and on the Modal CPU host, which has no GPU,
+    for a target that has a GPU runtime."""
+    return bool(args.modal or getattr(args, "host", None) == "modal-cpu" and args.target
+                and (TARGETS / args.target / "runtime.json").exists())
+
+
+def store_of(args) -> str:
+    """The store of the command: --store, or the one that ``HARNESS_STORE`` names, or else the folder ``store`` in the
+    machine's folder (``harness.machine``). A run on Modal, or in a Modal sandbox, needs a store that it reaches."""
+    remote = on_modal(args) or getattr(args, "host", None) == "modal-cpu"
+    return args.store or store_uri(None if remote else machine.default_store())
+
+
 def runner(args):
-    store = args.store or store_uri()
-    return LocalRunner(store) if args.local else ModalRunner(args.target, store, args.gpu)
+    if on_modal(args):
+        return ModalRunner(args.target, store_of(args), args.gpu)
+    if warning := isolation_warning():
+        print(warning, flush=True)
+    return LocalRunner(store_of(args), args.target, args.gpu)
+
+
+def reader(args) -> SimpleNamespace:
+    """What a campaign needs of a runner when the command runs nothing: the store and the GPU name. It works on a
+    machine without the campaign's GPUs."""
+    return SimpleNamespace(store=store_of(args), gpu=args.gpu)
 
 
 def paid(args, gpu: str, caps: dict | None = None) -> None:
     """Asks before a run on Modal GPUs, and not before one on this machine."""
-    if args.local:
+    if not on_modal(args):
         return
     confirm(gpu, args.yes, caps and f"caps: GPU ${caps['gpu_dollars']:.2f}, agent ${caps['agent_dollars']:.2f}, "
                            f"{caps['hours']:g} hours; the final measurement is kept within the GPU cap")
@@ -77,8 +103,15 @@ def report_run(run, result: dict) -> None:
 
 
 def weights(args) -> None:
+    if not on_modal(args):
+        return print(f"The weights: {install.weights(args.target, target_option(args))}")
     confirm(None, args.yes)
     ModalRunner(args.target, "").download_weights(target_option(args))
+
+
+def setup(args) -> None:
+    install.install(args.target)
+    print(f"The weights: {install.weights(args.target, target_option(args))}")
 
 
 def originals(args) -> None:
@@ -175,7 +208,7 @@ def calibrate(args) -> None:
 def stored_state(args, campaign_id: str) -> dict:
     """The state of a campaign as the store holds it. It also gives the command its target and its GPU type."""
     key = f"campaigns/{campaign_id}/state.json"
-    store = open_store(args.store or store_uri())
+    store = open_store(store_of(args))
     if not store.exists(key):
         raise SystemExit(f"The store has no campaign {campaign_id}.")
     state = json.loads(store.get(key))
@@ -202,7 +235,7 @@ def evidence(state: dict, store) -> str:
 
 def status(args) -> None:
     state = stored_state(args, args.campaign)
-    store, caps = open_store(args.store or store_uri()), state["caps"]
+    store, caps = open_store(store_of(args)), state["caps"]
     mine = [record for record in attempts(store, state["target"]) if record["campaign"] == state["id"]]
     newer = [record for record in mine if not report.saved(state, None, record)]
     count = lambda records: report.named(Counter(record["verdict"] for record in records), report.VERDICTS)
@@ -231,7 +264,7 @@ def status(args) -> None:
 
 def report_command(args) -> None:
     state = stored_state(args, args.campaign)
-    store = open_store(args.store or store_uri())
+    store = open_store(store_of(args))
     other = stored_state(args, args.compare) if args.compare else None
     print(report.text(report.load(store, state["id"]), other))
 
@@ -259,14 +292,14 @@ def request_stop(args) -> None:
                          f"a GPU cap below its spend to get the final measurement: sinter campaign --host modal-cpu "
                          f"--resume {state['id']} --gpu-dollars <dollars>")
     request = {"id": new_id(), "created": time.time()}
-    open_store(args.store or store_uri()).put(stop_key(state["id"]), json.dumps(request).encode())
+    open_store(store_of(args)).put(stop_key(state["id"]), json.dumps(request).encode())
     print("The stop is requested. Within a minute the session in progress gets the time to write its handoff, as at "
           "the time limit, then the campaign saves and runs the final measurement. A campaign that is not running "
           f"reads the request when it continues. Follow it with: sinter status --campaign {state['id']}")
 
 
 def cleanup_command(args) -> None:
-    found = cleanup.unneeded(cleanup.modal_volumes(), open_store(args.store or store_uri()))
+    found = cleanup.unneeded(cleanup.modal_volumes(), open_store(store_of(args)))
     if not found:
         return print("No Modal volume of the harness is left to delete.")
     for name, why in found.items():
@@ -286,9 +319,11 @@ def given_caps(args) -> dict:
 
 def new_campaign(args, parent: Path) -> Campaign:
     caps = {name: getattr(args, name) for name in CAPS}
+    if caps["gpu_dollars"] is None and not on_modal(args):
+        caps["gpu_dollars"] = 0.0  # the GPUs of this machine cost nothing that the harness counts
     if not args.target or None in caps.values():
-        raise SystemExit("A new campaign needs --target, --gpu-dollars, --agent-dollars, --hours and "
-                         "--max-failures-in-a-row.")
+        raise SystemExit("A new campaign needs --target, --agent-dollars, --hours and --max-failures-in-a-row, and "
+                         "on Modal --gpu-dollars.")
     start = code_patches(args.start_from, args.target) if args.start_from else ""
     run_on = runner(args)
     paid(args, run_on.gpu, caps)
@@ -301,7 +336,7 @@ def start_on_host(args) -> None:
     """Puts the campaign in the store, and starts the host that continues it from there."""
     if args.folder:
         raise SystemExit("--folder continues a campaign on this machine. With --host, use --resume.")
-    if args.local:  # with no GPU run to ask about, the sandbox is the paid run
+    if not on_modal(args):  # with no GPU run to ask about, the sandbox is the paid run
         confirm(None, args.yes, "the campaign loop and the agent run in it")
     if args.resume:
         state = stored_state(args, args.resume)
@@ -312,9 +347,9 @@ def start_on_host(args) -> None:
             current = new_campaign(args, Path(parent))
             current.backup()
             state = current.state
-    passed = ["--yes"] + (["--local"] if args.local else [])  # the person was asked here; the sandbox has no terminal
+    passed = ["--yes"] + (["--modal"] if on_modal(args) else [])  # the person was asked here; the sandbox has no terminal
     caps = [(f"--{name.replace('_', '-')}", value) for name, value in given_caps(args).items()] if args.resume else []
-    for name, value in (("--store", args.store or store_uri()), ("--model", args.model), ("--max-iterations", args.max_iterations),
+    for name, value in (("--store", store_of(args)), ("--model", args.model), ("--max-iterations", args.max_iterations),
                         ("--message", args.message if args.resume else None), *caps):
         passed += [name, str(value)] if value is not None else []
     sandbox = hosts.HOSTS[args.host](state["id"], passed, state["caps"]["hours"], state["target"])
@@ -379,12 +414,12 @@ def export(args) -> None:
     if args.campaign:
         stored_state(args, args.campaign)
         with tempfile.TemporaryDirectory() as parent:
-            current = Campaign.restore(Path(parent) / args.campaign, runner(args))
+            current = Campaign.restore(Path(parent) / args.campaign, reader(args))
             branch = export_branch(current.state, current.workspace)
     elif args.folder:
         state = json.loads((args.folder / "state.json").read_text())
         args.target, args.gpu = state["target"], state["gpu"]
-        current = Campaign(args.folder, runner(args))
+        current = Campaign(args.folder, reader(args))
         branch = export_branch(current.state, current.workspace)
     else:
         raise SystemExit("Give --campaign or --folder.")
@@ -401,10 +436,12 @@ def main(argv: list[str] | None = None) -> None:
     shared = {
         "target": (["--target"], {"choices": names(), "help": "the model; a command that names a campaign reads it "
                                                               "from the campaign"}),
-        "gpu": (["--gpu"], {"help": "the Modal GPU type, with a count for several, such as B200:8; the default is in "
-                                    "the target's runtime.json"}),
-        "local": (["--local"], {"action": "store_true",
-                                "help": "run on this machine, for a target that needs no GPU"}),
+        "gpu": (["--gpu"], {"help": "with --modal, the Modal GPU type, with a count for several, such as B200:8; the "
+                                    "default is in the target's runtime.json. On this machine, the run's GPUs are "
+                                    "the machine's, and --gpu only checks them"}),
+        "modal": (["--modal"], {"action": "store_true",
+                                "help": "run the GPU runs on Modal, a fresh sandbox for each; the default is this "
+                                        "machine and its GPUs"}),
         "store": (["--store"], {"type": store_argument, "help": "where outputs go: a folder or "
                                                                 "s3://<bucket>/<prefix>; the default is HARNESS_STORE"}),
         "option": (["--option"], {"action": "append", "metavar": "NAME=VALUE",
@@ -422,7 +459,7 @@ def main(argv: list[str] | None = None) -> None:
             "help": "return cached GPU memory after each output, for a GPU that is too small for two arms"}),
         "yes": (["--yes", "-y"], {"action": "store_true", "help": "start the paid Modal run without asking"}),
     }
-    run = ("target", "gpu", "local", "store", "option", "workload", "kinds", "groups", "release_memory", "yes")
+    run = ("target", "gpu", "modal", "store", "option", "workload", "kinds", "groups", "release_memory", "yes")
 
     def command(name, function, text, flags, target=True):
         sub = commands.add_parser(name, help=text, description=text)
@@ -432,7 +469,10 @@ def main(argv: list[str] | None = None) -> None:
             sub.add_argument(*flag_names, **settings, **({"required": target} if dest == "target" else {}))
         return sub
 
-    command("weights", weights, "put the weights of the target on the Modal volume", ("target", "option", "yes"))
+    command("setup", setup, "install the GPU Python of the target on this machine, from its runtime.json, and "
+                            "download its weights", ("target", "option"))
+    command("weights", weights, "download the weights of the target to this machine, or with --modal to the Modal "
+                                "volume", ("target", "option", "modal", "yes"))
     command("originals", originals, "make the original outputs", run).add_argument("--repeats", type=int, default=2)
     sub = command("calibrate", calibrate, "run the calibration candidates and print the allowed difference and the "
                                           "step limits", run)
@@ -452,7 +492,7 @@ def main(argv: list[str] | None = None) -> None:
     sub.add_argument("--candidate", required=True, type=folder, help="a folder of inference code")
     sub.add_argument("--best", type=folder, help="the folder of the current best; the default is the starting code")
     sub = command("campaign", campaign, "start a campaign of the agent, or continue one",
-                  ("target", "gpu", "local", "store", "option", "workload", "yes"), target=False)
+                  ("target", "gpu", "modal", "store", "option", "workload", "yes"), target=False)
     sub.add_argument("--host", choices=list(hosts.HOSTS), default="laptop",
                      help="where the campaign loop and the agent run")
     sub.add_argument("--folder", type=folder, help="continue the campaign in this folder")
@@ -460,7 +500,8 @@ def main(argv: list[str] | None = None) -> None:
     sub.add_argument("--start-from", metavar="BRANCH", help="a branch of this repository that export made, for "
                      "example campaign/<id>: the new campaign starts from its kept commits")
     # With --folder or --resume, a cap that is given replaces the campaign's own.
-    sub.add_argument("--gpu-dollars", type=float, help="cap on the GPU cost, the final measurement included; 0 allows only runs that cost nothing")
+    sub.add_argument("--gpu-dollars", type=float, help="cap on the GPU cost on Modal, the final measurement included; "
+                                                       "leave it out on this machine, whose GPUs cost nothing")
     sub.add_argument("--agent-dollars", type=float, help="cap on the cost of the agent, as Claude Code reports it")
     sub.add_argument("--hours", type=float, help="cap on the wall time")
     sub.add_argument("--max-failures-in-a-row", type=int,

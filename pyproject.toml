@@ -5,7 +5,7 @@ description = "A loop that lets a coding agent make a model run faster without c
 requires-python = ">=3.11"
 license = "Apache-2.0"
 license-files = ["LICENSE"]
-dependencies = ["boto3>=1.26.0", "duckdb>=0.7.1", "modal>=1.6.2", "numpy>=1.23.2", "pillow>=9.2.0"]
+dependencies = ["boto3>=1.26.0", "duckdb>=0.7.1", "modal>=1.6.2", "numpy>=1.23.2", "pillow>=9.2.0", "uv>=0.9"]
 
 [project.optional-dependencies]
 dev = ["pytest"]

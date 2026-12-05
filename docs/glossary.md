@@ -29,5 +29,6 @@
 | strategy session | An iteration that writes a ranked list of directions instead of code. It runs after five evaluations in a row with no kept change, and at the start of a campaign that starts from an earlier best. |
 | scratch run | `scratch <script.py>`: one agent script on the campaign's GPU, with no verdict and no attempt. |
 | store | Where results live: a folder or `s3://<bucket>/<prefix>`, named by `--store` or `HARNESS_STORE`. It holds hidden cases, originals, attempts and campaigns. |
-| host | Where the campaign loop and the agent run: `laptop` or `modal-cpu` (`--host`). |
+| host | Where the campaign loop and the agent run: `laptop` (this machine) or `modal-cpu` (`--host`). |
+| GPU machine | A machine with NVIDIA GPUs where the loop, the agent and every GPU run go, the default. `--modal` sends the GPU runs to Modal. |
 | checkpoint | `checkpoint <kinds> "<what>"`: in a project, runs the quick stage and stores the files when every output is correct, whatever the time. |

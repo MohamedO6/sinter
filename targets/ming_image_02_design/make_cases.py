@@ -1,8 +1,9 @@
 """Puts one hidden case for each kind of input in the store. The practice cases in cases/practice.json are kept; it
 draws them too when the file is missing or with --new-practice. See `targets/shared/command.py`.
 
-  python -m targets.ming_image_02_design.make_cases [--new-practice] [--yes]
-      the cases. A paid Modal CPU sandbox counts the tokens; it asks first, unless given --yes.
+  python -m targets.ming_image_02_design.make_cases [--new-practice] [--modal] [--yes]
+      the cases. The target's GPU Python counts the tokens, or with --modal a paid Modal CPU
+      sandbox, which asks first, unless given --yes.
   python -m targets.ming_image_02_design.make_cases table
       the table of the kinds, for README.md
 
@@ -170,13 +171,14 @@ def draw(count_tokens, groups=GROUPS) -> list[Case]:
     return cases
 
 
-def count_in_sandbox(prompts: list[str]) -> list[int]:
+def count_tokens(prompts: list[str], modal: bool) -> list[int]:
     from harness.adapter import starting_code
-    from harness.runners import ModalRunner
+    from harness.runners import LocalRunner, ModalRunner
 
     code = {path.name: path.read_text() for path in starting_code(TARGET).glob("*.py")}
-    out = ModalRunner(TARGET, "").python(COUNT_TOKENS, code | {"prompts.json": json.dumps(prompts)},
-                                         "/weights/Ming-Image-0.2-Design/mllm", "/job/prompts.json")
+    runner = ModalRunner(TARGET, "") if modal else LocalRunner("", TARGET)
+    out = runner.python(COUNT_TOKENS, code | {"prompts.json": json.dumps(prompts)},
+                        "{weights}/Ming-Image-0.2-Design/mllm", "{job}/prompts.json")
     return json.loads(out.strip().splitlines()[-1])
 
 
@@ -194,8 +196,8 @@ def image_tokens(width: int, height: int) -> int:
 
 
 def main(argv: list[str] | None = None) -> None:
-    command.main(TARGET, lambda groups: draw(count_in_sandbox, groups), table(), argv,
-                 modal="a sandbox counts the tokens of the prompts")
+    command.main(TARGET, lambda groups, modal: draw(lambda prompts: count_tokens(prompts, modal), groups), table(),
+                 argv, modal="a sandbox counts the tokens of the prompts")
 
 
 if __name__ == "__main__":

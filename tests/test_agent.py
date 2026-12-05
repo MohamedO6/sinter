@@ -1,6 +1,6 @@
 import pwd
 
-from harness import agent, backends
+from harness import agent, backends, machine
 from harness.backends import claude
 from harness.config import AGENT_EFFORT, AGENT_MODEL
 
@@ -30,6 +30,7 @@ def test_the_session_gets_no_keys_and_no_user_settings(tmp_path, monkeypatch):
     assert "*" not in agent.SHELL_DOMAINS and not made["sandbox"]["allowUnsandboxedCommands"]
     files = claude.settings(tmp_path / "campaign" / "workspace")["sandbox"]["filesystem"]
     assert str(tmp_path / "campaign") in files["denyRead"] and files["allowRead"] == ["."]  # the shell reads the workspace
+    assert str(machine.default_store()) in files["denyRead"]
     line = claude.command("prompt", tmp_path / "s.json", None, 1.0)
     assert "--restricted" in line and "dontAsk" in line and "--max-turns" not in line
     assert "WebFetch" in line[line.index("--tools") + 1] and "WebFetch" not in line[line.index("--disallowedTools"):]
@@ -42,6 +43,22 @@ def test_as_root_the_session_runs_as_the_named_user(monkeypatch):
     monkeypatch.setattr("pwd.getpwnam", lambda name: {"agent": user}[name])
     env = claude.environment()
     assert agent.other_user() == user and (env["HOME"], env["USER"], env["LOGNAME"]) == ("/home/agent", "agent", "agent")
+    assert env["PATH"].startswith("/home/agent/.local/bin:")
+
+
+def test_as_root_under_sudo_the_session_runs_as_the_user_that_ran_sudo(monkeypatch):
+    users = {name: pwd.struct_passwd((name, "x", 1000, 1000, "", f"/home/{name}", "/bin/sh"))
+             for name in ("ubuntu", "agent")}
+    monkeypatch.delenv("HARNESS_AGENT_USER", raising=False)
+    monkeypatch.setenv("SUDO_USER", "ubuntu")
+    monkeypatch.setattr("os.geteuid", lambda: 0)
+    monkeypatch.setattr("pwd.getpwnam", lambda name: users[name])
+    assert agent.other_user().pw_name == "ubuntu"
+    monkeypatch.setenv("HARNESS_AGENT_USER", "agent")  # a named user wins
+    assert agent.other_user().pw_name == "agent"
+    monkeypatch.delenv("HARNESS_AGENT_USER")
+    monkeypatch.setenv("SUDO_USER", "root")
+    assert agent.other_user() is None
 
 
 def test_a_session_has_an_id_and_a_resume_sends_a_new_message_to_it(tmp_path):
