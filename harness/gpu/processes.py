@@ -1,0 +1,49 @@
+"""The processes of the agent's scripts. As root, a script runs as ``SCRATCH_USER``, a user that no other process
+uses, so the harness finds every process that a script started, also one that left its process group, and stops,
+continues or ends them by their user."""
+
+import os
+import signal
+import time
+from pathlib import Path
+
+SCRATCH_USER = 65533  # no account: the code of an arm runs as nobody (65534), and this user cannot reach its processes
+ROUNDS = 100  # of signals, each after a short wait, while new processes of the user appear
+
+
+def of_user(user: int) -> dict[int, str]:
+    """Each process whose real user is ``user``, with its state ("R", "S", "T" for stopped, "Z" for ended, ...)."""
+    found = {}
+    for entry in os.listdir("/proc"):
+        if not entry.isdigit():
+            continue
+        try:
+            fields = dict(line.split(":", 1) for line in Path(f"/proc/{entry}/status").read_text().splitlines()
+                          if ":" in line)
+        except OSError:  # it ended
+            continue
+        if int(fields["Uid"].split()[0]) == user:
+            found[int(entry)] = fields["State"].split()[0]
+    return found
+
+
+def running(user: int) -> set[int]:
+    """The processes of ``user`` that are neither stopped nor ended."""
+    return {pid for pid, state in of_user(user).items() if state not in ("T", "t", "Z", "X")}
+
+
+def send(pids, number: int) -> None:
+    for pid in pids:
+        try:
+            os.kill(pid, number)
+        except ProcessLookupError:
+            pass
+
+
+def end_running(user: int) -> None:
+    """Ends every running process of ``user``. A stopped process is left as it is."""
+    for _ in range(ROUNDS):
+        if not (left := running(user)):
+            return
+        send(left, signal.SIGKILL)
+        time.sleep(0.01)

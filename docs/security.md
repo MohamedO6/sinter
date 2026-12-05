@@ -17,8 +17,8 @@ Set in `harness/backends/claude.py` and `harness/agent.py`:
 Set in `harness/gpu/arm.py`, `harness/gpu/scratch.py` and `harness/runners.py`. This covers candidates and the agent's scratch scripts.
 
 - No variable that starts with `AWS_`, `MODAL_`, `HF_`, `BENCH_` or `HARNESS_`.
-- When the harness runs as root (on Modal, or on a GPU machine with sudo), it runs as `nobody` and cannot read the evaluator's files or the store's folder.
-- A scratch box on Modal has no network and no secret. On a GPU machine a scratch script runs as `nobody` with the network.
+- When the harness runs as root (on Modal, or on a GPU machine with sudo), the code of an arm runs as `nobody` and a scratch script as user 65533, which has no account and runs nothing else. Neither can read the evaluator's files or the store's folder, and a script cannot reach the processes of an arm. Every process of user 65533 that still runs when its script ends is ended, also one that left the script's process group.
+- A scratch box on Modal has no network and no secret. On a GPU machine a scratch script runs with the network.
 - An evaluation sandbox on Modal has network and the AWS keys, for the store. The code under test runs there as `nobody`, without them, in a network of its own that has only the loopback (`offline` in `harness/gpu/arm.py`). On a GPU machine run as root, a test's code runs the same way.
 
 ### Where a GPU machine allows less

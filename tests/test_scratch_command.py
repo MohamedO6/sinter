@@ -63,7 +63,7 @@ def test_scratch_runs_return_their_output_and_the_iteration_goes_on(campaign, tm
     assert "stopped at the time limit of 2 s" in report["slow"] and "started" in report["slow"]
     assert "4471" not in report["spy"] and "read fakemodel.py" in report["spy"]
     if os.geteuid() == 0:  # only then does the script run as another user
-        assert "\n65534 []" in report["spy"]
+        assert "\n65533 []" in report["spy"]
         assert f"cannot read {hidden} PermissionError" in report["spy"]
     assert report["third"].startswith("Exit code 0.")  # an iteration has no cap on scratch runs
     assert "Verdict: kept." in report["tested"] and report["after"].startswith("Exit code 0.")  # the session goes on
