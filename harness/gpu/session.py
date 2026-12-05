@@ -34,9 +34,11 @@ from harness.gpu.arm import tool_env
 
 def drop_modules(folders: list[str]) -> None:
     """Drops every module imported from ``folders`` or a folder under them, so that the next import of its name
-    imports it again. What holds the module keeps it."""
+    imports it again. What holds the module keeps it. The harness and the adapters stay."""
     roots = tuple(folder.rstrip(os.sep) + os.sep for folder in folders)
     for name, module in list(sys.modules.items()):
+        if name.partition(".")[0] in ("harness", "targets"):
+            continue
         file = getattr(module, "__file__", None)
         if any(str(path).startswith(roots) for path in ([file] if file else list(getattr(module, "__path__", None) or []))):
             del sys.modules[name]
