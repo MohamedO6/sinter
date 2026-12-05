@@ -274,6 +274,22 @@ def test_a_local_run_whose_python_the_code_under_test_cannot_run_says_so_and_not
     assert "WARNING" not in capsys.readouterr().out
 
 
+@pytest.mark.skipif(os.geteuid() != 0, reason="only root runs the code under test as another user")
+def test_the_setup_warns_first_when_the_code_under_test_cannot_run_the_harnesss_python(tmp_path, capsys,
+                                                                                         monkeypatch):
+    closed = tmp_path / "home"
+    closed.mkdir()
+    closed.chmod(0o750)
+    (closed / "python").symlink_to(Path(sys.executable).resolve())
+    monkeypatch.setattr("sys.executable", str(closed / "python"))
+    monkeypatch.setattr("harness.install.install", lambda target: print("installed"))
+    monkeypatch.setattr("harness.install.weights", lambda target, option: tmp_path / "weights")
+    main(["setup", "--target", "flux3_klein"])
+    printed = capsys.readouterr().out
+    assert printed.startswith("WARNING: a target without a GPU Python") and "installed" in printed
+    assert "chmod o+x" in printed and str(closed) in printed
+
+
 def test_on_this_machine_a_gpu_target_needs_its_setup_and_its_gpus(tmp_path, monkeypatch):
     monkeypatch.setattr("harness.install.gpu_python", lambda target: None)
     with pytest.raises(SystemExit, match="Run: sinter setup --target flux3_klein"):
