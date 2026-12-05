@@ -357,7 +357,8 @@ def machine(state: dict) -> str:
         return textwrap.fill(f"- This machine is the GPU box. `{python}` imports the packages above, and their source "
                              f"is in `{site}`. Run code on the GPUs with `scratch`, which waits until no test uses "
                              "them: code that the shell runs there shares them with a test in progress and changes "
-                             "its times.", 118, subsequent_indent="  ") + "\n"
+                             "its times.", 118, subsequent_indent="  ", break_on_hyphens=False,
+                             break_long_words=False) + "\n"
     return "- This machine does not have the packages of the GPU box.\n" if runtime.exists() else ""
 
 
