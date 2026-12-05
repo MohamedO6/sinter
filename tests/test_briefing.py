@@ -55,6 +55,9 @@ def test_the_briefing_says_what_a_scratch_run_has():
     assert "The source of the installed packages" in page and "bit for bit" not in page
     for name in ("load", "cases", "warm", "output", "check", "original", "state", "limits"):  # the names are real
         assert f"bench.{name}(" in page and callable(getattr(bench, name))
+    assert "--warm" not in page
+    assert "`.harness/bin/scratch --warm scratch/<name>.py [arguments]`" in briefing(state, [], "", Limits(1.0, 2.0),
+                                                                                    warm=True)
 
 
 def test_the_briefing_explains_rule_b_only_with_step_limits():

@@ -110,3 +110,23 @@ def test_a_script_has_the_code_of_the_current_best_next_to_its_copy(campaign, tm
                       f".write_text({compare!r})\nout['same'] = run('.harness/bin/scratch', 'scratch/best.py')\n"
                       f"edit({FAST[0]!r}, {FAST[1]!r})\nout['edited'] = run('.harness/bin/scratch', 'scratch/best.py')")
     assert "True True" in report["same"] and "True False" in report["edited"]
+
+
+def test_a_warm_script_finds_what_the_warm_script_before_it_set_up(campaign, tmp_path):
+    (campaign.workspace / "scratch").mkdir()
+    (campaign.workspace / "scratch" / "keep.py").write_text("import harness.gpu.bench as bench\nbench.SEEN = 7\n")
+    (campaign.workspace / "scratch" / "read.py").write_text(
+        "import os, pathlib, harness.gpu.bench as bench\n"
+        "print(getattr(bench, 'SEEN', None), pathlib.Path('..', 'best').resolve() == pathlib.Path(os.environ['BEST_CODE']))\n")
+    first, code = campaign.answer({"command": "scratch", "arguments": ["--warm", "scratch/keep.py"]})
+    assert code == 0 and "The warm session started for this script" in first
+    second, _ = campaign.answer({"command": "scratch", "arguments": ["--warm", "scratch/read.py"]})
+    cold, _ = campaign.answer({"command": "scratch", "arguments": ["scratch/read.py"]})
+    assert "7 True" in second and "started" not in second and "None True" in cold
+    assert campaign.state["scratch_runs"] == 3
+
+
+def test_a_warm_script_needs_a_gpu_machine(campaign, monkeypatch):
+    monkeypatch.setattr(type(campaign.runner), "warm", False)
+    text, code = campaign.answer({"command": "scratch", "arguments": ["--warm", "scratch/read.py"]})
+    assert code == 1 and "Run the script without --warm" in text

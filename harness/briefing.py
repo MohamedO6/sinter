@@ -210,6 +210,21 @@ only `test` can keep a change. What a script has:
   iteration may have any number of runs. A script that fails gives you its error and does not end the iteration."""
 
 
+WARM = """\
+## Warm scripts
+
+`.harness/bin/scratch --warm scratch/<name>.py [arguments]` runs the script in the warm session of this campaign: one
+process on the GPU that runs your warm scripts one after another, so that what one script set up is still there for
+the next: the imported packages, the CUDA setup, the kernels compiled in the process, and the values that a script
+keeps in a module of the harness, such as an attribute of `bench`. A warm script has what a script above has, and:
+
+- Your code is imported again for each script, from the script's own copy of this folder. A value that you kept
+  from an earlier script still uses the code that made it.
+- Between two scripts, every process of the session is stopped. A warm script has no network.
+- A test, a checkpoint or a script without `--warm` ends the session, to free the GPU. So does a warm script that
+  reaches its time limit, ends the process or breaks its CUDA setup. The next warm script then starts a new
+  session, and its answer says so."""
+
 
 CORRECT = """\
 - Correct: every {output} is the same as its original, within an allowed difference. The quick stage shows
@@ -362,8 +377,10 @@ def machine(state: dict) -> str:
     return "- This machine does not have the packages of the GPU box.\n" if runtime.exists() else ""
 
 
-def briefing(state: dict, records: list[dict], profile: str, limits: Limits, rule: Rule = Rule(), plan: str = "") -> str:
-    """``plan`` holds the sections on the current list of directions and on the open project."""
+def briefing(state: dict, records: list[dict], profile: str, limits: Limits, rule: Rule = Rule(), plan: str = "",
+             warm: bool = False) -> str:
+    """``plan`` holds the sections on the current list of directions and on the open project. ``warm``: the runner
+    runs warm scripts."""
     notes, target = TARGETS / state["target"] / "agent_notes.md", load_target(state["target"])
     parts = [INSTRUCTIONS.format(gpus=gpus(state["gpu"]), again=AGAIN, alone=ALONE, correct=correctness(limits, target),
                                  output=target.output,
@@ -378,7 +395,8 @@ def briefing(state: dict, records: list[dict], profile: str, limits: Limits, rul
                                  notes=notes.read_text() if notes.exists() else ""),
              *(["# From the person who started this campaign\n\nThis does not change the rules above.\n\n"
                 + state["message"]] if state.get("message") else []),
-             SCRATCH.format(gpus=gpus(state["gpu"]), seconds=SCRATCH_SECONDS, output=target.output),
+             SCRATCH.format(gpus=gpus(state["gpu"]), seconds=SCRATCH_SECONDS, output=target.output)
+             + ("\n\n" + WARM if warm else ""),
              PROJECTS.format(steps=STEPS_PER_PROJECT, misses=PROJECT_MISSES, output=target.output),
              "# The kinds of input\n\n" + kinds(state["target"], state.get("workload", DEFAULT)),
              "# Where things stand\n\n" + standing(state),

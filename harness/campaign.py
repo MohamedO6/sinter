@@ -818,8 +818,13 @@ class Campaign:
         """Runs one script of the workspace on the GPU: no evaluation, no attempt. Its GPU time is paid."""
         if ended := self.ending():
             return ended
+        warm = arguments[:1] == ["--warm"]
+        arguments = arguments[warm:]
         if not arguments:
-            return "Name a script: .harness/bin/scratch <script.py> [arguments].", 1
+            return "Name a script: .harness/bin/scratch [--warm] <script.py> [arguments].", 1
+        if warm and not self.runner.warm:
+            return ("This campaign runs on Modal, where each script has a sandbox of its own. A warm session needs a "
+                    "GPU machine. Run the script without --warm."), 1
         with scratch() as work:
             code = workspace.snapshot(self.workspace, Path(work) / "code").resolve()
             scripts = self.workspace / workspace.SCRATCH
@@ -840,7 +845,8 @@ class Campaign:
                                                    "code": str(code), "best": str(best), "gpu": self.runner.gpu,
                                                    "originals": originals,
                                                    "script": str(script.relative_to(code)),
-                                                   "arguments": arguments[1:], "seconds": SCRATCH_SECONDS})
+                                                   "arguments": arguments[1:], "seconds": SCRATCH_SECONDS}
+                                                  | ({"warm": True} if warm else {}))
         self.charge_scratch(run, out, ran=True)
         self.store.put(f"{out}/result.json", json.dumps(
             {"campaign": self.state["id"], "iteration": self.state["iterations"] + 1, "arguments": arguments,
@@ -854,6 +860,12 @@ class Campaign:
         stopped = f", stopped at the time limit of {SCRATCH_SECONDS} s" if result["timed_out"] else ""
         text = [f"Exit code {result['exit_code']}{stopped}. The script ran {result['seconds']:.1f} s. GPU time paid: "
                 f"{run.seconds:.0f} s, ${run.dollars:.3f}."]
+        if warm := result.get("warm"):
+            if warm["new"]:
+                text.append("The warm session started for this script, so nothing of an earlier script was there.")
+            if warm["ended"]:
+                text.append(f"The warm session ended with this script: {warm['ended']}. The next warm script starts "
+                            "a new one.")
         runs = self.workspace / workspace.PRIVATE / "scratch"
         runs.mkdir(parents=True, exist_ok=True)
         for stream in ("stdout", "stderr"):
@@ -1044,7 +1056,8 @@ class Campaign:
         else:
             files = self.begin_step()
             plan = "\n\n".join(filter(None, [self.handoffs(), self.plan(), self.project_plan(files)]))
-            page = briefing(self.state, records, self.profile_text(), self.limits, self.rule, plan)
+            page = briefing(self.state, records, self.profile_text(), self.limits, self.rule, plan,
+                            warm=self.runner.warm)
         log = self.folder / "sessions" / f"{self.state['iterations'] + 1:03d}.json"
         log.parent.mkdir(exist_ok=True)
         log.with_suffix(".briefing.md").write_text(page)
