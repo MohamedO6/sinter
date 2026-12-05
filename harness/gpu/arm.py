@@ -55,18 +55,20 @@ LOOPBACK_UP = ("import os, socket, struct, sys; s = socket.socket(socket.AF_NETL
                "sys.exit(f'loopback: {os.strerror(-error)}') if error else os.execv(sys.argv[1], sys.argv[1:])")
 
 
-def offline(command: list[str]) -> list[str]:
+def offline(command: list[str], python: str = sys.executable) -> list[str]:
     """``command`` in a network of its own that has only the loopback. It runs as root of a user namespace that maps
-    that root to the user that starts it, and gains no right outside the namespace."""
-    return ["unshare", "--user", "--map-root-user", "--net", sys.executable, "-I", "-c", LOOPBACK_UP, *command]
+    that root to the user that starts it, and gains no right outside the namespace. ``python`` sets up the loopback,
+    so the user must be able to run it."""
+    return ["unshare", "--user", "--map-root-user", "--net", python, "-I", "-c", LOOPBACK_UP, *command]
 
 
 @cache
-def isolated() -> bool:
-    """Whether the user of the code under test can have a network of its own (``offline``). Containers such as
-    RunPod pods and Docker's default settings do not allow new user and network namespaces."""
+def isolated(python: str = sys.executable) -> bool:
+    """Whether the user of the code under test can have a network of its own (``offline``), with ``python`` to set
+    it up. Containers such as RunPod pods and Docker's default settings do not allow new user and network
+    namespaces."""
     try:
-        done = subprocess.run(offline([sys.executable, "-I", "-c", ""]), cwd="/", capture_output=True,
+        done = subprocess.run(offline([python, "-I", "-c", ""], python), cwd="/", capture_output=True,
                               env={"PATH": os.environ.get("PATH", os.defpath)},
                               timeout=60, user=UNPRIVILEGED, group=UNPRIVILEGED, extra_groups=[])
     except (OSError, subprocess.SubprocessError):

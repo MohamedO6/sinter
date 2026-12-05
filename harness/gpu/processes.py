@@ -40,8 +40,21 @@ def send(pids, number: int) -> None:
             pass
 
 
+def stop_all(user: int) -> set[int]:
+    """Stops every running process of ``user``, also those that start while it does. Returns those it stopped."""
+    stopped = set()
+    for _ in range(ROUNDS):
+        if not (left := running(user)):
+            break
+        send(left, signal.SIGSTOP)
+        stopped |= left
+        time.sleep(0.01)
+    return stopped
+
+
 def end_running(user: int) -> None:
-    """Ends every running process of ``user``. A stopped process is left as it is."""
+    """Ends every running process of ``user``. A stopped process is left as it is: it belongs to a warm session
+    (``harness.gpu.warm``) that waits for its next script."""
     for _ in range(ROUNDS):
         if not (left := running(user)):
             return
