@@ -90,18 +90,28 @@ def isolation_warning() -> str | None:
     return None
 
 
-def unreadable(paths: list[Path]) -> str | None:
-    """As root, the first of the Python of the arms and the existing ``paths`` that the user of the code under test
-    cannot read. None when it reads them all, or when the harness does not run as root."""
+def unreadable(paths: list[Path], python: str = sys.executable) -> str | None:
+    """As root, the first of ``python`` and the existing ``paths`` that the user of the code under test cannot read.
+    ``python`` runs the check as that user: the Python that runs the code under test. None when it reads them all,
+    or when the harness does not run as root."""
     if os.geteuid() != 0:
         return None
     existing = [str(path) for path in paths if Path(path).exists()]
     try:
-        done = subprocess.run([sys.executable, "-I", "-c", CAN_READ, *existing], cwd="/", env={}, capture_output=True,
+        done = subprocess.run([python, "-I", "-c", CAN_READ, *existing], cwd="/", env={}, capture_output=True,
                               text=True, user=UNPRIVILEGED, group=UNPRIVILEGED, extra_groups=[])
     except PermissionError:
-        return sys.executable
-    return (done.stderr.strip() or sys.executable) if done.returncode else None
+        return python
+    return (done.stderr.strip() or python) if done.returncode else None
+
+
+def unreadable_message(path: str) -> str:
+    """Why a run cannot start when the user of the code under test cannot read ``path``, and the fix. A home folder
+    on Ubuntu lets no other user through it."""
+    closed = [str(folder) for folder in reversed(Path(path).absolute().parents) if not folder.stat().st_mode & 0o001]
+    fix = f"Let every user through: chmod o+x {' '.join(closed)}" if closed else "Make it readable by every user"
+    return (f"As root, the code under test runs as the user nobody, which cannot read {path}. {fix}, or run the "
+            "harness as another user.")
 
 
 class Arm:
