@@ -72,3 +72,18 @@ def test_a_new_runtime_gets_a_new_gpu_python(target):
 def test_a_target_without_a_runtime_needs_no_setup():
     with pytest.raises(SystemExit, match="needs no setup"):
         main(["setup", "--target", "fake"])
+
+
+def test_the_weights_go_to_the_machines_folder_named_by_the_runtime(target, monkeypatch):
+    path = install.runtime_file(target)
+    path.write_text(json.dumps(json.loads(path.read_text()) | {"weights": {
+        "repo": "org/model", "folder": "model", "files": ["*.safetensors"], "revision": "abc"}}))
+    monkeypatch.setattr(install, "gpu_python", lambda target: "/gpu/python")
+    monkeypatch.setattr(install, "load_target", lambda target, option: type("T", (), {"weights": lambda self, w: w})())
+    ran = []
+    monkeypatch.setattr(install.subprocess, "run", lambda line: ran.append(line) or type("D", (), {"returncode": 0}))
+    assert install.weights(target) == machine.weights_dir() / "model"
+    python, flag, script, repo, files, folder, revision = ran[0]
+    assert (python, flag, repo, json.loads(files), folder, revision) == (
+        "/gpu/python", "-c", "org/model", ["*.safetensors"], str(machine.weights_dir() / "model"), "abc")
+    assert "snapshot_download" in script

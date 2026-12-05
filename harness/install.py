@@ -15,8 +15,8 @@ import subprocess
 from pathlib import Path
 
 from harness import machine
-from harness.adapter import TARGETS
-from harness.runners import tool_commands
+from harness.adapter import TARGETS, load_target
+from harness.runners import DOWNLOAD, tool_commands
 
 READY = ".ready"  # written last, when the GPU Python is complete
 
@@ -95,3 +95,18 @@ def install(target: str) -> Path:
     (folder / READY).write_text("")
     print(f"The GPU Python of {target}: {folder / 'bin' / 'python'}")
     return folder / "bin" / "python"
+
+
+def weights(target: str, option: str = "") -> Path:
+    """Downloads the weight files of a target to the machine's weights folder with its GPU Python, as
+    ``harness.runners.ModalRunner.download_weights`` does to the Modal volume. Files that are there already are not
+    downloaded again."""
+    python = gpu_python(target) or install(target)
+    spec = load_target(target, option).weights(json.loads(runtime_file(target).read_text())["weights"])
+    folder = machine.weights_dir() / spec["folder"]
+    folder.mkdir(parents=True, exist_ok=True)
+    done = subprocess.run([str(python), "-c", DOWNLOAD, spec["repo"], json.dumps(spec["files"]), str(folder),
+                           spec.get("revision", "")])
+    if done.returncode:
+        raise SystemExit(f"The download of the weights of {target} failed.")
+    return folder

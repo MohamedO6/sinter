@@ -16,6 +16,11 @@ def data() -> Path:
     return Path(os.environ.get(DATA_ENV) or "/var/tmp/sinter")
 
 
+def weights_dir() -> Path:
+    """The weights of every target, each in the folder that its runtime.json names, as on the Modal volume."""
+    return data() / "weights"
+
+
 def python_env(target: str, runtime: bytes) -> Path:
     """The folder of the GPU Python of a target: a new one for each version of its runtime.json."""
     return data() / "python" / f"{target}-{hashlib.sha256(runtime).hexdigest()[:12]}"

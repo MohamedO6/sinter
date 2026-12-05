@@ -83,6 +83,7 @@ def weights(args) -> None:
 
 def setup(args) -> None:
     install.install(args.target)
+    print(f"The weights: {install.weights(args.target, target_option(args))}")
 
 
 def originals(args) -> None:
@@ -436,8 +437,8 @@ def main(argv: list[str] | None = None) -> None:
             sub.add_argument(*flag_names, **settings, **({"required": target} if dest == "target" else {}))
         return sub
 
-    command("setup", setup, "install the GPU Python of the target on this machine, from its runtime.json",
-            ("target",))
+    command("setup", setup, "install the GPU Python of the target on this machine, from its runtime.json, and "
+                            "download its weights", ("target", "option"))
     command("weights", weights, "put the weights of the target on the Modal volume", ("target", "option", "yes"))
     command("originals", originals, "make the original outputs", run).add_argument("--repeats", type=int, default=2)
     sub = command("calibrate", calibrate, "run the calibration candidates and print the allowed difference and the "
