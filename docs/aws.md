@@ -9,7 +9,7 @@ How to run sinter on an EC2 GPU instance, and how to check that a campaign there
 
 Ask for the quotas in Service Quotas (EC2) in the region you will use; an answer can take a day. `aws ec2 describe-instance-type-offerings --location-type availability-zone --filters Name=instance-type,Values=p6-b200.48xlarge` lists the zones that have the B200 instance. Where it has no on-demand capacity, an EC2 Capacity Block for ML reserves it for a set time instead.
 
-On a `g6e.xlarge`, two arms of a test load FLUX 3 Image Klein next to each other in 32 GiB of memory and on 4 cores. If a load runs out of memory, use a `g6e.2xlarge` (one L40S, 8 vCPUs, 64 GiB).
+On a `g6e.xlarge`, two arms of a test load FLUX 3 Image Klein next to each other in 32 GiB of memory and on 4 cores. If a load runs out of memory, use a `g6e.2xlarge` (one L40S, 8 vCPUs, 64 GiB). Two arms do not fit in the 48 GB of one L40S unless each returns cached GPU memory after each output: pass `--release-memory` to `calibrate`, `submit` and `campaign` there. It makes a test about twice as slow.
 
 ## Launch
 
