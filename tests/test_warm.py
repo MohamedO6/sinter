@@ -10,7 +10,7 @@ import pytest
 from harness.adapter import starting_code
 from harness.gpu.arm import HARNESS_ROOT
 from harness.gpu import snapshot
-from harness.gpu.processes import SCRATCH_USER, of_user
+from harness.gpu.processes import SCRATCH_USER, of_user, running
 from harness.gpu.warm import WarmSession
 
 ROOT = os.geteuid() == 0
@@ -101,11 +101,13 @@ def test_nothing_of_the_session_runs_between_scripts(scripts):
     sizes = beats.stat().st_size, child.stat().st_size
     time.sleep(0.5)
     assert (beats.stat().st_size, child.stat().st_size) == sizes and sizes[0] > 0 and sizes[1] > 0
-    assert set(of_user(SCRATCH_USER).values()) == {"T"}
+    assert not running(SCRATCH_USER)
     scripts.run("import time\ntime.sleep(0.3)\n")
     assert beats.stat().st_size > sizes[0]  # the next script continues them
+    session = set(scripts.session.stopped)
     scripts.session.stop()
-    assert set(of_user(SCRATCH_USER).values()) <= {"Z"}  # what is left waits for its parent to read its end
+    left = of_user(SCRATCH_USER)  # a process that is left waits for its parent to read its end
+    assert len(session) >= 2 and all(left.get(pid, "Z") == "Z" for pid in session)
 
 
 def test_a_held_value_lasts_until_a_script_changes_it_in_place(scripts):
