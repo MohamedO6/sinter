@@ -12,7 +12,8 @@ test, with the limits of a test, against the stored originals of the practice ca
 
 ``load`` loads one version of the code as the worker of a test does: in this process, so that a script can replace
 a function of the code before or after the load, or with ``worker=True`` in a worker process of its own, as an arm of
-a test runs, so that two versions run side by side. Two versions of the same modules cannot load in one process.
+a test runs. A load in this process imports the code of its folder anew: a version that an earlier load made keeps
+its own modules, and an import by name after the load finds the modules of the last version loaded.
 
 It reads ``$SCRATCH_TARGET``, ``$SCRATCH_OPTION``, ``$SCRATCH_WORKLOAD``, ``$SCRATCH_GPU``, ``$PRACTICE_STORE``
 and ``$PRACTICE_ORIGINALS``, which a scratch run sets.
@@ -37,12 +38,14 @@ from harness.compare import Limits, within
 from harness.gpu.arm import Arm
 from harness.gpu.evaluate import (DEFAULTS, Stored, difference, loop_check, original_key, read_ahead, run_case,
                                   state_key, step_checks)
+from harness.gpu.session import drop_modules
 from harness.gpu.worker import handle
 from harness.store import LocalStore
 
 WORK = Path(tempfile.mkdtemp(prefix="bench-"))
 atexit.register(shutil.rmtree, WORK, ignore_errors=True)
 READ = []  # holds True once a load of this process has read the weight files ahead
+LOADED: list[str] = []  # the folders that the loads of this process imported code from
 
 
 def target() -> str:
@@ -92,6 +95,9 @@ def load(folder: str | Path = ".", worker: bool = False, name: str | None = None
     if not READ:
         READ.append(True)
         ahead = read_ahead({"target": target(), "option": option()})
+    if not worker:
+        drop_modules(LOADED)
+        LOADED.extend(str(path) for path in load_target(target(), option()).import_paths(code))
     arm = Arm(name, target(), code, WORK, option()) if worker else InProcess(name, code)
     loaded = arm.request({"op": "load"}, DEFAULTS["load_timeout_s"])
     if ahead:

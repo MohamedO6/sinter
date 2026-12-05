@@ -30,14 +30,14 @@ from harness.adapter import Target, load_target
 from harness.gpu.arm import tool_env
 
 
-def drop_modules(root: str) -> None:
-    """Drops every module imported from a folder under ``root``, and those folders from the import path."""
-    inside = lambda path: str(path).startswith(root + os.sep)
+def drop_modules(folders: list[str]) -> None:
+    """Drops every module imported from ``folders`` or a folder under them, so that the next import of its name
+    imports it again. What holds the module keeps it."""
+    roots = tuple(folder.rstrip(os.sep) + os.sep for folder in folders)
     for name, module in list(sys.modules.items()):
         file = getattr(module, "__file__", None)
-        if any(inside(path) for path in ([file] if file else list(getattr(module, "__path__", None) or []))):
+        if any(str(path).startswith(roots) for path in ([file] if file else list(getattr(module, "__path__", None) or []))):
             del sys.modules[name]
-    sys.path[:] = [path for path in sys.path if not inside(path)]
     importlib.invalidate_caches()
 
 
@@ -93,7 +93,7 @@ class Session:
 
     def run(self, request: dict) -> dict:
         code = Path(request["code"])
-        drop_modules(self.runs)
+        drop_modules([self.runs])
         script = code / request["script"]
         sys.path[:] = [str(script.parent), *map(str, self.target.import_paths(code)), *self.path]
         for name, value in request["variables"].items():
