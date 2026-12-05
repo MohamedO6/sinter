@@ -184,8 +184,9 @@ only `test` can keep a change. What a script has:
   Its source is the file `.harness/bench.py`; it imports only inside a scratch run.
   - `bench.load(folder=".", worker=False)` loads one version of the code as a test does. It loads in the script's
     process, where the script can replace a function of the code, or with `worker=True` in a process of its own, as
-    an arm of a test runs, with a home folder of its own that does not last. Two versions of the same modules load
-    only in separate processes.
+    an arm of a test runs, with a home folder of its own that does not last. Several versions can load in the
+    script's process: each load imports the code of its folder anew, and an import by name after it finds the
+    modules of the last version loaded.
   - `bench.cases(kinds=None)`: the practice cases. `bench.warm(code, case)`: the short warm-up of a shape of the
     full stage. `bench.output(code, case)`: one {output}, timed as a test times it, with `seconds`, `stages`,
     `peak_memory_bytes`, its `diff` from the original {output} and whether it is `within` the limits of rule A.
@@ -209,6 +210,31 @@ only `test` can keep a change. What a script has:
 - A script has {seconds} s, after which it is stopped, and no network. Each run uses the GPU budget, and an
   iteration may have any number of runs. A script that fails gives you its error and does not end the iteration."""
 
+
+WARM = """\
+## Warm scripts
+
+`.harness/bin/scratch --warm scratch/<name>.py [arguments]` runs the script in the warm session of this campaign: one
+process on the GPU that runs your warm scripts one after another, so that what one script set up is still there for
+the next: the imported packages, the CUDA setup, the kernels compiled in the process, the weights that were read and
+what a script keeps. A warm script has what a script above has, and:
+
+- Your code is imported again for each script, from the script's own copy of this folder. A value that you kept
+  from an earlier script still uses the code that made it.
+- The weights that `safetensors`, `torch.load` and the `from_pretrained` of `transformers` and `diffusers` read from
+  `$WEIGHTS_DIR` are read once: a later call with the same arguments returns the same arrays. What your code does
+  with them after the read runs again in each script.
+- `bench.keep(name, make, *code)` holds `make()` for the later scripts, for example the current best loaded or the
+  weights in another layout. It is made again when the source of `code`, such as the function that changes the
+  layout, is not the source it was made with.
+- A held value whose arrays or tensors a script changed in place is dropped at the end of the script, and the
+  answer says so.
+- Between two scripts, every process of the session is stopped. A warm script has no network.
+- A test, a checkpoint or a script without `--warm` sets the session aside, to free the GPU: where the machine has
+  NVIDIA's `cuda-checkpoint`, the session's GPU memory waits in host memory and the session stays warm, and else
+  the session ends. A warm script that reaches its time limit, ends the process or breaks its CUDA setup ends it
+  too. The next warm script then starts a new session, from a snapshot of the session after its first script
+  where the machine has CRIU, and its answer says so."""
 
 
 CORRECT = """\
@@ -362,8 +388,10 @@ def machine(state: dict) -> str:
     return "- This machine does not have the packages of the GPU box.\n" if runtime.exists() else ""
 
 
-def briefing(state: dict, records: list[dict], profile: str, limits: Limits, rule: Rule = Rule(), plan: str = "") -> str:
-    """``plan`` holds the sections on the current list of directions and on the open project."""
+def briefing(state: dict, records: list[dict], profile: str, limits: Limits, rule: Rule = Rule(), plan: str = "",
+             warm: bool = False) -> str:
+    """``plan`` holds the sections on the current list of directions and on the open project. ``warm``: the runner
+    runs warm scripts."""
     notes, target = TARGETS / state["target"] / "agent_notes.md", load_target(state["target"])
     parts = [INSTRUCTIONS.format(gpus=gpus(state["gpu"]), again=AGAIN, alone=ALONE, correct=correctness(limits, target),
                                  output=target.output,
@@ -378,7 +406,8 @@ def briefing(state: dict, records: list[dict], profile: str, limits: Limits, rul
                                  notes=notes.read_text() if notes.exists() else ""),
              *(["# From the person who started this campaign\n\nThis does not change the rules above.\n\n"
                 + state["message"]] if state.get("message") else []),
-             SCRATCH.format(gpus=gpus(state["gpu"]), seconds=SCRATCH_SECONDS, output=target.output),
+             SCRATCH.format(gpus=gpus(state["gpu"]), seconds=SCRATCH_SECONDS, output=target.output)
+             + ("\n\n" + WARM if warm else ""),
              PROJECTS.format(steps=STEPS_PER_PROJECT, misses=PROJECT_MISSES, output=target.output),
              "# The kinds of input\n\n" + kinds(state["target"], state.get("workload", DEFAULT)),
              "# Where things stand\n\n" + standing(state),

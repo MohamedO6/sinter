@@ -6,6 +6,7 @@ import pytest
 
 from harness.adapter import starting_code
 from harness.config import GPU_DOLLARS_PER_SECOND
+from harness.gpu.processes import SCRATCH_USER, running
 from harness.gpu.scratch import FILE_BYTES, LOG_BYTES, run
 from harness.runners import LocalRunner
 
@@ -65,7 +66,16 @@ def test_a_script_gets_no_secret(tmp_path, monkeypatch):
 def test_a_script_cannot_read_the_files_of_the_harness(tmp_path, store):
     hidden = store.root / "hidden.json"
     made = script_run(tmp_path, f"import os\nprint(os.getuid())\nopen({str(hidden)!r}).read()\n")
-    assert made["stdout"] == "65534\n" and "PermissionError" in made["stderr"]
+    assert made["stdout"] == "65533\n" and "PermissionError" in made["stderr"]
+
+
+@pytest.mark.skipif(os.geteuid() != 0, reason="only a harness that runs as root runs the script as a user of its own")
+def test_a_process_that_leaves_the_scripts_process_group_ends_with_the_script(tmp_path):
+    made = script_run(tmp_path, "import os, subprocess, sys\n"
+                                "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(600)'], "
+                                "start_new_session=True)\nprint(child.pid)\n")
+    pid = int(made["stdout"])
+    assert made["exit_code"] == 0 and pid not in running(SCRATCH_USER)
 
 
 def test_the_local_runner_runs_a_script_and_prices_its_time(tmp_path, monkeypatch):
@@ -98,3 +108,25 @@ def test_the_scripts_of_one_campaign_share_a_home_folder_that_lasts(tmp_path):
     assert runner.scratch(request | {"script": "read.py", "campaign": "c2"})[0]["stdout"] == "False\n"
     runner.drop_scratch("c1")
     assert not runner.home("c1").exists()
+
+
+def test_a_warm_local_run_keeps_what_the_script_before_set_up(tmp_path, monkeypatch):
+    code = shutil.copytree(starting_code("fake"), tmp_path / "code")
+    (code / "keep.py").write_text("import os\nimport harness.gpu.bench as bench\nbench.FIRST = os.getpid()\n")
+    (code / "check.py").write_text("import os\nimport harness.gpu.bench as bench\n"
+                                   "print(bench.FIRST == os.getpid(), os.environ['BEST_CODE'].endswith('best'))\n")
+    best = shutil.copytree(starting_code("fake"), tmp_path / "best")
+    runner = LocalRunner(str(tmp_path / "store"), homes=tmp_path / "homes")
+    request = {"target": "fake", "campaign": "c1", "code": str(code), "best": str(best), "arguments": [],
+               "seconds": 30, "warm": True}
+    first, _ = runner.scratch(request | {"script": "keep.py"})
+    second, _ = runner.scratch(request | {"script": "check.py"})
+    assert first["exit_code"] == 0 and first["warm"]["new"] and second["stdout"] == "True True\n"
+    assert not second["warm"]["new"] and second["warm"]["ended"] is None
+    folder = runner.sessions["c1"].folder
+    monkeypatch.setattr(runner, "weights", tmp_path)  # a GPU run sets the session aside, to free its memory
+    runner.set_aside()
+    third, _ = runner.scratch(request | {"script": "check.py"})
+    assert third["warm"]["new"] and "AttributeError" in third["stderr"]
+    runner.drop_scratch("c1")
+    assert not folder.exists() and "c1" not in runner.sessions

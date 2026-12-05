@@ -43,7 +43,7 @@ def test_the_briefing_explains_the_profile_of_a_test():
 def test_the_briefing_says_what_a_scratch_run_has():
     from harness.briefing import briefing
     from harness.compare import Limits
-    from harness.gpu import bench
+    from harness.gpu import bench, held
 
     state = {"target": "fake", "gpu": "L40S", "iterations": 0, "streak": 0, "gpu_dollars": 0.0,
              "caps": {"max_failures_in_a_row": 3, "gpu_dollars": 1.0, "hours": 1.0}}
@@ -55,6 +55,12 @@ def test_the_briefing_says_what_a_scratch_run_has():
     assert "The source of the installed packages" in page and "bit for bit" not in page
     for name in ("load", "cases", "warm", "output", "check", "original", "state", "limits"):  # the names are real
         assert f"bench.{name}(" in page and callable(getattr(bench, name))
+    assert "--warm" not in page
+    warm = briefing(state, [], "", Limits(1.0, 2.0), warm=True)
+    assert "`.harness/bin/scratch --warm scratch/<name>.py [arguments]`" in warm and callable(bench.keep)
+    assert "`bench.keep(name, make, *code)`" in warm and all(name in held.LOADERS for name in
+                                                             ("safetensors.torch", "torch", "transformers.modeling_utils",
+                                                              "diffusers.models.modeling_utils"))
 
 
 def test_the_briefing_explains_rule_b_only_with_step_limits():

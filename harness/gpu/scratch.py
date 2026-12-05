@@ -2,7 +2,8 @@
 load by the harness, no case, no comparison.
 
 The script runs under the same rules as the code under test in an arm (``harness.gpu.arm``): without the harness's
-secrets, and as an unprivileged user when the harness runs as root. Its working folder is a copy of the workspace,
+secrets, and as an unprivileged user of its own when the harness runs as root (``harness.gpu.processes``), whose
+processes all end with the script. Its working folder is a copy of the workspace,
 and the import paths of the target's code (``Target.import_paths``) and the harness are importable. Its whole
 output comes back, up to ``LOG_BYTES`` of each stream, and so do the files that it writes to ``$SCRATCH_OUT``, within
 limits. ``$WEIGHTS_DIR`` names the weights, where the box has them.
@@ -35,7 +36,8 @@ import time
 from pathlib import Path
 
 from harness.adapter import load_target
-from harness.gpu.arm import HARNESS_ROOT, SECRET_PREFIXES, UNPRIVILEGED, tool_env
+from harness.gpu.arm import HARNESS_ROOT, SECRET_PREFIXES, tool_env
+from harness.gpu.processes import SCRATCH_USER, end_running
 
 STDOUT_CHARS = 8000  # the tail of stdout that comes back
 STDERR_CHARS = 4000
@@ -61,6 +63,36 @@ def returned_files(out: Path) -> tuple[dict[str, str], list[str]]:
     return files, skipped
 
 
+NAMED = {"SCRATCH_TARGET": "target", "SCRATCH_OPTION": "option", "SCRATCH_WORKLOAD": "workload", "SCRATCH_GPU": "gpu",
+         "BEST_CODE": "best", "PRACTICE_STORE": "practice", "PRACTICE_ORIGINALS": "originals"}
+
+
+def environment(request: dict, paths: list[str], home: Path, out: Path) -> dict[str, str]:
+    """The variables of a script: those of this process without the secrets, and those that name what it has."""
+    env = {key: value for key, value in os.environ.items() if not key.startswith(SECRET_PREFIXES)}
+    env |= {"PYTHONPATH": os.pathsep.join(paths), "HOME": str(home), "TMPDIR": str(home),
+            "SCRATCH_OUT": str(out), "PYTHONUNBUFFERED": "1", "PYTHONDONTWRITEBYTECODE": "1"}
+    return env | {variable: request[field] for variable, field in NAMED.items() if request.get(field)}
+
+
+def collect(exit_code: int, timed_out: bool, seconds: float, stdout: Path, stderr: Path, out: Path) -> dict:
+    """The result of a script from what it printed to ``stdout`` and ``stderr`` and the files it wrote to ``out``."""
+    files, skipped = returned_files(out)
+    return {"exit_code": exit_code, "timed_out": timed_out, "seconds": seconds,
+            "stdout": tail(stdout, STDOUT_CHARS), "stderr": tail(stderr, STDERR_CHARS),
+            "stdout_bytes": stdout.stat().st_size, "stderr_bytes": stderr.stat().st_size,
+            "files": files, "skipped_files": skipped,
+            "logs": {name: base64.b64encode(path.read_bytes()[-LOG_BYTES:]).decode()
+                     for name, path in (("stdout", stdout), ("stderr", stderr))}}
+
+
+def own(folder: Path, user: int) -> None:
+    """Makes ``user`` the owner of ``folder`` and, when it was not, of everything in it."""
+    if folder.stat().st_uid != user:
+        for path in [folder, *folder.rglob("*")]:
+            os.chown(path, user, user, follow_symlinks=False)
+
+
 def run(request: dict) -> dict:
     code = Path(request["code"])
     with tempfile.TemporaryDirectory() as work:
@@ -70,19 +102,12 @@ def run(request: dict) -> dict:
         for folder in (out, home):
             folder.mkdir(exist_ok=True)
         paths = [str(path) for path in load_target(request["target"]).import_paths(code)] + [str(HARNESS_ROOT)]
-        env = {key: value for key, value in os.environ.items() if not key.startswith(SECRET_PREFIXES)}
-        env |= {"PYTHONPATH": os.pathsep.join(paths), "HOME": str(home), "TMPDIR": str(home),
-                "SCRATCH_OUT": str(out), "PYTHONUNBUFFERED": "1", "PYTHONDONTWRITEBYTECODE": "1"}
-        env |= tool_env(home)
-        named = {"SCRATCH_TARGET": "target", "SCRATCH_OPTION": "option", "SCRATCH_WORKLOAD": "workload",
-                 "SCRATCH_GPU": "gpu", "BEST_CODE": "best", "PRACTICE_STORE": "practice",
-                 "PRACTICE_ORIGINALS": "originals"}
-        env |= {variable: request[field] for variable, field in named.items() if request.get(field)}
+        env = environment(request, paths, home, out) | tool_env(home)
         identity = {}
         if os.geteuid() == 0:  # as root, the script runs as a user that cannot read the harness's files
             for folder in (out, home):
-                os.chown(folder, UNPRIVILEGED, UNPRIVILEGED)
-            identity = {"user": UNPRIVILEGED, "group": UNPRIVILEGED, "extra_groups": []}
+                own(folder, SCRATCH_USER)
+            identity = {"user": SCRATCH_USER, "group": SCRATCH_USER, "extra_groups": []}
         stdout, stderr = work / "stdout", work / "stderr"
         start, timed_out = time.monotonic(), False
         with stdout.open("wb") as printed, stderr.open("wb") as errors:
@@ -93,20 +118,15 @@ def run(request: dict) -> dict:
                 exit_code = process.wait(timeout=request["seconds"])
             except subprocess.TimeoutExpired:
                 timed_out = True
-            # The script's own children end with it.
+            # The script's own children end with it, also those that left its process group.
             try:
                 os.killpg(process.pid, signal.SIGKILL)
             except ProcessLookupError:
                 pass
+            if identity:
+                end_running(SCRATCH_USER)
             exit_code = process.wait()
-        seconds = time.monotonic() - start
-        files, skipped = returned_files(out)
-        result = {"exit_code": exit_code, "timed_out": timed_out, "seconds": seconds,
-                  "stdout": tail(stdout, STDOUT_CHARS), "stderr": tail(stderr, STDERR_CHARS),
-                  "stdout_bytes": stdout.stat().st_size, "stderr_bytes": stderr.stat().st_size,
-                  "files": files, "skipped_files": skipped,
-                  "logs": {name: base64.b64encode(path.read_bytes()[-LOG_BYTES:]).decode()
-                           for name, path in (("stdout", stdout), ("stderr", stderr))}}
+        result = collect(exit_code, timed_out, time.monotonic() - start, stdout, stderr, out)
         if not request.get("home"):
             shutil.rmtree(home, ignore_errors=True)
     return result

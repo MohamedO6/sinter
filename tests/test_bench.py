@@ -43,6 +43,19 @@ def test_a_script_checks_code_as_a_test_does_against_the_practice_originals(stor
     assert made["final"] and made["limits"] > 0
 
 
+def test_two_versions_of_the_code_load_in_one_process(store, tmp_path):
+    code = shutil.copytree(starting_code("fake"), tmp_path / "code")
+    (code / "two.py").write_text("import os\nfrom harness.gpu import bench\ncase = bench.cases([2])[0]\n"
+                                 "mine, other = bench.load(), bench.load(os.environ['BEST_CODE'])\nimport fakemodel\n"
+                                 "print(bench.output(mine, case)['within'], bench.output(other, case)['within'], "
+                                 "fakemodel.STEPS)\n")
+    runner = LocalRunner(str(store.root), homes=tmp_path / "homes")
+    result, _ = runner.scratch({"target": "fake", "campaign": "c1", "code": str(code),
+                                "best": str(edited(tmp_path, "fewer", *FEWER_STEPS)), "script": "two.py",
+                                "arguments": [], "seconds": 120, "gpu": "cpu", "originals": "originals"})
+    assert result["stdout"] == "True False 7\n", result["stderr"]  # an import after the loads finds the last one
+
+
 def test_a_script_without_stored_originals_learns_why(store, tmp_path):
     code = shutil.copytree(starting_code("fake"), tmp_path / "code")
     (code / "check.py").write_text("from harness.gpu import bench\nbench.check(bench.load(), bench.cases()[0])\n")

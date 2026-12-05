@@ -63,7 +63,7 @@ def test_scratch_runs_return_their_output_and_the_iteration_goes_on(campaign, tm
     assert "stopped at the time limit of 2 s" in report["slow"] and "started" in report["slow"]
     assert "4471" not in report["spy"] and "read fakemodel.py" in report["spy"]
     if os.geteuid() == 0:  # only then does the script run as another user
-        assert "\n65534 []" in report["spy"]
+        assert "\n65533 []" in report["spy"]
         assert f"cannot read {hidden} PermissionError" in report["spy"]
     assert report["third"].startswith("Exit code 0.")  # an iteration has no cap on scratch runs
     assert "Verdict: kept." in report["tested"] and report["after"].startswith("Exit code 0.")  # the session goes on
@@ -110,3 +110,26 @@ def test_a_script_has_the_code_of_the_current_best_next_to_its_copy(campaign, tm
                       f".write_text({compare!r})\nout['same'] = run('.harness/bin/scratch', 'scratch/best.py')\n"
                       f"edit({FAST[0]!r}, {FAST[1]!r})\nout['edited'] = run('.harness/bin/scratch', 'scratch/best.py')")
     assert "True True" in report["same"] and "True False" in report["edited"]
+
+
+def test_a_warm_script_finds_what_the_warm_script_before_it_set_up(campaign, tmp_path):
+    (campaign.workspace / "scratch").mkdir()
+    (campaign.workspace / "scratch" / "keep.py").write_text("import harness.gpu.bench as bench\nbench.SEEN = 7\n")
+    (campaign.workspace / "scratch" / "read.py").write_text(
+        "import os, pathlib, harness.gpu.bench as bench\n"
+        "print(getattr(bench, 'SEEN', None), pathlib.Path('..', 'best').resolve() == pathlib.Path(os.environ['BEST_CODE']))\n")
+    first, code = campaign.answer({"command": "scratch", "arguments": ["--warm", "scratch/keep.py"]})
+    assert code == 0 and "The warm session started for this script" in first
+    second, _ = campaign.answer({"command": "scratch", "arguments": ["--warm", "scratch/read.py"]})
+    cold, _ = campaign.answer({"command": "scratch", "arguments": ["scratch/read.py"]})
+    assert "7 True" in second and "started" not in second and "None True" in cold
+    (campaign.workspace / "scratch" / "change.py").write_text(
+        "import numpy as np\nfrom harness.gpu import bench\nbench.keep('w', lambda: np.zeros(2))[0] = 1.0\n")
+    changed, _ = campaign.answer({"command": "scratch", "arguments": ["--warm", "scratch/change.py"]})
+    assert "which the session dropped: w." in changed and campaign.state["scratch_runs"] == 4
+
+
+def test_a_warm_script_needs_a_gpu_machine(campaign, monkeypatch):
+    monkeypatch.setattr(type(campaign.runner), "warm", False)
+    text, code = campaign.answer({"command": "scratch", "arguments": ["--warm", "scratch/read.py"]})
+    assert code == 1 and "Run the script without --warm" in text

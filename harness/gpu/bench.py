@@ -12,13 +12,19 @@ test, with the limits of a test, against the stored originals of the practice ca
 
 ``load`` loads one version of the code as the worker of a test does: in this process, so that a script can replace
 a function of the code before or after the load, or with ``worker=True`` in a worker process of its own, as an arm of
-a test runs, so that two versions run side by side. Two versions of the same modules cannot load in one process.
+a test runs. A load in this process imports the code of its folder anew: a version that an earlier load made keeps
+its own modules, and an import by name after the load finds the modules of the last version loaded.
+
+``keep`` holds a value for the rest of the process, which in a warm session is the scripts that follow, such as the
+current best loaded or weights in another layout (``harness.gpu.held``).
 
 It reads ``$SCRATCH_TARGET``, ``$SCRATCH_OPTION``, ``$SCRATCH_WORKLOAD``, ``$SCRATCH_GPU``, ``$PRACTICE_STORE``
 and ``$PRACTICE_ORIGINALS``, which a scratch run sets.
 """
 
 import atexit
+import hashlib
+import inspect
 import os
 import secrets
 import shutil
@@ -34,15 +40,18 @@ from harness.workload import DEFAULT, practice_cases
 from harness.cases import Case
 from harness.checks import rule_b
 from harness.compare import Limits, within
+from harness.gpu import held
 from harness.gpu.arm import Arm
 from harness.gpu.evaluate import (DEFAULTS, Stored, difference, loop_check, original_key, read_ahead, run_case,
                                   state_key, step_checks)
+from harness.gpu.session import drop_modules
 from harness.gpu.worker import handle
 from harness.store import LocalStore
 
 WORK = Path(tempfile.mkdtemp(prefix="bench-"))
 atexit.register(shutil.rmtree, WORK, ignore_errors=True)
 READ = []  # holds True once a load of this process has read the weight files ahead
+LOADED: list[str] = []  # the folders that the loads of this process imported code from
 
 
 def target() -> str:
@@ -92,6 +101,9 @@ def load(folder: str | Path = ".", worker: bool = False, name: str | None = None
     if not READ:
         READ.append(True)
         ahead = read_ahead({"target": target(), "option": option()})
+    if not worker:
+        drop_modules(LOADED)
+        LOADED.extend(str(path) for path in load_target(target(), option()).import_paths(code))
     arm = Arm(name, target(), code, WORK, option()) if worker else InProcess(name, code)
     loaded = arm.request({"op": "load"}, DEFAULTS["load_timeout_s"])
     if ahead:
@@ -99,6 +111,23 @@ def load(folder: str | Path = ".", worker: bool = False, name: str | None = None
     if loaded is None:
         raise RuntimeError(f"{code} did not load: {arm.error}\n{arm.log_tail()}")
     return arm
+
+
+def keep(name: str, make, *code) -> object:
+    """``make()``, held in this process under ``name``: in a warm session, for the later scripts too. It is made
+    again when the source of ``code`` (functions, classes or modules, such as the code that converts the weights)
+    differs from the source it was made with, and after a script changed its arrays or tensors in place."""
+    return held.keep(name, make, source_digest(code))
+
+
+def source_digest(code) -> str:
+    def text(item) -> str:
+        try:
+            return inspect.getsource(item)
+        except (OSError, TypeError):
+            return repr(item)
+
+    return hashlib.sha256("\n".join(text(item) for item in code).encode()).hexdigest()
 
 
 def cases(kinds: list[str | int] | None = None) -> list[Case]:
