@@ -107,23 +107,26 @@ SAME_PACKAGES = ("import sys; before, after = (set(open(name).read().split()) fo
                  "sys.exit(f'the kernel tools changed {sorted(before - after)}' if before - after else 0)")
 
 
-def tool_commands(tools: dict) -> list[str]:
-    """The commands that install the kernel tools of a runtime next to its pinned packages.
+def tool_commands(tools: dict, folder: str = "/opt", cuda_home: str = "/usr/local/cuda") -> list[str]:
+    """The commands that install the kernel tools of a runtime next to its pinned packages, with the lists of
+    packages in ``folder``.
 
     Every package that is installed already is a constraint, so pip installs only packages that are new. The CUDA
-    toolkit of the pip wheels (``nvidia/<cuda>``, for example ``nvidia/cu13``) becomes ``/usr/local/cuda``, where
+    toolkit of the pip wheels (``nvidia/<cuda>``, for example ``nvidia/cu13``) becomes ``cuda_home``, where
     ``torch.utils.cpp_extension`` looks for ``nvcc`` and the headers, and ``libcudart.so`` links to the CUDA runtime
     that it holds, of any major version. The runtime's own ``commands`` run last, for tools that pip does not have.
     """
     packages = " ".join(shlex.quote(package) for package in tools["pip"])
     cuda = f"$(python -c 'import nvidia, os; print(os.path.join(nvidia.__path__[0], \"{tools['cuda']}\"))')"
-    return ["pip freeze --all > /opt/pinned.txt",
-            f"pip install --no-cache-dir -c /opt/pinned.txt {packages}",
-            "pip freeze --all > /opt/tools.txt",
-            f"python -c {shlex.quote(SAME_PACKAGES)} /opt/pinned.txt /opt/tools.txt",
-            f"ln -s {cuda} /usr/local/cuda",
-            "ln -s lib /usr/local/cuda/lib64 && "
-            "ln -s \"$(cd /usr/local/cuda/lib && ls libcudart.so.* | head -1)\" /usr/local/cuda/lib/libcudart.so",
+    pinned, made = shlex.quote(f"{folder}/pinned.txt"), shlex.quote(f"{folder}/tools.txt")
+    home = shlex.quote(cuda_home)
+    return [f"pip freeze --all > {pinned}",
+            f"pip install --no-cache-dir -c {pinned} {packages}",
+            f"pip freeze --all > {made}",
+            f"python -c {shlex.quote(SAME_PACKAGES)} {pinned} {made}",
+            f"ln -s {cuda} {home}",
+            f"ln -s lib {home}/lib64 && "
+            f"ln -s \"$(cd {home}/lib && ls libcudart.so.* | head -1)\" {home}/lib/libcudart.so",
             *tools.get("commands", [])]
 
 
