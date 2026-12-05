@@ -4,8 +4,8 @@
   modal-cpu   one Modal CPU sandbox, which the command starts and then leaves
 
 The CPU sandbox runs the image of the target's GPU box, without the GPU. On every host an evaluation runs where the
-runner puts it: a fresh Modal GPU sandbox, or the host itself with ``--local``. A new host is one more function in
-``HOSTS``.
+runner puts it: on the host itself, or with ``--modal`` in a fresh Modal GPU sandbox. The CPU sandbox has no GPU, so
+there a target with a GPU runtime runs on Modal. A new host is one more function in ``HOSTS``.
 
 In the CPU sandbox the harness runs as root and holds the keys. The agent runs as the user ``agent``, which owns only
 its workspace. ``harness/agent.py`` makes that separation.
@@ -69,8 +69,8 @@ def modal_cpu(campaign_id: str, arguments: list[str], hours: float, target: str)
     import modal
 
     line = shlex.join([f"{VENV}/bin/python", "-m", "harness.cli", "campaign", "--resume", campaign_id, *arguments])
-    # The harness folder is closed to the agent's user. The group "nogroup" can read it: with --local, the code
-    # under test runs in this sandbox as the user "nobody", and it imports the harness's worker.
+    # The harness folder is closed to the agent's user. The group "nogroup" can read it: for a target with no GPU
+    # runtime, the code under test runs in this sandbox as the user "nobody".
     steps = ["mkdir -m 750 /harness", "chgrp nogroup /harness", "until [ -f /ready ]; do sleep 0.5; done",
              "tar -xf /harness.tar -C /harness",
              "rm /harness.tar", "cd /harness", f"{line} 2>&1"]

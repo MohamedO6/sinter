@@ -108,7 +108,7 @@ def test_a_campaign_rejects_a_model_with_fewer_layers(tmp_path):
 
 def test_originals_then_submit_on_this_machine(tmp_path, capsys):
     store = LocalStore(tmp_path / "store")  # it holds no hidden cases: those of fake_llm are in the repository
-    common = ["--target", "fake_llm", "--local", "--store", str(store.root)]
+    common = ["--target", "fake_llm", "--store", str(store.root)]
     main(["originals", *common])
     assert "6 originals" in capsys.readouterr().out
     main(["submit", *common, "--candidate", str(edited(tmp_path, "fast", FAST))])

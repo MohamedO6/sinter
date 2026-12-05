@@ -69,6 +69,6 @@ def store_uri() -> str:
     uri = os.environ.get(STORE_ENV) or (f"s3://{os.environ['BENCH_S3_BUCKET']}/harness"
                                         if os.environ.get("BENCH_S3_BUCKET") else "")
     if not uri:
-        raise SystemExit(f"No store is set. Pass --store <folder> (a folder serves a run with --local), or set "
+        raise SystemExit(f"No store is set. Pass --store <folder> (a folder serves a run on this machine), or set "
                          f"{STORE_ENV} to a folder or to s3://<bucket>/<prefix>.")
     return uri if uri.startswith("s3://") else str(Path(uri).resolve())

@@ -156,7 +156,7 @@ def test_another_machine_continues_a_campaign_from_the_store(campaign, tmp_path,
     assert campaign.store.exists("campaigns/fake-1/sessions/001.transcript.jsonl")
 
     monkeypatch.setattr("harness.cli.CAMPAIGNS", tmp_path / "elsewhere")
-    main(["campaign", "--resume", "fake-1", "--local", "--store", store, "--max-iterations", "0"])
+    main(["campaign", "--resume", "fake-1", "--store", store, "--max-iterations", "0"])
     other = Campaign(tmp_path / "elsewhere" / "fake-1", campaign.runner)
     assert other.state["best"] == campaign.state["best"] == workspace.head(other.workspace)
     assert workspace.is_clean(other.workspace) and (other.workspace / ".harness" / "bin" / "test").exists()
@@ -869,6 +869,6 @@ def test_a_campaign_of_a_workload_tests_its_kinds_weighs_them_and_keeps_it(tmp_p
     again = Campaign.restore(tmp_path / "again" / "fake-1", runner)
     assert again.workload == "batched"
     with pytest.raises(SystemExit, match="workload"):
-        main(["campaign", "--resume", "fake-1", "--workload", "batched", "--local", "--store", str(store.root)])
+        main(["campaign", "--resume", "fake-1", "--workload", "batched", "--store", str(store.root)])
     with pytest.raises(SystemExit, match="no workload"):
         Campaign.create(tmp_path / "fake-2", "fake", runner, dict(CAPS), workload="rush")
