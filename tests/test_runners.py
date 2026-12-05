@@ -234,7 +234,7 @@ def test_a_local_gpu_run_uses_the_targets_gpu_python_the_machines_gpus_and_costs
     monkeypatch.setattr("harness.install.gpu_python", lambda target: Path("/gpu/bin/python"))
     monkeypatch.setattr("harness.machine.gpu_name", lambda: "B200:8")
     runner = LocalRunner("store", "flux3_klein")
-    assert (runner.python, runner.gpu, runner.price) == (Path("/gpu/bin/python"), "B200:8", 0.0)
+    assert (runner.interpreter, runner.gpu, runner.price) == (Path("/gpu/bin/python"), "B200:8", 0.0)
     with pytest.raises(SystemExit, match="for H100, and this machine has B200:8"):
         LocalRunner("store", "flux3_klein", gpu="H100")
     monkeypatch.setattr("harness.install.gpu_python", lambda target: None)
@@ -342,3 +342,13 @@ def test_where_the_machine_allows_no_network_of_its_own_an_arm_runs_with_the_net
 def test_a_harness_that_does_not_run_as_root_warns_that_the_code_under_test_runs_as_its_user(monkeypatch):
     monkeypatch.setattr(arm_module.os, "geteuid", lambda: 1000)
     assert "does not run as root" in arm_module.isolation_warning()
+
+
+def test_a_local_script_gets_its_files_beside_it_and_the_machines_weights(tmp_path):
+    runner = LocalRunner("store")
+    runner.weights = tmp_path / "weights"
+    script = "import sys, pathlib; print(sys.argv[1:], pathlib.Path(sys.argv[2]).read_text())"
+    printed = runner.python(script, {"pkg/a.txt": "x"}, "{weights}/model", "{job}/pkg/a.txt")
+    assert printed.startswith(f"['{tmp_path / 'weights' / 'model'}', '") and printed.endswith("/pkg/a.txt'] x\n")
+    with pytest.raises(RuntimeError, match="ValueError"):
+        runner.python("raise ValueError", {})

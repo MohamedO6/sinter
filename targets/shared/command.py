@@ -12,6 +12,7 @@ import json
 from harness.adapter import TARGETS
 from harness.cases import GROUPS, Case, dumps, loads
 from harness.config import load_env, store_uri
+from harness.machine import default_store
 from harness.runners import confirm
 from harness.workload import DEFAULT, hidden_key
 from harness.store import open_store
@@ -20,9 +21,11 @@ from harness.store import open_store
 def main(target: str, draw, table: str, argv: list[str] | None = None, again: bool = False,
          modal: str | None = None, workloads: bool = False) -> None:
     """``draw(groups)`` draws a case of each kind in each of ``groups``, and with ``workloads``,
-    ``draw(groups, workload)`` those of a workload, which the command then takes as ``--workload``. ``table`` is the table of the kinds, for
-    README.md. ``again`` offers the command that draws new hidden cases in place of those in the store. ``modal`` says
-    what the paid Modal CPU sandbox that ``draw`` starts is for: the command asks first, unless given ``--yes``."""
+    ``draw(groups, workload)`` those of a workload, which the command then takes as ``--workload``. ``table`` is the
+    table of the kinds, for README.md. ``again`` offers the command that draws new hidden cases in place of those in
+    the store. ``modal`` says what ``draw`` runs in the target's Python: ``draw`` then also gets ``modal``, true when
+    it runs that in a paid Modal CPU sandbox, with ``--modal``, and false on this machine. The command asks before a
+    paid sandbox, unless given ``--yes``."""
     parser = argparse.ArgumentParser(prog=f"python -m targets.{target}.make_cases")
     commands = ["table", "again"] if again else ["table"]
     parser.add_argument("command", nargs="?", choices=commands,
@@ -33,6 +36,8 @@ def main(target: str, draw, table: str, argv: list[str] | None = None, again: bo
     if workloads:
         parser.add_argument("--workload", default=DEFAULT, help="the workload whose kinds to draw (default: default)")
     if modal:
+        parser.add_argument("--modal", action="store_true", help="run it in a Modal CPU sandbox, and not in the "
+                                                                 "target's GPU Python on this machine")
         parser.add_argument("--yes", action="store_true", help="start the paid Modal CPU sandbox without asking")
     args = parser.parse_args(argv)
     if args.command == "table":
@@ -41,17 +46,18 @@ def main(target: str, draw, table: str, argv: list[str] | None = None, again: bo
     workload = getattr(args, "workload", DEFAULT)
     key = hidden_key(target, workload)
     load_env()
-    store = open_store(store_uri())
+    on_modal = bool(getattr(args, "modal", False))
+    store = open_store(store_uri(None if on_modal else default_store()))
     if store.exists(key) and args.command != "again":
         raise SystemExit("The hidden cases exist. The originals belong to them, so they are made once."
                          + (" 'again' draws new ones, whose originals are made anew." if again else ""))
     path = TARGETS / target / "cases" / ("" if workload == DEFAULT else workload) / "practice.json"
     keep = path.exists() and not args.new_practice
     practice = loads(path.read_text()) if keep else []
-    if modal:
+    if on_modal:
         confirm(None, args.yes, modal)
-    groups = ("hidden",) if keep else GROUPS
-    cases = practice + (draw(groups, workload) if workloads else draw(groups))
+    groups, given = ("hidden",) if keep else GROUPS, {"modal": on_modal} if modal else {}
+    cases = practice + (draw(groups, workload, **given) if workloads else draw(groups, **given))
     check(cases)
     if not keep:
         path.parent.mkdir(parents=True, exist_ok=True)

@@ -98,6 +98,12 @@ SAVE_HOME = (f"[ ! -f /scratch/run/home.list ] || {LIST_HOME} | cmp -s - /scratc
              "mv /scratch/kept/home.tar.part /scratch/kept/home.tar && sync /scratch/kept; }")
 
 
+def filled(arguments: tuple[str, ...], weights: str, job: str) -> list[str]:
+    """The arguments of a script of ``python``, with the folders of the runner in place of ``{weights}`` and
+    ``{job}``."""
+    return [argument.replace("{weights}", weights).replace("{job}", job) for argument in arguments]
+
+
 def runtime(target: str) -> dict:
     return json.loads((TARGETS / target / "runtime.json").read_text())
 
@@ -155,7 +161,7 @@ class LocalRunner:
                  homes: Path | None = None):
         self.store, self.timeout_s = store, timeout_s
         self.homes = homes or machine.scratch_homes()  # one home folder for each campaign
-        self.python, self.gpu, self.weights = Path(sys.executable), "cpu", None
+        self.interpreter, self.gpu, self.weights = Path(sys.executable), "cpu", None
         if target and (TARGETS / target / "runtime.json").exists():
             from harness.install import gpu_python
 
@@ -163,7 +169,7 @@ class LocalRunner:
                 raise SystemExit(f"This machine has no GPU Python for {target}. Run: sinter setup --target {target}")
             if not (found := machine.gpu_name()):
                 raise SystemExit("This machine has no NVIDIA GPU that nvidia-smi lists.")
-            self.python, self.gpu, self.weights = python, found, machine.weights_dir()
+            self.interpreter, self.gpu, self.weights = python, found, machine.weights_dir()
         if gpu and gpu != self.gpu:
             raise SystemExit(f"The run is for {gpu}, and this machine has {self.gpu}. --gpu picks a Modal GPU, with "
                              "--modal; CUDA_VISIBLE_DEVICES limits the GPUs of this machine.")
@@ -175,7 +181,7 @@ class LocalRunner:
 
     def check_readable(self, paths: list) -> None:
         """Ends the harness when the user of the code under test cannot read the GPU Python or ``paths``."""
-        if path := unreadable([self.python, *paths]):
+        if path := unreadable([self.interpreter, *paths]):
             raise SystemExit(f"As root, the code under test runs as the user nobody, which cannot read {path}. Put "
                              "the Python and the code folders where every user can read them, or run the harness as "
                              "another user.")
@@ -199,7 +205,7 @@ class LocalRunner:
         env = os.environ | {"PYTHONPATH": str(folder / "harness")}
         env |= {"WEIGHTS_DIR": str(self.weights)} if self.weights else {}
         with tempfile.TemporaryFile() as printed:
-            process = subprocess.Popen([str(self.python), "-m", module, str(request)], cwd=folder / "harness",
+            process = subprocess.Popen([str(self.interpreter), "-m", module, str(request)], cwd=folder / "harness",
                                        env=env, stdout=printed, stderr=subprocess.STDOUT, start_new_session=True)
             try:
                 process.wait(timeout=self.timeout_s)
@@ -228,6 +234,22 @@ class LocalRunner:
                 log += f"\nthe run reached its time limit of {self.timeout_s} s and was stopped"
         seconds = time.time() - start
         return Run(self.gpu, seconds, 0.0, log)  # the CPU of this machine is not counted
+
+    def python(self, script: str, files: dict[str, str], *arguments: str, timeout_s: int = 900,
+               gpu: bool = False) -> str:
+        """Runs a Python script in the GPU Python, as ``ModalRunner.python`` runs it in the image, with ``files``
+        next to it. Returns what it printed. With ``gpu``, it waits until no other GPU run holds the GPUs."""
+        with machine.hold_gpus(gpu and self.weights is not None), tempfile.TemporaryDirectory() as job:
+            for name, text in ({"script.py": script} | files).items():
+                (Path(job) / name).parent.mkdir(parents=True, exist_ok=True)
+                (Path(job) / name).write_text(text)
+            env = os.environ | ({"WEIGHTS_DIR": str(self.weights)} if self.weights else {})
+            done = subprocess.run([str(self.interpreter), f"{job}/script.py",
+                                   *filled(arguments, str(self.weights or ""), job)],
+                                  capture_output=True, text=True, timeout=timeout_s, env=env)
+        if done.returncode:
+            raise RuntimeError(done.stderr[-3000:])
+        return done.stdout
 
     def home(self, campaign: str) -> Path:
         return self.homes / campaign
@@ -328,7 +350,8 @@ class ModalRunner:
         """Runs a Python script on a CPU, or on the runner's GPU with ``gpu``, in the target's image with the
         weights. Returns what the script printed. The cost of a GPU is not recorded.
 
-        ``files`` are written to /job/ first, so that their text is in no log. A name may hold folders.
+        ``files`` are written to /job/ first, so that their text is in no log. A name may hold folders. In
+        ``arguments``, ``{weights}`` and ``{job}`` stand for the folders of the weights and of the files.
         """
         import modal
 
@@ -340,7 +363,7 @@ class ModalRunner:
             sandbox.filesystem.make_directory("/job")
             for name, text in ({"script.py": script} | files).items():
                 sandbox.filesystem.write_text(text, f"/job/{name}")
-            process = sandbox.exec("python", "/job/script.py", *arguments)
+            process = sandbox.exec("python", "/job/script.py", *filled(arguments, "/weights", "/job"))
             printed = process.stdout.read()
             if process.wait():
                 raise RuntimeError(process.stderr.read()[-3000:])
