@@ -2,7 +2,7 @@
 
 [![tests](https://github.com/lucasliao0403/sinter/actions/workflows/tests.yml/badge.svg)](https://github.com/lucasliao0403/sinter/actions/workflows/tests.yml)
 
-An inference optimization harness. A coding agent edits a model's inference code to make it faster. A change is kept only if its outputs on hidden cases match the original and it beats timing noise. Kept changes end up as commits on a branch.
+An inference optimization harness. A coding agent edits a model's inference code to make it faster. A change is kept only if its outputs on hidden cases match the original and it beats timing noise. Kept changes end up as commits on a branch. Sinter is built for fast iteration: the agent should learn whether an idea is correct and faster within seconds, and spend its time on ideas rather than on waiting.
 
 ## Needs
 
