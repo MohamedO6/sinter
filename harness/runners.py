@@ -16,6 +16,7 @@ import os
 import re
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
 import tarfile
@@ -24,11 +25,10 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-from harness import practice
+from harness import machine, practice
 from harness.adapter import TARGETS, load_target
 from harness.config import AWS_KEYS, MODAL_APP, ROOT, WEIGHTS_VOLUME, dollars_per_second, gpu_type, modal_name
 from harness.gpu.arm import unreadable
-from harness.gpu.scratch import run as run_script
 from harness.records import record_spend
 from harness.store import open_store
 
@@ -143,47 +143,116 @@ def gpu_image(target: str):
 
 
 class LocalRunner:
-    gpu = "cpu"
+    """Runs on this machine. For a target with a runtime.json, a run uses the target's GPU Python (``sinter setup``),
+    the weights in the machine's folder and every GPU of the machine, whose type is the GPU name of the run. The
+    GPUs of the machine cost nothing that the harness counts. One GPU run at a time holds the GPUs, so that no run
+    times while another uses them. A target without a runtime runs on the CPU, in the harness's own Python.
 
-    def __init__(self, store: str, homes: Path | None = None):
-        self.store = store
-        self.homes = homes or Path(tempfile.gettempdir()) / "harness-scratch"  # one home folder for each campaign
+    Like a Modal sandbox, a run gets a copy of the harness and of the code of its arms, in a folder that the user of
+    the code under test can read, wherever the repository is."""
 
-    @staticmethod
-    def check_readable(paths: list) -> None:
-        """Ends the harness when the user of the code under test cannot read the repository, its Python or ``paths``."""
-        if path := unreadable([ROOT, *paths]):
-            raise SystemExit(f"As root, the code under test runs as the user nobody, which cannot read {path}. Put the "
-                             "repository, its Python and the code folders where every user can read them, or run "
-                             "the harness as another user.")
+    def __init__(self, store: str, target: str | None = None, gpu: str | None = None, timeout_s: int = 1800,
+                 homes: Path | None = None):
+        self.store, self.timeout_s = store, timeout_s
+        self.homes = homes or machine.scratch_homes()  # one home folder for each campaign
+        self.python, self.gpu, self.weights = Path(sys.executable), "cpu", None
+        if target and (TARGETS / target / "runtime.json").exists():
+            from harness.install import gpu_python
+
+            if not (python := gpu_python(target)):
+                raise SystemExit(f"This machine has no GPU Python for {target}. Run: sinter setup --target {target}")
+            if not (found := machine.gpu_name()):
+                raise SystemExit("This machine has no NVIDIA GPU that nvidia-smi lists.")
+            self.python, self.gpu, self.weights = python, found, machine.weights_dir()
+        if gpu and gpu != self.gpu:
+            raise SystemExit(f"The run is for {gpu}, and this machine has {self.gpu}. --gpu picks a Modal GPU, with "
+                             "--modal; CUDA_VISIBLE_DEVICES limits the GPUs of this machine.")
+
+    @property
+    def price(self) -> float:
+        """Dollars per second: none for the GPUs of the machine, and the price list's CPU price otherwise."""
+        return 0.0 if self.weights else dollars_per_second(self.gpu)
+
+    def check_readable(self, paths: list) -> None:
+        """Ends the harness when the user of the code under test cannot read the GPU Python or ``paths``."""
+        if path := unreadable([self.python, *paths]):
+            raise SystemExit(f"As root, the code under test runs as the user nobody, which cannot read {path}. Put "
+                             "the Python and the code folders where every user can read them, or run the harness as "
+                             "another user.")
+
+    def stage(self, folder: Path, target: str, arms: list[str]) -> dict[str, str]:
+        """Puts the harness in ``folder/harness`` and a copy of each arm's code in ``folder/code/<n>``. Returns the
+        copy of each arm."""
+        folder.chmod(0o755)  # the user of the code under test reads it
+        copies = {arm: folder / "code" / str(index) for index, arm in enumerate(sorted(set(arms)))}
+        for path, data in [(folder / "harness", harness_tar(target))] + [
+                (copy, tar_bytes(Path(arm))) for arm, copy in copies.items()]:
+            path.mkdir(parents=True)
+            with tarfile.open(fileobj=io.BytesIO(data)) as tar:
+                tar.extractall(path, filter="data")
+        self.check_readable([folder / "harness", *copies.values()])
+        return {arm: str(copy) for arm, copy in copies.items()}
+
+    def call(self, folder: Path, module: str, request: Path) -> tuple[str, bool]:
+        """Runs ``python -m <module> <request>`` in the copy of the harness, with the time limit of the runner.
+        Returns what it printed and whether it reached the limit; the processes that it started end with it."""
+        env = os.environ | {"PYTHONPATH": str(folder / "harness")}
+        env |= {"WEIGHTS_DIR": str(self.weights)} if self.weights else {}
+        with tempfile.TemporaryFile() as printed:
+            process = subprocess.Popen([str(self.python), "-m", module, str(request)], cwd=folder / "harness",
+                                       env=env, stdout=printed, stderr=subprocess.STDOUT, start_new_session=True)
+            try:
+                process.wait(timeout=self.timeout_s)
+                timed_out = False
+            except subprocess.TimeoutExpired:
+                timed_out = True
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            process.wait()
+            printed.seek(0)
+            return printed.read().decode(errors="replace"), timed_out
 
     def run(self, jobs: list[dict]) -> Run:
-        self.check_readable([code for job in jobs for code in job.get("arms", {}).values()])
-        start = time.time()
-        with tempfile.NamedTemporaryFile("w", suffix=".json") as file:
-            json.dump([job | {"store": self.store} for job in jobs], file)
-            file.flush()
-            done = subprocess.run([sys.executable, "-m", "harness.gpu.evaluate", file.name], cwd=ROOT,
-                                  env=os.environ | {"PYTHONPATH": str(ROOT)}, capture_output=True, text=True)
-        return Run("cpu", time.time() - start, 0.0, done.stdout + done.stderr)
+        with machine.hold_gpus(self.weights is not None), tempfile.TemporaryDirectory() as folder:
+            start, folder = time.time(), Path(folder)
+            copies = self.stage(folder, jobs[0]["target"], [arm for job in jobs for arm in job["arms"].values()])
+            request = folder / "jobs.json"
+            request.write_text(json.dumps([job | {"store": self.store,
+                                                  "arms": {name: copies[arm] for name, arm in job["arms"].items()}}
+                                           for job in jobs]))
+            request.chmod(0o600)
+            log, timed_out = self.call(folder, "harness.gpu.evaluate", request)
+            if timed_out:
+                log += f"\nthe run reached its time limit of {self.timeout_s} s and was stopped"
+        seconds = time.time() - start
+        return Run(self.gpu, seconds, 0.0, log)  # the CPU of this machine is not counted
 
     def home(self, campaign: str) -> Path:
         return self.homes / campaign
 
     def scratch(self, request: dict) -> tuple[dict, Run]:
         self.check_readable([request["code"], *([request["best"]] if request.get("best") else [])])
-        start = time.time()
         home = self.home(request["campaign"])
         home.mkdir(parents=True, exist_ok=True)
-        with tempfile.TemporaryDirectory() as folder:
-            Path(folder).chmod(0o755)  # a script that runs as another user reads it
+        with machine.hold_gpus(self.weights is not None), tempfile.TemporaryDirectory() as folder:
+            start, folder = time.time(), Path(folder)
+            self.stage(folder, request["target"], [])
             given = {}
             if request.get("originals") and practice.copy(open_store(self.store), request["target"],
-                                                          request["originals"], Path(folder)):
-                given = {"practice": folder}
-            result = run_script(request | {"home": str(home)} | given)
+                                                          request["originals"], folder / "practice"):
+                given = {"practice": str(folder / "practice")}
+            sent = folder / "request.json"
+            sent.write_text(json.dumps(request | {"home": str(home)} | given))
+            printed, timed_out = self.call(folder, "harness.gpu.scratch", sent)
+            lines = printed.strip().splitlines()
+            try:
+                result = json.loads(lines[-1])
+            except (IndexError, ValueError):
+                result = {"harness_error": f"the script runner printed no result: {printed[-2000:]}"}
         seconds = time.time() - start
-        return result, Run(self.gpu, seconds, seconds * dollars_per_second(self.gpu), "")
+        return result, Run(self.gpu, seconds, seconds * self.price, "")
 
     def drop_scratch(self, campaign: str) -> None:
         """Removes the home folder of the scratch runs of a campaign that has ended."""
@@ -213,6 +282,10 @@ class ModalRunner:
         self.target, self.store, self.timeout_s = target, store, timeout_s
         self.gpu = gpu or runtime(target)["gpu"]
         self.practiced = set()  # the practice volumes that this runner has found complete
+
+    @property
+    def price(self) -> float:
+        return dollars_per_second(self.gpu)
 
     def image(self):
         return gpu_image(self.target)
@@ -321,7 +394,7 @@ class ModalRunner:
                 log += f"\nthe harness stopped the sandbox after waiting {time.time() - start:.0f} s for its end"
         finally:
             seconds = time.time() - start
-            run = Run(self.gpu, seconds, seconds * dollars_per_second(self.gpu), log)
+            run = Run(self.gpu, seconds, seconds * self.price, log)
             for attempt in range(5):  # the cost is recorded also when the network is down for a moment
                 try:
                     record_spend(open_store(self.store), run.gpu, run.seconds, run.dollars,
@@ -356,7 +429,7 @@ class ModalRunner:
                 except Exception as error:
                     print(f"could not stop sandbox {box.object_id}: {error!r}. It stops on its own when idle.")
         seconds = time.time() - start
-        return result, Run(self.gpu, seconds, seconds * dollars_per_second(self.gpu), "")
+        return result, Run(self.gpu, seconds, seconds * self.price, "")
 
     def drop_scratch(self, campaign: str) -> None:
         """Removes the volume of the scratch runs of a campaign that has ended."""

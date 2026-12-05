@@ -38,7 +38,7 @@ def store_argument(text: str) -> str:
 
 def runner(args):
     store = args.store or store_uri()
-    return LocalRunner(store) if args.local else ModalRunner(args.target, store, args.gpu)
+    return LocalRunner(store, args.target) if args.local else ModalRunner(args.target, store, args.gpu)
 
 
 def paid(args, gpu: str, caps: dict | None = None) -> None:

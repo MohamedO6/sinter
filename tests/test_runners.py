@@ -3,7 +3,10 @@ import json
 import os
 import subprocess
 import sys
+import shutil
 import tarfile
+import time
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -205,17 +208,75 @@ def test_the_harness_tar_holds_the_adapter_and_the_shared_target_code_but_not_th
 
 
 @pytest.mark.skipif(os.geteuid() != 0, reason="only root runs the code under test as another user")
-def test_a_local_run_or_scratch_run_ends_at_once_when_the_user_of_the_arms_cannot_read_a_code_folder(tmp_path):
+def test_a_local_scratch_run_ends_at_once_when_the_user_of_the_script_cannot_read_its_code(tmp_path):
     hidden = tmp_path / "private"
     (hidden / "code").mkdir(parents=True)
     hidden.chmod(0o700)
-    job = {"arms": {"original": str(TARGETS / "fake" / "code"), "candidate": str(hidden / "code")}}
-    with pytest.raises(SystemExit, match=f"cannot read {hidden / 'code'}"):
-        LocalRunner(str(tmp_path / "store")).run([job])
     assert unreadable([TARGETS / "fake" / "code", tmp_path / "missing"]) is None
     with pytest.raises(SystemExit, match=f"cannot read {hidden / 'code'}"):
         LocalRunner(str(tmp_path / "store")).scratch({"target": "fake", "campaign": "c1", "code": str(hidden / "code"),
                                                       "script": "try.py", "arguments": [], "seconds": 30})
+
+
+@pytest.mark.skipif(os.geteuid() != 0, reason="only root runs the code under test as another user")
+def test_a_local_run_gives_the_arms_a_copy_that_their_user_reads_wherever_the_code_is(tmp_path):
+    hidden = tmp_path / "private"
+    shutil.copytree(TARGETS / "fake" / "code", hidden / "code")
+    hidden.chmod(0o700)
+    runner = LocalRunner(str(tmp_path / "store"))
+    run = runner.run([{"target": "fake", "mode": "load", "out": "load-run", "arms": {"original": str(hidden / "code")},
+                       "hidden_cases": "none.json", "originals": "originals"}])
+    assert "cannot read" not in run.log and "PermissionError" not in run.log
+
+
+def test_a_local_gpu_run_uses_the_targets_gpu_python_the_machines_gpus_and_costs_nothing(monkeypatch):
+    monkeypatch.setattr("harness.install.gpu_python", lambda target: Path("/gpu/bin/python"))
+    monkeypatch.setattr("harness.machine.gpu_name", lambda: "B200:8")
+    runner = LocalRunner("store", "flux3_klein")
+    assert (runner.python, runner.gpu, runner.price) == (Path("/gpu/bin/python"), "B200:8", 0.0)
+    with pytest.raises(SystemExit, match="for H100, and this machine has B200:8"):
+        LocalRunner("store", "flux3_klein", gpu="H100")
+    monkeypatch.setattr("harness.install.gpu_python", lambda target: None)
+    with pytest.raises(SystemExit, match="sinter setup --target flux3_klein"):
+        LocalRunner("store", "flux3_klein")
+    assert LocalRunner("store", "fake").gpu == "cpu"  # a target with no runtime runs on the CPU
+
+
+def test_a_local_run_that_reaches_its_time_limit_ends_with_every_process_it_started(tmp_path):
+    folder = tmp_path / "run"
+    (folder / "harness").mkdir(parents=True)
+    child = tmp_path / "child.pid"
+    (folder / "harness" / "slow.py").write_text(
+        "import subprocess, sys, time\n"
+        f"open({str(child)!r}, 'w').write(str(subprocess.Popen(['sleep', '60']).pid))\n"
+        "print('started', flush=True)\ntime.sleep(60)\n")
+    runner = LocalRunner("store", timeout_s=2)
+    printed, timed_out = runner.call(folder, "slow", folder / "none.json")
+    assert timed_out and printed == "started\n"
+    status = Path(f"/proc/{child.read_text()}/status")
+    time.sleep(0.2)
+    assert not status.exists() or "zombie" in status.read_text()  # a zombie waits only for its parent to reap it
+
+
+def test_one_gpu_run_at_a_time_holds_the_machines_gpus(monkeypatch):
+    import threading
+    from harness import machine
+
+    inside, most = [], []
+
+    def hold():
+        with machine.hold_gpus():
+            inside.append(1)
+            most.append(len(inside))
+            time.sleep(0.2)
+            inside.pop()
+
+    threads = [threading.Thread(target=hold) for _ in range(3)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert max(most) == 1
 
 
 class TimedOutBox(FakeBox):
@@ -254,3 +315,4 @@ def test_as_root_an_arm_runs_in_a_network_of_its_own_that_has_only_the_loopback(
     done = subprocess.run(offline([sys.executable, "-c", probe]), capture_output=True, text=True, user=UNPRIVILEGED,
                           group=UNPRIVILEGED, extra_groups=[])
     assert done.stdout.strip() == "[(1, 'lo')]", done.stderr
+

@@ -25,7 +25,7 @@ from harness.adapter import load_target
 from harness.workload import DEFAULT, check, practice_cases
 from harness.briefing import FILE as BRIEFING, briefing, strategy_briefing
 from harness.config import (AGENT_MODEL, GRACE_S, ITERATION_S, PROJECT_MISSES, QUICK_REPEATS, SCRATCH_SECONDS,
-                            STEPS_PER_PROJECT, STRATEGY_EVERY, TIMED_PASSES, dollars_per_second)
+                            STEPS_PER_PROJECT, STRATEGY_EVERY, TIMED_PASSES)
 from harness.evaluation import base_job, evaluation_job, limits, read_result
 from harness.profiler import comparison, kinds_table, profile_job, read_profiles, read_test_profiles, summary
 from harness.records import attempts, new_id, record_spend, write_attempt
@@ -262,7 +262,7 @@ class Campaign:
         for one more run at the cost of the last one, or the time of the campaign is used. A GPU that costs nothing, as in a local
         campaign, uses no budget, so even a cap of 0 lets it run."""
         state, caps, left = self.state, self.state["caps"], self.left()
-        paid = dollars_per_second(self.runner.gpu) > 0
+        paid = self.runner.price > 0
         # Each run in progress may cost as much as the last one.
         if left < 0 or left < (state.get("run_dollars") or 0.0) * (1 + self.running) or (left == 0 and paid):
             return "the GPU budget is used"

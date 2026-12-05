@@ -16,18 +16,28 @@ UNPRIVILEGED = 65534  # the "nobody" user and group
 CUDA_BIN = Path("/usr/local/cuda/bin")  # nvcc, cuobjdump and nvdisasm, where the image has the kernel tools
 
 
+def cuda_home() -> Path:
+    """The CUDA toolkit of the kernel tools: the ``cuda`` folder of a GPU Python that ``sinter setup`` made, or
+    ``/usr/local/cuda`` of the image."""
+    own = Path(sys.prefix) / "cuda"
+    return own if own.is_dir() else CUDA_BIN.parent
+
+
 def tool_env(home: Path) -> dict[str, str]:
-    """Puts the CUDA tools on the path, and the compile caches of the kernel tools under ``home/.cache``, which
-    ``harness.gpu.evaluate`` stores.
+    """Puts the CUDA tools and the commands of a virtual environment, such as ninja, on the path, and the compile
+    caches of the kernel tools under ``home/.cache``, which ``harness.gpu.evaluate`` stores.
 
     Triton uses ``home/.triton`` and ``torch.utils.cpp_extension`` uses ``home/.cache/torch_extensions`` on their own.
     TorchInductor keeps its graphs and the Triton kernels that it compiles in ``TORCHINDUCTOR_CACHE_DIR``. The CuTe
     DSL, FlashAttention 4 and quack default to folders under the temporary folder, and FlashAttention 4 keeps its
     compiled kernels in memory only unless its cache is turned on.
     """
-    cache = home / ".cache"
-    path = os.environ.get("PATH", os.defpath) + (os.pathsep + str(CUDA_BIN) if CUDA_BIN.is_dir() else "")
-    return {"PATH": path, "TORCHINDUCTOR_CACHE_DIR": str(cache / "inductor"), "CUTE_DSL_CACHE_DIR": str(cache / "cute_dsl"),
+    cache, cuda = home / ".cache", cuda_home()
+    path = os.environ.get("PATH", os.defpath) + (os.pathsep + str(cuda / "bin") if (cuda / "bin").is_dir() else "")
+    if sys.prefix != sys.base_prefix:
+        path = str(Path(sys.executable).parent) + os.pathsep + path
+    return ({"CUDA_HOME": str(cuda)} if cuda != CUDA_BIN.parent else {}) | {
+            "PATH": path, "TORCHINDUCTOR_CACHE_DIR": str(cache / "inductor"), "CUTE_DSL_CACHE_DIR": str(cache / "cute_dsl"),
             "FLASH_ATTENTION_CUTE_DSL_CACHE_ENABLED": "1",
             "FLASH_ATTENTION_CUTE_DSL_CACHE_DIR": str(cache / "flash_attn_cute"),
             "QUACK_CACHE_DIR": str(cache / "quack")}
