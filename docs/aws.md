@@ -36,13 +36,16 @@ ssh ubuntu@<address>
 nvidia-smi                                                 # the GPUs, and driver 580 or newer
 curl -LsSf https://astral.sh/uv/install.sh | sh && . ~/.local/bin/env
 git clone https://github.com/lucasliao0403/sinter && cd sinter && uv sync
+chmod o+x ~                                                # the user nobody runs .venv's Python
 curl -fsSL https://claude.ai/install.sh | bash && claude   # log in once, then /exit
-echo "HF_TOKEN=<token>" >> .env                            # the FLUX weights are gated
+echo "HF_TOKEN=<token>" >> .env && chmod 600 .env          # the FLUX weights are gated
 tmux new -s sinter
 sudo .venv/bin/sinter setup --target flux3_klein
 sudo .venv/bin/python -m targets.flux3_klein.make_cases
 sudo .venv/bin/sinter originals --target flux3_klein
 ```
+
+Ubuntu makes a home folder that other users cannot enter (mode 750). The fake target of `sinter smoke` runs as the user `nobody` in the harness's own Python, in `.venv`, so `chmod o+x ~` lets every user through the home folder; `sinter setup` warns when they cannot. It lets them read only the files that every user may read, so `.env`, which holds keys, is for its owner only.
 
 `claude` prints a link to log in with when the machine has no browser. In place of the login, `claude setup-token` makes a token for `CLAUDE_CODE_OAUTH_TOKEN` in `.env`.
 

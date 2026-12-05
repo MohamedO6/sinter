@@ -31,7 +31,7 @@ from harness import machine, practice
 from harness.adapter import TARGETS, load_target
 from harness.config import AWS_KEYS, MODAL_APP, ROOT, WEIGHTS_VOLUME, dollars_per_second, gpu_type, modal_name
 from harness.gpu import scratch
-from harness.gpu.arm import unreadable
+from harness.gpu.arm import unreadable, unreadable_message
 from harness.gpu.processes import SCRATCH_USER
 from harness.gpu.warm import WarmSession
 from harness.records import record_spend
@@ -193,10 +193,8 @@ class LocalRunner:
 
     def check_readable(self, paths: list) -> None:
         """Ends the harness when the user of the code under test cannot read the GPU Python or ``paths``."""
-        if path := unreadable([self.interpreter, *paths]):
-            raise SystemExit(f"As root, the code under test runs as the user nobody, which cannot read {path}. Put "
-                             "the Python and the code folders where every user can read them, or run the harness as "
-                             "another user.")
+        if path := unreadable(paths, str(self.interpreter)):
+            raise SystemExit(unreadable_message(path))
 
     def stage(self, folder: Path, target: str, arms: list[str]) -> dict[str, str]:
         """Puts the harness in ``folder/harness`` and a copy of each arm's code in ``folder/code/<n>``. Returns the

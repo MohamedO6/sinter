@@ -6,6 +6,7 @@ paid Modal run says what it costs and asks first; --yes skips the question."""
 import argparse
 import json
 import statistics
+import sys
 import tempfile
 import time
 from collections import Counter
@@ -19,7 +20,7 @@ from harness.campaign import Campaign, pending_stop, scratch, stop_key
 from harness.compare import Limits
 from harness.config import CAMPAIGNS, load_env, store_uri
 from harness.export import code_patches, export_branch
-from harness.gpu.arm import isolation_warning
+from harness.gpu.arm import isolation_warning, unreadable, unreadable_message
 from harness.evaluation import evaluation_job, limits, limits_key, originals_job, read_result
 from harness.profiler import (kinds_table, load_profile_job, load_summary, profile_job, read_profile, read_profiles,
                               summary)
@@ -56,9 +57,11 @@ def store_of(args) -> str:
 def runner(args):
     if on_modal(args):
         return ModalRunner(args.target, store_of(args), args.gpu)
-    if warning := isolation_warning():
+    local = LocalRunner(store_of(args), args.target, args.gpu)
+    local.check_readable([])  # before the warning: the check of the network of its own needs its Python too
+    if warning := isolation_warning(str(local.interpreter)):
         print(warning, flush=True)
-    return LocalRunner(store_of(args), args.target, args.gpu)
+    return local
 
 
 def reader(args) -> SimpleNamespace:
@@ -110,6 +113,9 @@ def weights(args) -> None:
 
 
 def setup(args) -> None:
+    if path := unreadable([], sys.executable):
+        print("WARNING: a target without a GPU Python, such as the fake target of sinter smoke, runs in the harness's "
+              f"own Python. {unreadable_message(path)}", flush=True)
     install.install(args.target)
     print(f"The weights: {install.weights(args.target, target_option(args))}")
 

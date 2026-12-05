@@ -15,7 +15,7 @@ from harness.adapter import TARGETS
 from harness import hosts
 from harness.config import AWS_KEYS, GPU_DOLLARS_PER_SECOND, MODAL_PREFIX, gpu_type
 from harness.gpu import arm as arm_module
-from harness.gpu.arm import UNPRIVILEGED, Arm, offline, unreadable
+from harness.gpu.arm import UNPRIVILEGED, Arm, offline, unreadable, unreadable_message
 from harness.runners import (RESTORE_HOME, SAVE_HOME, LocalRunner, ModalRunner, harness_tar, scratch_volume,
                              tool_commands)
 
@@ -217,6 +217,23 @@ def test_a_local_scratch_run_ends_at_once_when_the_user_of_the_script_cannot_rea
     with pytest.raises(SystemExit, match=f"cannot read {hidden / 'code'}"):
         LocalRunner(str(tmp_path / "store")).scratch({"target": "fake", "campaign": "c1", "code": str(hidden / "code"),
                                                       "script": "try.py", "arguments": [], "seconds": 30})
+
+
+@pytest.mark.skipif(os.geteuid() != 0, reason="only root runs the code under test as another user")
+def test_the_check_of_what_the_code_under_test_reads_runs_with_its_python_not_the_harnesss(tmp_path, monkeypatch):
+    closed = tmp_path / "home"  # a home folder of Ubuntu, which other users cannot enter
+    closed.mkdir()
+    closed.chmod(0o750)
+    hidden = closed / "python"
+    hidden.symlink_to(Path(sys.executable).resolve())
+    monkeypatch.setattr(arm_module.sys, "executable", str(hidden))
+    gpu_python = str(Path(sys.executable).resolve())
+    assert unreadable([TARGETS / "fake" / "code"], gpu_python) is None
+    assert unreadable([TARGETS / "fake" / "code"], str(hidden)) == str(hidden)
+    runner = LocalRunner(str(tmp_path / "store"))
+    runner.interpreter = Path(gpu_python)
+    runner.check_readable([TARGETS / "fake" / "code"])
+    assert "chmod o+x" in unreadable_message(str(hidden)) and str(closed) in unreadable_message(str(hidden))
 
 
 @pytest.mark.skipif(os.geteuid() != 0, reason="only root runs the code under test as another user")

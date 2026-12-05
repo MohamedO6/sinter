@@ -19,7 +19,7 @@ On a machine with NVIDIA GPUs, everything runs on the machine: `sinter setup --t
 - `scratch/<campaign id>`: the home folder of the scratch runs of a campaign, with their compile caches. The campaign removes it when it ends.
 - `gpu.lock`: a GPU run holds it while it runs, so that no run times while another uses the GPUs. A test or a scratch run of the agent waits for it.
 
-Each run gets a copy of the harness and of the code of its arms in a temporary folder, so the repository can be in a home folder. Run the commands with sudo: the code under test then runs as the user `nobody`, in a network of its own, and the agent as the user that ran sudo (see [Security](security.md)).
+Each run gets a copy of the harness and of the code of its arms in a temporary folder, so the repository can be in a home folder. A target without a GPU Python, such as the fake target, runs in the harness's own Python, which the user `nobody` must reach: on Ubuntu, whose home folders let no other user in, `chmod o+x ~`. Run the commands with sudo: the code under test then runs as the user `nobody`, in a network of its own, and the agent as the user that ran sudo (see [Security](security.md)).
 
 ## What a campaign saves
 
