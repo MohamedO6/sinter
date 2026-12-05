@@ -56,9 +56,11 @@ def store_of(args) -> str:
 def runner(args):
     if on_modal(args):
         return ModalRunner(args.target, store_of(args), args.gpu)
-    if warning := isolation_warning():
+    local = LocalRunner(store_of(args), args.target, args.gpu)
+    local.check_readable([])  # before the warning: the check of the network of its own needs its Python too
+    if warning := isolation_warning(str(local.interpreter)):
         print(warning, flush=True)
-    return LocalRunner(store_of(args), args.target, args.gpu)
+    return local
 
 
 def reader(args) -> SimpleNamespace:

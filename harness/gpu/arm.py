@@ -76,13 +76,14 @@ def isolated(python: str = sys.executable) -> bool:
     return done.returncode == 0
 
 
-def isolation_warning() -> str | None:
-    """What the code under test can reach on this machine beyond what a full machine run as root allows, or None."""
+def isolation_warning(python: str = sys.executable) -> str | None:
+    """What the code under test, run with ``python``, can reach on this machine beyond what a full machine run as
+    root allows, or None. The user of the code under test must be able to run ``python`` (``unreadable``)."""
     if os.geteuid() != 0:
         return ("WARNING: the harness does not run as root, so the code under test runs as your user, with the "
                 "network and the files that your user has. Run sinter as root (sudo) to run it as the user nobody "
                 "without the network.")
-    if not isolated():
+    if not isolated(python):
         return ("WARNING: this machine does not allow new user and network namespaces, as in most containers. The "
                 "code under test runs as the user nobody but keeps the network, and the sandbox of Claude Code may "
                 "not confine the agent's shell. On Ubuntu 23.10 and later, sysctl "

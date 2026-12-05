@@ -1,7 +1,10 @@
 import io
 import json
+import os
 import re
 import runpy
+import sys
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -252,9 +255,23 @@ def test_smoke_in_a_modal_sandbox_asks_first(monkeypatch):
 
 
 def test_a_local_run_says_at_its_start_when_the_code_under_test_is_less_isolated(tmp_path, capsys, monkeypatch):
-    monkeypatch.setattr("harness.cli.isolation_warning", lambda: "WARNING: weaker")
+    monkeypatch.setattr("harness.cli.isolation_warning", lambda python: "WARNING: weaker")
     main(["originals", "--target", "fake", "--store", str(tmp_path / "store")])
     assert capsys.readouterr().out.startswith("WARNING: weaker\n")
+
+
+@pytest.mark.skipif(os.geteuid() != 0, reason="only root runs the code under test as another user")
+def test_a_local_run_whose_python_the_code_under_test_cannot_run_says_so_and_not_that_namespaces_fail(
+        tmp_path, capsys, monkeypatch):
+    closed = tmp_path / "home"  # a home folder of Ubuntu, which other users cannot enter
+    closed.mkdir()
+    closed.chmod(0o750)
+    (closed / "python").symlink_to(Path(sys.executable).resolve())
+    monkeypatch.setattr("sys.executable", str(closed / "python"))
+    monkeypatch.setattr("harness.cli.isolation_warning", lambda python: "WARNING: no namespaces")  # they fail with it
+    with pytest.raises(SystemExit, match=f"cannot read {closed / 'python'}.*chmod o\\+x .*{closed}"):
+        main(["originals", "--target", "fake", "--store", str(tmp_path / "store")])
+    assert "WARNING" not in capsys.readouterr().out
 
 
 def test_on_this_machine_a_gpu_target_needs_its_setup_and_its_gpus(tmp_path, monkeypatch):
