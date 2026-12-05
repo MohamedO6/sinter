@@ -1,7 +1,8 @@
 """Where an evaluation runs: on this machine, or in a fresh Modal sandbox with one GPU or several (``B200:8``).
 
 A runner takes jobs for ``harness.gpu.evaluate``. The ``arms`` of a job name local folders of inference code.
-It also runs the agent's scripts (``harness.gpu.scratch``). Its ``scratch`` returns the result and the paid run, and
+It also runs the agent's scripts (``harness.gpu.scratch``), and on this machine in a warm session of the campaign
+(``harness.gpu.warm``) when a request says ``warm``. Its ``scratch`` returns the result and the paid run, and
 the caller records the spend. The scripts of one campaign share a home folder that outlives their sandboxes: on Modal
 an archive on a volume of the campaign (``scratch_volume``), on this machine a folder (``LocalRunner.home``). Only the agent's own
 scripts ever see it, so it holds nothing about a hidden case. A script also reads the practice part of the
@@ -10,6 +11,7 @@ which a CPU sandbox with the store's keys fills once and the script's sandbox mo
 copy for each run.
 """
 
+import atexit
 import io
 import json
 import os
@@ -28,7 +30,10 @@ from pathlib import Path
 from harness import machine, practice
 from harness.adapter import TARGETS, load_target
 from harness.config import AWS_KEYS, MODAL_APP, ROOT, WEIGHTS_VOLUME, dollars_per_second, gpu_type, modal_name
+from harness.gpu import scratch
 from harness.gpu.arm import unreadable
+from harness.gpu.processes import SCRATCH_USER
+from harness.gpu.warm import WarmSession
 from harness.records import record_spend
 from harness.store import open_store
 
@@ -155,12 +160,19 @@ class LocalRunner:
     times while another uses them. A target without a runtime runs on the CPU, in the harness's own Python.
 
     Like a Modal sandbox, a run gets a copy of the harness and of the code of its arms, in a folder that the user of
-    the code under test can read, wherever the repository is."""
+    the code under test can read, wherever the repository is.
+
+    A script can run in the warm session of its campaign, which lasts between scripts. Any other run sets the
+    sessions aside first: it ends them, so that their GPU memory is free."""
+
+    warm = True  # it runs scripts in warm sessions
 
     def __init__(self, store: str, target: str | None = None, gpu: str | None = None, timeout_s: int = 1800,
                  homes: Path | None = None):
         self.store, self.timeout_s = store, timeout_s
         self.homes = homes or machine.scratch_homes()  # one home folder for each campaign
+        self.sessions: dict[str, WarmSession] = {}  # the warm session of each campaign
+        atexit.register(self.close)
         self.interpreter, self.gpu, self.weights = Path(sys.executable), "cpu", None
         if target and (TARGETS / target / "runtime.json").exists():
             from harness.install import gpu_python
@@ -222,6 +234,7 @@ class LocalRunner:
 
     def run(self, jobs: list[dict]) -> Run:
         with machine.hold_gpus(self.weights is not None), tempfile.TemporaryDirectory() as folder:
+            self.set_aside()
             start, folder = time.time(), Path(folder)
             copies = self.stage(folder, jobs[0]["target"], [arm for job in jobs for arm in job["arms"].values()])
             request = folder / "jobs.json"
@@ -240,6 +253,8 @@ class LocalRunner:
         """Runs a Python script in the GPU Python, as ``ModalRunner.python`` runs it in the image, with ``files``
         next to it. Returns what it printed. With ``gpu``, it waits until no other GPU run holds the GPUs."""
         with machine.hold_gpus(gpu and self.weights is not None), tempfile.TemporaryDirectory() as job:
+            if gpu:
+                self.set_aside()
             for name, text in ({"script.py": script} | files).items():
                 (Path(job) / name).parent.mkdir(parents=True, exist_ok=True)
                 (Path(job) / name).write_text(text)
@@ -258,26 +273,97 @@ class LocalRunner:
         self.check_readable([request["code"], *([request["best"]] if request.get("best") else [])])
         home = self.home(request["campaign"])
         home.mkdir(parents=True, exist_ok=True)
-        with machine.hold_gpus(self.weights is not None), tempfile.TemporaryDirectory() as folder:
-            start, folder = time.time(), Path(folder)
-            self.stage(folder, request["target"], [])
-            given = {}
-            if request.get("originals") and practice.copy(open_store(self.store), request["target"],
-                                                          request["originals"], folder / "practice"):
-                given = {"practice": str(folder / "practice")}
-            sent = folder / "request.json"
-            sent.write_text(json.dumps(request | {"home": str(home)} | given))
-            printed, timed_out = self.call(folder, "harness.gpu.scratch", sent)
-            lines = printed.strip().splitlines()
-            try:
-                result = json.loads(lines[-1])
-            except (IndexError, ValueError):
-                result = {"harness_error": f"the script runner printed no result: {printed[-2000:]}"}
+        # Every script holds the lock, also on a CPU: the end of one script acts on every process of its user.
+        with machine.hold_gpus():
+            start = time.time()
+            result = self.warm_run(request, home) if request.get("warm") else self.cold_run(request, home)
         seconds = time.time() - start
         return result, Run(self.gpu, seconds, seconds * self.price, "")
 
+    def cold_run(self, request: dict, home: Path) -> dict:
+        """Runs a script in a process of its own."""
+        self.set_aside()
+        with tempfile.TemporaryDirectory() as folder:
+            folder = Path(folder)
+            self.stage(folder, request["target"], [])
+            sent = folder / "request.json"
+            sent.write_text(json.dumps(request | {"home": str(home)} | self.practice(request, folder)))
+            printed, timed_out = self.call(folder, "harness.gpu.scratch", sent)
+            lines = printed.strip().splitlines()
+            try:
+                return json.loads(lines[-1])
+            except (IndexError, ValueError):
+                return {"harness_error": f"the script runner printed no result: {printed[-2000:]}"}
+
+    def practice(self, request: dict, folder: Path) -> dict:
+        """``practice``, a copy in ``folder`` of the stored originals of the practice cases, when there are any."""
+        if request.get("originals") and practice.copy(open_store(self.store), request["target"],
+                                                      request["originals"], folder / "practice"):
+            return {"practice": str(folder / "practice")}
+        return {}
+
+    def warm_run(self, request: dict, home: Path) -> dict:
+        """Runs a script in the warm session of its campaign, which starts when it has none. The script gets a copy
+        of its code and of the best's in the session's folder, which last as long as the session's folder does: what
+        a session holds from an earlier script can still import from them."""
+        session = self.sessions.get(request["campaign"])
+        if session is None:
+            folder = Path(tempfile.mkdtemp(prefix="sinter-warm-"))
+            folder.chmod(0o755)
+            self.stage(folder, request["target"], [])
+            given = {key: value for key, value in request.items() if key != "best"} | self.practice(request, folder)
+            (folder / "tmp").mkdir()
+            env = scratch.environment(given, [str(folder / "harness")], home, folder) | {"TMPDIR": str(folder / "tmp")}
+            env |= {"WEIGHTS_DIR": str(self.weights)} if self.weights else {}
+            session = WarmSession(folder, str(self.interpreter), request["target"], request.get("option", ""), env)
+            self.sessions[request["campaign"]] = session
+            self.own([folder / "tmp", home])
+        number = len(list(session.runs.glob("*"))) + 1 if session.runs.exists() else 1
+        run = session.runs / str(number)
+        copies = {name: shutil.copytree(request[name], run / name, symlinks=True)
+                  for name in ("code", "best") if request.get(name)}
+        out = run / "out"
+        out.mkdir()
+        self.own([run, out])
+        done = session.run({"code": str(copies["code"]), "script": request["script"], "arguments": request["arguments"],
+                            "stdout": str(run / "stdout"), "stderr": str(run / "stderr"),
+                            "variables": {"SCRATCH_OUT": str(out), "BEST_CODE": str(copies.get("best", ""))}},
+                           request["seconds"])
+        for name in ("stdout", "stderr"):
+            (run / name).touch()
+        result = scratch.collect(done["exit_code"], done["timed_out"], done["seconds"], run / "stdout",
+                                 run / "stderr", out)
+        for path in (out, run / "stdout", run / "stderr"):
+            shutil.rmtree(path) if path.is_dir() else path.unlink()
+        return result | {"warm": {"new": done["new"], "ended": done["ended"]}}
+
+    def own(self, folders: list[Path]) -> None:
+        """As root, makes the user of the scripts the owner of ``folders``."""
+        if os.geteuid() == 0:
+            for folder in folders:
+                scratch.own(folder, SCRATCH_USER)
+
+    def set_aside(self) -> None:
+        """Ends the warm sessions before another run on the GPUs, so that their memory is free. Each keeps its
+        folder, and its next script starts a new process. On a CPU they stay."""
+        if self.weights is None:
+            return
+        for session in self.sessions.values():
+            session.stop()
+
+    def close(self) -> None:
+        """Ends the warm sessions and removes their folders."""
+        for campaign in list(self.sessions):
+            self.drop_session(campaign)
+
+    def drop_session(self, campaign: str) -> None:
+        if session := self.sessions.pop(campaign, None):
+            session.stop()
+            shutil.rmtree(session.folder, ignore_errors=True)
+
     def drop_scratch(self, campaign: str) -> None:
-        """Removes the home folder of the scratch runs of a campaign that has ended."""
+        """Ends the warm session of a campaign that has ended, and removes the home folder of its scripts."""
+        self.drop_session(campaign)
         shutil.rmtree(self.home(campaign), ignore_errors=True)
 
 
@@ -300,6 +386,8 @@ def harness_tar(target: str) -> bytes:
 
 
 class ModalRunner:
+    warm = False  # each script has a sandbox of its own
+
     def __init__(self, target: str, store: str, gpu: str | None = None, timeout_s: int = 1800):
         self.target, self.store, self.timeout_s = target, store, timeout_s
         self.gpu = gpu or runtime(target)["gpu"]

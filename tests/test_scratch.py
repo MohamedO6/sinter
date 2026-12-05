@@ -108,3 +108,25 @@ def test_the_scripts_of_one_campaign_share_a_home_folder_that_lasts(tmp_path):
     assert runner.scratch(request | {"script": "read.py", "campaign": "c2"})[0]["stdout"] == "False\n"
     runner.drop_scratch("c1")
     assert not runner.home("c1").exists()
+
+
+def test_a_warm_local_run_keeps_what_the_script_before_set_up(tmp_path, monkeypatch):
+    code = shutil.copytree(starting_code("fake"), tmp_path / "code")
+    (code / "keep.py").write_text("import os\nimport harness.gpu.bench as bench\nbench.FIRST = os.getpid()\n")
+    (code / "check.py").write_text("import os\nimport harness.gpu.bench as bench\n"
+                                   "print(bench.FIRST == os.getpid(), os.environ['BEST_CODE'].endswith('best'))\n")
+    best = shutil.copytree(starting_code("fake"), tmp_path / "best")
+    runner = LocalRunner(str(tmp_path / "store"), homes=tmp_path / "homes")
+    request = {"target": "fake", "campaign": "c1", "code": str(code), "best": str(best), "arguments": [],
+               "seconds": 30, "warm": True}
+    first, _ = runner.scratch(request | {"script": "keep.py"})
+    second, _ = runner.scratch(request | {"script": "check.py"})
+    assert first["exit_code"] == 0 and first["warm"]["new"] and second["stdout"] == "True True\n"
+    assert not second["warm"]["new"] and second["warm"]["ended"] is None
+    folder = runner.sessions["c1"].folder
+    monkeypatch.setattr(runner, "weights", tmp_path)  # a GPU run sets the session aside, to free its memory
+    runner.set_aside()
+    third, _ = runner.scratch(request | {"script": "check.py"})
+    assert third["warm"]["new"] and "AttributeError" in third["stderr"]
+    runner.drop_scratch("c1")
+    assert not folder.exists() and "c1" not in runner.sessions
