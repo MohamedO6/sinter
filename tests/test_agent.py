@@ -42,6 +42,22 @@ def test_as_root_the_session_runs_as_the_named_user(monkeypatch):
     monkeypatch.setattr("pwd.getpwnam", lambda name: {"agent": user}[name])
     env = claude.environment()
     assert agent.other_user() == user and (env["HOME"], env["USER"], env["LOGNAME"]) == ("/home/agent", "agent", "agent")
+    assert env["PATH"].startswith("/home/agent/.local/bin:")
+
+
+def test_as_root_under_sudo_the_session_runs_as_the_user_that_ran_sudo(monkeypatch):
+    users = {name: pwd.struct_passwd((name, "x", 1000, 1000, "", f"/home/{name}", "/bin/sh"))
+             for name in ("ubuntu", "agent")}
+    monkeypatch.delenv("HARNESS_AGENT_USER", raising=False)
+    monkeypatch.setenv("SUDO_USER", "ubuntu")
+    monkeypatch.setattr("os.geteuid", lambda: 0)
+    monkeypatch.setattr("pwd.getpwnam", lambda name: users[name])
+    assert agent.other_user().pw_name == "ubuntu"
+    monkeypatch.setenv("HARNESS_AGENT_USER", "agent")  # a named user wins
+    assert agent.other_user().pw_name == "agent"
+    monkeypatch.delenv("HARNESS_AGENT_USER")
+    monkeypatch.setenv("SUDO_USER", "root")
+    assert agent.other_user() is None
 
 
 def test_a_session_has_an_id_and_a_resume_sends_a_new_message_to_it(tmp_path):

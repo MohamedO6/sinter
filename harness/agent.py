@@ -1,7 +1,8 @@
 """What every backend of the coding agent shares: the harness's commands in the workspace, the hosts that its shell
 may reach, and the user that it runs as. ``harness.backends`` holds the backends.
 
-When the harness runs as root and ``HARNESS_AGENT_USER`` names a user, the session runs as that user. The user owns
+When the harness runs as root and ``HARNESS_AGENT_USER`` names a user, the session runs as that user; with no such
+user, a harness started with sudo runs it as the user that ran sudo, whose Claude Code login it uses. The user owns
 only the workspace, so it cannot write the harness's files and cannot read the environment of the harness, which
 holds the keys.
 """
@@ -46,8 +47,8 @@ def install_commands(workspace: Path) -> None:
 
 def other_user() -> pwd.struct_passwd | None:
     """The user that the session runs as, when that is not the user of the harness."""
-    name = os.environ.get(USER_ENV)
-    return pwd.getpwnam(name) if name and os.geteuid() == 0 else None
+    name = os.environ.get(USER_ENV) or os.environ.get("SUDO_USER")
+    return pwd.getpwnam(name) if name and name != "root" and os.geteuid() == 0 else None
 
 
 def give(workspace: Path) -> None:
@@ -60,8 +61,9 @@ def environment(kept: tuple[str, ...] = ()) -> dict:
     """The variables of a session: those of ``KEPT`` and ``kept`` in the user's shell, the session's user, and a git
     that reads no settings."""
     env = {key: value for key, value in os.environ.items() if key in KEPT or key in kept or key.startswith("LC_")}
-    if user := other_user():
-        env |= {"HOME": user.pw_dir, "USER": user.pw_name, "LOGNAME": user.pw_name}
+    if user := other_user():  # Claude Code's own installer puts it in ~/.local/bin, which sudo leaves off the path
+        env |= {"HOME": user.pw_dir, "USER": user.pw_name, "LOGNAME": user.pw_name,
+                "PATH": os.pathsep.join([f"{user.pw_dir}/.local/bin", env.get("PATH", os.defpath)])}
     # The sandbox cannot read the user's git settings, so git is told to use none.
     return env | {"GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1"}
 
