@@ -13,6 +13,7 @@ from harness.agent import SHELL_DOMAINS
 from harness.adapter import TARGETS, Target, load_target
 from harness.workload import DEFAULT, definition, practice_cases, shares
 from harness.compare import Limits
+from harness.install import gpu_python
 from harness.config import (GRACE_S, ITERATION_S, PROJECT_MISSES, QUICK_REPEATS, SCRATCH_SECONDS, STEPS_PER_PROJECT,
                             TIMED_PASSES, gpu_type)
 from harness.verdict import Rule, look_z
@@ -349,9 +350,15 @@ def machine(state: dict) -> str:
                              f"the packages above, their source is in `{site}`, and the kernel tools of the image run, "
                              "for example `nvcc` and `g++`. Code that needs a GPU fails here. The file tools reach only "
                              "this folder, and the shell reaches that source too.", 118, subsequent_indent="  ") + "\n"
-    if state.get("host", "laptop") == "laptop":
-        return "- This machine does not have the packages of the GPU box.\n"
-    return ""
+    if state.get("host", "laptop") != "laptop":
+        return ""
+    if runtime.exists() and (python := gpu_python(state["target"])):
+        site = python.parent.parent / "lib" / f"python{json.loads(runtime.read_text())['python']}" / "site-packages"
+        return textwrap.fill(f"- This machine is the GPU box. `{python}` imports the packages above, and their source "
+                             f"is in `{site}`. Run code on the GPUs with `scratch`, which waits until no test uses "
+                             "them: code that the shell runs there shares them with a test in progress and changes "
+                             "its times.", 118, subsequent_indent="  ") + "\n"
+    return "- This machine does not have the packages of the GPU box.\n" if runtime.exists() else ""
 
 
 def briefing(state: dict, records: list[dict], profile: str, limits: Limits, rule: Rule = Rule(), plan: str = "") -> str:

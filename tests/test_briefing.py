@@ -11,6 +11,13 @@ def test_the_briefing_says_what_this_machine_has_of_the_gpu_box():
     on_modal = machine({"target": "flux3_klein", "host": "modal-cpu"})
     assert "`/usr/local/lib/python3.12/site-packages`" in on_modal and "`nvcc`" in on_modal
     assert "does not have the packages" in machine({"target": "flux3_klein", "host": "laptop"})
+
+
+def test_on_the_gpu_machine_the_briefing_names_its_gpu_python_and_keeps_the_gpus_for_scratch(monkeypatch, tmp_path):
+    monkeypatch.setattr("harness.briefing.gpu_python", lambda target: tmp_path / "env" / "bin" / "python")
+    said = machine({"target": "flux3_klein", "host": "laptop"}).replace("\n  ", " ")
+    assert f"`{tmp_path / 'env' / 'bin' / 'python'}` imports" in said and "python3.12/site-packages" in said
+    assert "with `scratch`" in said
     assert machine({"target": "fake", "host": "modal-cpu"}) == ""  # the fake target has no GPU box
 
 
