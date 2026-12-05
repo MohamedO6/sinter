@@ -11,7 +11,7 @@ from collections import Counter
 from dataclasses import asdict
 from pathlib import Path
 
-from harness import calibration, cleanup, hosts, report, smoke
+from harness import calibration, cleanup, hosts, install, report, smoke
 from harness.adapter import TARGETS, load_target, names, option_text, starting_code
 from harness.campaign import Campaign, pending_stop, scratch, stop_key
 from harness.compare import Limits
@@ -79,6 +79,10 @@ def report_run(run, result: dict) -> None:
 def weights(args) -> None:
     confirm(None, args.yes)
     ModalRunner(args.target, "").download_weights(target_option(args))
+
+
+def setup(args) -> None:
+    install.install(args.target)
 
 
 def originals(args) -> None:
@@ -432,6 +436,8 @@ def main(argv: list[str] | None = None) -> None:
             sub.add_argument(*flag_names, **settings, **({"required": target} if dest == "target" else {}))
         return sub
 
+    command("setup", setup, "install the GPU Python of the target on this machine, from its runtime.json",
+            ("target",))
     command("weights", weights, "put the weights of the target on the Modal volume", ("target", "option", "yes"))
     command("originals", originals, "make the original outputs", run).add_argument("--repeats", type=int, default=2)
     sub = command("calibrate", calibrate, "run the calibration candidates and print the allowed difference and the "
