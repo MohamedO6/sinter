@@ -27,6 +27,7 @@ def store(tmp_path, monkeypatch) -> LocalStore:
     monkeypatch.setattr(command, "load_env", lambda: None)
     local = LocalStore(tmp_path / "store")
     monkeypatch.setattr(command, "open_store", lambda uri: local)
+    monkeypatch.setattr(command, "store_uri", lambda default=None: "store")
     monkeypatch.setattr(ModalRunner, "__init__", lambda *args, **kwargs: pytest.fail("make_cases started Modal"))
     for module in (flux, ming):
         monkeypatch.setattr(module, "count_tokens", words)
