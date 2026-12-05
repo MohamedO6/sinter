@@ -13,7 +13,7 @@ The goal is a harness that works for any model, with an agent that finds new str
 
 Its defining feature is fast iteration: on a GPU machine the agent gets a first answer on an idea (is it correct, is it faster) in about 10 s, from a warm GPU session that it drives, and the full test still decides what is kept (issue 123). The aim now is a usable product and a demo: a campaign from the starting code of FLUX 3 Image Klein on one H100, with the `batched` workload, run with the warm session. A striking result is not the aim. Issue 139 holds the usability goal.
 
-When the owner changes a high-level goal, update this section, the opening of `README.md` and issue 139 to match.
+When the owner changes a high-level goal, update this section, the opening of `README.md`, issue 139 and the "Current goal" callout of the [spec in Notion](https://app.notion.com/p/41d046be18798173b5d5eb69fe15106e) to match.
 
 - Prefer a general capability to a specific procedure. A capability is a tool, access, information, time or budget that the agent uses as it sees fit. A procedure is a step, a checklist or a special case that encodes how we would solve today's model. A more capable agent gets more out of a capability, and is held back by a procedure. This is the bitter lesson.
 - Add a feature only when a run shows a need that the agent cannot meet with what it has. Name the run and what it showed in the commit message or the issue.
@@ -44,7 +44,7 @@ The design is in [`docs/how-it-works.md`](docs/how-it-works.md).
 
 - Open a GitHub issue with `gh issue create` for each bug you find and each future feature or change that you do not do now. Do not keep to-do lists in repo files.
 - Give each issue two labels. One for its kind: `bug`, `feature`, or `issue` for an open problem with no agreed change yet. One for its priority: `p1` breaks runs or blocks the next planned work, `p2` makes runs faster or measurements more trustworthy, `p3` is everything else.
-- The user keeps notes and specs in Notion. Read or write Notion only when the user asks.
+- The user keeps notes and specs in Notion. Read or write Notion only when the user asks, or to update the spec after a goal change (see Harness design).
 - Create new Notion pages under the [Inference Root Page](https://app.notion.com/p/405046be187980aebc14c708768b115e) in the "Inference" workspace, unless the user names another location.
 
 ## Commits and PRs
