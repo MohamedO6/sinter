@@ -6,6 +6,7 @@ from pathlib import Path
 
 from harness.adapter import TARGETS, starting_code
 from harness.compare import Limits
+from harness.config import gpu_type
 from harness.store import open_store
 from harness.workload import DEFAULT, hidden_key, shares
 
@@ -19,11 +20,11 @@ def code_hash(folder: Path) -> str:
 
 
 def base_job(target: str, gpu: str, option: str = "", workload: str = DEFAULT) -> dict:
-    """The originals belong to one target, one GPU type, one version of the starting code and one set of the
-    target's options (``harness.adapter.option_text``; none for the default run). The cases are those of
+    """The originals belong to one target, one GPU type (whatever the count of GPUs a run sees), one version of the
+    starting code and one set of the target's options (``harness.adapter.option_text``; none for the default run). The cases are those of
     ``workload`` (``harness.workload``), and the originals of every workload share one prefix. The job holds the
     shares of the kinds when they differ; with none, each kind counts the same."""
-    originals = f"originals/{target}/{gpu}/{code_hash(starting_code(target))}" + (f"/{option}" if option else "")
+    originals = f"originals/{target}/{gpu_type(gpu)[0]}/{code_hash(starting_code(target))}" + (f"/{option}" if option else "")
     weights = shares(target, workload)
     return {"target": target, "gpu": gpu, "hidden_cases": hidden_key(target, workload),
             "originals": originals} | ({"option": option} if option else {}) | (
@@ -47,9 +48,9 @@ def read_result(store_uri: str, out: str) -> dict:
 
 
 def limits_key(gpu: str, option: str = "", workload: str = DEFAULT) -> str:
-    """The key of ``limits.json``: the GPU type, then the options of the run and ``workload=<name>`` for a workload
+    """The key of ``limits.json``: the GPU type without the count, then the options of the run and ``workload=<name>`` for a workload
     other than the default, each after a space."""
-    return " ".join([gpu] + ([option] if option else []) + ([f"workload={workload}"] if workload != DEFAULT else []))
+    return " ".join([gpu_type(gpu)[0]] + ([option] if option else []) + ([f"workload={workload}"] if workload != DEFAULT else []))
 
 
 def limits(target: str, gpu: str, option: str = "", workload: str = DEFAULT) -> Limits:

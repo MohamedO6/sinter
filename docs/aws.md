@@ -60,10 +60,10 @@ The store is `/var/tmp/sinter/store`. To use a store on S3 instead, such as one 
 
 ## Check step 2: eight B200s
 
-The GPU name of a run is the type and the count of the GPUs it sees: here `B200:8`, whose originals and limits are its own. With `CUDA_VISIBLE_DEVICES=0` a run sees one GPU, `B200`, and uses the B200 limits that `limits.json` has.
+A run here sees `B200:8`. Originals and limits are kept per GPU type, so it uses the `B200` limits of `limits.json`, and the B200 originals when `HARNESS_STORE` names the S3 store that holds them. With a store of its own, `sinter originals` makes them first.
 
 1. `nvidia-smi` lists 8 B200s, and `sinter originals` says `B200:8`.
-2. For the limits of `B200:8`, run `sinter calibrate --write`, or, for this check only, copy the `B200` entry of `limits.json` to a `B200:8` key: a test runs the model on the first GPU, so its outputs are those of one B200.
+2. A `sinter submit` of the starting code against itself uses the `B200` limits and originals.
 3. Steps 1, 5 and 7 of the L40S check.
 
 ## Timing check: best against best

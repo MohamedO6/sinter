@@ -40,7 +40,7 @@ sudo .venv/bin/sinter stop --finish --campaign <id>       # end it early, with i
 sudo .venv/bin/sinter export --campaign <id>              # kept commits on branch campaign/<id>
 ```
 
-The campaign loop, the agent and every test run on the machine, and each test sees all its GPUs. Originals and limits belong to a GPU type and count, such as `B200` or `B200:8`; `CUDA_VISIBLE_DEVICES` narrows the GPUs that a run sees. With sudo, the code under test runs as the user `nobody` without the network, and the agent runs as your user with your Claude Code login. A command warns at its start when the machine allows less, as in a container. The store is `/var/tmp/sinter/store` unless `--store` or `HARNESS_STORE` names another, such as an S3 bucket. The GPUs cost nothing that sinter counts: `--hours` bounds the campaign.
+The campaign loop, the agent and every test run on the machine, and each test sees all its GPUs. Originals and limits belong to a GPU type, such as `B200`, whatever the number of GPUs; `CUDA_VISIBLE_DEVICES` narrows the GPUs that a run sees. With sudo, the code under test runs as the user `nobody` without the network, and the agent runs as your user with your Claude Code login. A command warns at its start when the machine allows less, as in a container. The store is `/var/tmp/sinter/store` unless `--store` or `HARNESS_STORE` names another, such as an S3 bucket. The GPUs cost nothing that sinter counts: `--hours` bounds the campaign.
 
 A campaign is for one model, one GPU type and one workload: the kinds of request it serves and the share of each, a file in `targets/<name>/workloads/`. Add `--workload <workload>` to `originals` and `campaign` for one other than the default, whose kinds all count the same.
 

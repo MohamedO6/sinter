@@ -32,7 +32,8 @@ def test_two_selections_have_their_own_originals_and_limits_and_the_default_keep
     one, other = (base_job("ergo", "B200:8", given) for given in ("layers=0-63", "layers=0-7"))
     assert len({default["originals"], one["originals"], other["originals"]}) == 3
     assert one["originals"].endswith("/layers=0-63") and one["option"] == "layers=0-63"
-    assert limits_key("B200") == "B200" and limits_key("B200:8", "layers=0-63") == "B200:8 layers=0-63"
+    assert limits_key("B200") == "B200" and limits_key("B200:8", "layers=0-63") == "B200 layers=0-63"
+    assert base_job("ergo", "B200:8")["originals"] == default["originals"]  # a type, whatever the count
     assert "B200" in json.loads((starting_code("ergo").parent / "limits.json").read_text())
 
 
@@ -50,7 +51,7 @@ def test_a_campaign_keeps_its_options_when_it_resumes(tmp_path, monkeypatch):
 
 def test_a_workload_has_limits_of_its_own_when_calibration_wrote_them_and_else_those_of_its_gpu(tmp_path, monkeypatch):
     assert limits_key("B200", "", "batched") == "B200 workload=batched"
-    assert limits_key("B200:8", "layers=0-63", "batched") == "B200:8 layers=0-63 workload=batched"
+    assert limits_key("B200:8", "layers=0-63", "batched") == "B200 layers=0-63 workload=batched"
     assert limits_key("B200") == limits_key("B200", "", "default") == "B200"
     monkeypatch.setattr("harness.evaluation.TARGETS", tmp_path)
     (tmp_path / "fake").mkdir()
