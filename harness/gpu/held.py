@@ -28,7 +28,7 @@ LOADERS = {"safetensors.torch": ("load_file",), "safetensors.numpy": ("load_file
            "transformers.modeling_utils": ("PreTrainedModel.from_pretrained",),
            "diffusers.models.modeling_utils": ("ModelMixin.from_pretrained",)}
 PATH_ARGUMENTS = ("filename", "f", "pretrained_model_name_or_path")
-CHUNK = 1 << 26  # bytes of a tensor summed at a time
+CHUNK = 1 << 23  # 8-byte words of an array or a tensor summed at a time
 
 
 @dataclass
@@ -83,29 +83,36 @@ def fingerprint(value: Any) -> str:
     return hashlib.sha256("\n".join(parts).encode()).hexdigest()
 
 
-def array_sums(array: np.ndarray) -> tuple[int, int]:
-    """The sum of the bytes of ``array``, and their sum weighted by their place, which also changes when two move."""
+def array_sums(array: np.ndarray) -> tuple[int, int, str]:
+    """The sum of the 8-byte words of ``array``, their sum weighted by their place, which also changes when two
+    move, both modulo 2**64, and the bytes after the last whole word. Summing words, not bytes, keeps the
+    fingerprint of the weights of a model on a CPU to a fraction of a second per GB."""
     data = np.ascontiguousarray(array).reshape(-1).view(np.uint8)
-    weights = np.arange(min(CHUNK, data.size), dtype=np.int64) % 251 + 1
+    end = data.size // 8 * 8
+    words = data[:end].view(np.int64)
+    weights = np.arange(min(CHUNK, words.size), dtype=np.int64) % 251 + 1
     total = placed = 0
-    for start in range(0, data.size, CHUNK):
-        part = data[start:start + CHUNK].astype(np.int64)
+    for start in range(0, words.size, CHUNK):
+        part = words[start:start + CHUNK]
         total, placed = total + int(part.sum()), placed + int((part * weights[:part.size]).sum())
-    return total, placed
+    return total % 2**64, placed % 2**64, data[end:].tobytes().hex()
 
 
-def tensor_sums(torch, tensor) -> tuple[int, int]:
+def tensor_sums(torch, tensor) -> tuple[int, int, str]:
     """``array_sums`` of a tensor, on its own device. A tensor without data (on the meta device) has none."""
     if tensor.device.type == "meta":
-        return 0, 0
+        return 0, 0, ""
     data = tensor.detach().contiguous().reshape(-1).view(torch.uint8)
-    weights = torch.arange(min(CHUNK, data.numel()), device=data.device, dtype=torch.int32) % 251 + 1
+    end = data.numel() // 8 * 8
+    words = data[:end] if data.storage_offset() % 8 == 0 else data[:end].clone()
+    words = words.view(torch.int64)
+    weights = torch.arange(min(CHUNK, words.numel()), device=data.device, dtype=torch.int64) % 251 + 1
     total = placed = torch.zeros((), dtype=torch.int64, device=data.device)
-    for start in range(0, data.numel(), CHUNK):
-        part = data[start:start + CHUNK].to(torch.int32)
-        total = total + part.sum(dtype=torch.int64)
-        placed = placed + (part * weights[:part.numel()]).sum(dtype=torch.int64)
-    return int(total), int(placed)
+    for start in range(0, words.numel(), CHUNK):
+        part = words[start:start + CHUNK]
+        total = total + part.sum()
+        placed = placed + (part * weights[:part.numel()]).sum()
+    return int(total) % 2**64, int(placed) % 2**64, bytes(data[end:].tolist()).hex()
 
 
 def weight_path(args: tuple, kwargs: dict) -> Path | None:
