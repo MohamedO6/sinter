@@ -5,11 +5,12 @@ How to run sinter on an EC2 GPU instance, and how to check that a campaign there
 | Step | Instance | GPUs | vCPUs, memory | Quota to raise |
 | --- | --- | --- | --- | --- |
 | 1 | `g6e.xlarge` | 1 L40S, 48 GB | 4, 32 GiB | Running On-Demand G and VT instances: 4 vCPUs or more |
+| 1b | `p5.4xlarge` | 1 H100, 80 GB | 16, 256 GiB | Running On-Demand P instances: 16 vCPUs or more |
 | 2 | `p6-b200.48xlarge` | 8 B200 | 192, 2 TiB | Running On-Demand P instances: 192 vCPUs or more |
 
 Ask for the quotas in Service Quotas (EC2) in the region you will use; an answer can take a day. `aws ec2 describe-instance-type-offerings --location-type availability-zone --filters Name=instance-type,Values=p6-b200.48xlarge` lists the zones that have the B200 instance. Where it has no on-demand capacity, an EC2 Capacity Block for ML reserves it for a set time instead.
 
-On a `g6e.xlarge`, two arms of a test load FLUX 3 Image Klein next to each other in 32 GiB of memory and on 4 cores. If a load runs out of memory, use a `g6e.2xlarge` (one L40S, 8 vCPUs, 64 GiB). Two arms do not fit in the 48 GB of one L40S unless each returns cached GPU memory after each output: pass `--release-memory` to `calibrate`, `submit` and `campaign` there. It makes a test about twice as slow.
+On a `g6e.xlarge`, two arms of a test load FLUX 3 Image Klein next to each other in 32 GiB of memory and on 4 cores. If a load runs out of memory, use a `g6e.2xlarge` (one L40S, 8 vCPUs, 64 GiB). Two arms of FLUX 3 Image Klein do not fit in the 48 GB of one L40S, even with `--release-memory`: a test or a calibration there runs out of GPU memory in the VAE decode of a 1024x1024 case. On an L40S, run only the checks with one arm: setup, originals, the smoke test and the warm session check. Tests need a GPU of 80 GB or more, such as the H100 of a `p5.4xlarge`.
 
 ## Launch
 
@@ -34,6 +35,7 @@ End each step with `aws ec2 terminate-instances --region $REGION --instance-ids 
 ```
 ssh ubuntu@<address>
 nvidia-smi                                                 # the GPUs, and driver 580 or newer
+sudo apt-get update && sudo apt-get install -y bubblewrap socat   # Claude Code's sandbox
 curl -LsSf https://astral.sh/uv/install.sh | sh && . ~/.local/bin/env
 git clone https://github.com/lucasliao0403/sinter && cd sinter && uv sync
 chmod o+x ~                                                # the user nobody runs .venv's Python
@@ -52,6 +54,8 @@ Ubuntu makes a home folder that other users cannot enter (mode 750). The fake ta
 The store is `/var/tmp/sinter/store`. To use a store on S3 instead, such as one that has the hidden cases and the B200 originals already, put `HARNESS_STORE=s3://<bucket>/<prefix>` and the AWS keys in `.env`, and skip `make_cases`.
 
 ## Check step 1: one L40S
+
+Checks 4, 5 and 7 run two arms, which do not fit on an L40S (see above). Run them on a `p5.4xlarge` (step 1b) and the rest on the L40S.
 
 1. No command prints a `WARNING` about isolation.
 2. `sinter setup` ends with the GPU Python and the weights. Its warnings name the commands of the kernel tools that failed on Ubuntu (Nsight Compute and CUTLASS come from Debian commands in `runtime.json`): note which.
