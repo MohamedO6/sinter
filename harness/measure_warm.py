@@ -18,9 +18,11 @@ kind of trial. It stores nothing.
 """
 
 import argparse
+import base64
 import json
 import shutil
 import statistics
+import sys
 import tempfile
 import time
 from pathlib import Path
@@ -173,10 +175,14 @@ class Trials:
                         "seconds": 900}
         self.rows: list[dict] = []
 
+    def script(self, script: str, *arguments: str, warm: bool = True) -> dict:
+        """The result of one script (``harness.gpu.scratch``)."""
+        return self.runner.scratch(self.request | {"script": f"scratch/{script}", "arguments": list(arguments),
+                                                   "warm": warm})[0]
+
     def run(self, kind: str, script: str, *arguments: str, warm: bool = True) -> dict:
         start = time.time()
-        result, _ = self.runner.scratch(self.request | {"script": f"scratch/{script}", "arguments": list(arguments),
-                                                        "warm": warm})
+        result = self.script(script, *arguments, warm=warm)
         row = {"kind": kind, "wall": round(time.time() - start, 2), "exit_code": result.get("exit_code"),
                "session": result.get("warm")}
         lines = result.get("stdout", "").strip().splitlines()
@@ -219,8 +225,13 @@ def main(argv: list[str] | None = None) -> list[dict]:
         trials = Trials(args.target, args.option, args.workload, args.store or store_uri(machine.default_store()),
                         Path(folder))
         try:
-            if args.list:
-                trials.run("list", "block.py", "--list")
+            if args.list:  # what the script printed, whole: one line per module
+                result = trials.script("block.py", "--list")
+                logs = result.get("logs", {})
+                sys.stdout.write(base64.b64decode(logs.get("stdout", "")).decode(errors="replace"))
+                if result.get("exit_code") != 0:
+                    sys.stderr.write(base64.b64decode(logs.get("stderr", "")).decode(errors="replace")
+                                     or result.get("harness_error", ""))
                 return trials.rows
             for _ in range(args.trials):
                 trials.run("block", "block.py", *([args.block] if args.block else []))
