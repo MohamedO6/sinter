@@ -62,6 +62,7 @@ On a GPU machine, `scratch --warm <script.py>` runs the script in the warm sessi
 - As root, the session runs as the user of the scripts, 65533, in a network of its own where the machine allows one, as an arm does. It gets the practice originals only. Between scripts every process of that user is stopped, so nothing of the session runs while a test does.
 - Any other GPU run (a test, a checkpoint, a profile, a script without `--warm`) sets the session aside first, to free the GPU: where the harness runs as root and `cuda-checkpoint` is on the path, it moves the session's GPU state to host memory and back after; else it ends the session. A script that reaches its time limit, ends the process or leaves a CUDA error ends it too. The next warm script starts a new session, from a CRIU snapshot taken after the first script of the session where the machine has CRIU (`harness/gpu/snapshot.py`), and else anew; its answer says which.
 - On Modal, where each script has a sandbox of its own, `scratch --warm` refuses. `python -m harness.measure_warm` times the warm session on a GPU machine ([AWS](aws.md#warm-session-check-one-l40s)).
+- The store keeps the result of each script under `scratch/<target>/<id>/result.json`. `sinter report` gives the median time of the cold and of the warm scripts of a campaign, and of the warm scripts that ran in a running session apart from those that started one.
 
 ## Projects
 
