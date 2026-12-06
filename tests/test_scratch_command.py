@@ -127,6 +127,13 @@ def test_a_warm_script_finds_what_the_warm_script_before_it_set_up(campaign, tmp
         "import numpy as np\nfrom harness.gpu import bench\nbench.keep('w', lambda: np.zeros(2))[0] = 1.0\n")
     changed, _ = campaign.answer({"command": "scratch", "arguments": ["--warm", "scratch/change.py"]})
     assert "which the session dropped: w." in changed and campaign.state["scratch_runs"] == 4
+    campaign.backup()
+    lines = campaign_report.text(campaign_report.load(campaign.store, "fake-1")).split("\n\n")[4].splitlines()
+    assert lines[0].startswith("SCRATCH  4 runs") and len(lines) == 5
+    assert lines[1].startswith("         1 cold, median ") and lines[1].endswith(" s in the script")
+    assert lines[2].startswith("         3 warm, median ")
+    assert lines[3].startswith("            2 in a running session, median ")
+    assert lines[4].startswith("            1 started a session (1 new, 0 restored), median ")
 
 
 def test_a_warm_script_needs_a_gpu_machine(campaign, monkeypatch):

@@ -70,21 +70,24 @@ def belongs(state: dict, result: dict | None, record: dict | None) -> bool:
 
 
 def load(store, campaign_id: str) -> dict:
-    """The state, the session outcomes and the runs of one campaign. The reads run in parallel threads."""
+    """The state, the session outcomes, the runs and the stored results of the scratch scripts of one campaign. The
+    reads run in parallel threads."""
     state = json.loads(store.get(f"campaigns/{campaign_id}/state.json"))
     target, read = state["target"], lambda key: json.loads(store.get(key))
     with ThreadPoolExecutor(THREADS) as pool:
-        listed = list(pool.map(store.keys, [f"campaigns/{campaign_id}/sessions/", "spend/",
+        listed = list(pool.map(store.keys, [f"campaigns/{campaign_id}/sessions/", "spend/", f"scratch/{target}/",
                                             *(f"{prefix}/{target}/" for prefix in RUNS)]))
         sessions = [key for key in listed[0] if re.fullmatch(r".*/\d+\.json", key)]
         since = time.strftime("%Y%m%d-%H%M%S", time.gmtime(state["created"]))  # spend keys are in UTC
         spent = [key for key in listed[1] if key.split("/")[-1] >= since]
-        files = [key for keys in listed[2:] for key in keys
+        scripts = [key for key in listed[2] if key.count("/") == 3 and key.endswith("/result.json")]
+        files = [key for keys in listed[3:] for key in keys
                  if key.count("/") == 3 and key.endswith(("/result.json", "/record.json"))]
         outcome_of = backends.get().outcome_of
         outcomes = list(pool.map(lambda key: outcome_of(store.get(key).decode(errors="replace")), sessions))
         entries = list(pool.map(read, spent))
         found = dict(zip(files, pool.map(read, files)))
+        scratch = [result for result in pool.map(read, scripts) if result.get("campaign") == campaign_id]
     by_out = {}
     for entry in entries:
         for out in entry["what"]:
@@ -97,7 +100,7 @@ def load(store, campaign_id: str) -> dict:
             paid = by_out.get(out) or {"seconds": result["seconds"] if result else 0.0, "dollars": 0.0}
             (runs if saved(state, result, record) else unsaved).append(
                 {"where": out.split("/")[0], "id": out.rsplit("/", 1)[1], "result": result, "record": record, **paid})
-    return {"state": state, "sessions": outcomes, "runs": runs, "unsaved": unsaved}
+    return {"state": state, "sessions": outcomes, "runs": runs, "unsaved": unsaved, "scratch": scratch}
 
 
 def percent(value: float) -> str:
@@ -213,10 +216,34 @@ def looks_of(result: dict | None) -> list[dict]:
     return ((result or {}).get("arms") or {}).get("candidate", {}).get("looks") or []
 
 
-def scratch_lines(state: dict) -> list[str]:
-    """The agent's scripts on the GPU. Their time is that of their sandbox, with its start and its idle time."""
-    return [f"SCRATCH  {state.get('scratch_runs', 0)} runs, {state.get('scratch_seconds', 0.0):.0f} s of GPU, "
-            f"${state.get('scratch_dollars', 0.0):.2f}"]
+def medians(scripts: list[dict]) -> str:
+    """The median wall time of ``scripts``, from the start of their run to its answer, and the median time in the
+    script itself: the rest is the start of its process or session."""
+    own = [script["seconds"] for script in scripts if "seconds" in script]
+    return (f"median {np.median([script['paid_seconds'] for script in scripts]):.1f} s"
+            + (f", {np.median(own):.1f} s in the script" if own else ""))
+
+
+def scratch_lines(state: dict, scripts: list[dict]) -> list[str]:
+    """The agent's scripts on the GPU. Their GPU time is that of their sandbox, with its start and its idle time. A
+    warm script runs in a session that is running, or starts one: new, or restored from its snapshot."""
+    lines = [f"SCRATCH  {state.get('scratch_runs', 0)} runs, {state.get('scratch_seconds', 0.0):.0f} s of GPU, "
+             f"${state.get('scratch_dollars', 0.0):.2f}"]
+    cold = [script for script in scripts if not script.get("warm")]
+    warm = [script for script in scripts if script.get("warm")]
+    if cold:
+        lines.append(f"         {len(cold)} cold, {medians(cold)}")
+    if warm:
+        running = [script for script in warm if not script["warm"]["new"]]
+        started = [script for script in warm if script["warm"]["new"]]
+        restored = sum(bool(script["warm"].get("restored")) for script in started)
+        lines.append(f"         {len(warm)} warm, {medians(warm)}")
+        if running:
+            lines.append(f"            {len(running)} in a running session, {medians(running)}")
+        if started:
+            lines.append(f"            {len(started)} started a session ({len(started) - restored} new, {restored} "
+                         f"restored), {medians(started)}")
+    return lines
 
 
 def rejected_lines(records: list[dict]) -> list[str]:
@@ -330,7 +357,8 @@ def text(loaded: dict, other: dict | None = None) -> str:
     state, runs = loaded["state"], loaded["runs"]
     records = [run["record"] for run in runs if run["record"]]
     sections = [head(state), *([unsaved_lines(state, loaded["unsaved"])] if loaded.get("unsaved") else []),
-                result_lines(state, records), iteration_lines(state, runs), test_lines(runs), scratch_lines(state),
+                result_lines(state, records), iteration_lines(state, runs), test_lines(runs),
+                scratch_lines(state, loaded["scratch"]),
                 rejected_lines(records), long_lines(state), kept_lines(records),
                 problem_lines(loaded["sessions"], runs)]
     if other is not None:

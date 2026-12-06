@@ -211,3 +211,17 @@ def test_the_report_counts_the_tests_that_timed_more_while_undecided():
     assert report.test_lines(runs)[-1] == "         1 pooled their runs with earlier tests of the same files"
     assert report.test_lines(runs)[-2] == ("         2 timed more while undecided, 170 s more on average and 240 s "
                                            "at most; then 1 kept, 1 out of reach")
+
+
+def test_the_scratch_section_splits_warm_scripts_by_how_their_session_started():
+    state = {"scratch_runs": 6, "scratch_seconds": 120.0, "scratch_dollars": 0.5}
+    warm = lambda paid, new, restored=False: {"paid_seconds": paid, "seconds": paid - 1,
+                                              "warm": {"new": new, "restored": restored, "ended": None}}
+    scripts = [warm(30.0, True), warm(12.0, True, True), warm(3.0, False), warm(5.0, False),
+               {"paid_seconds": 40.0, "seconds": 20.0}, {"paid_seconds": 2.0, "harness_error": "lost"}]
+    assert report.scratch_lines(state, scripts) == [
+        "SCRATCH  6 runs, 120 s of GPU, $0.50", "         2 cold, median 21.0 s, 20.0 s in the script",
+        "         4 warm, median 8.5 s, 7.5 s in the script",
+        "            2 in a running session, median 4.0 s, 3.0 s in the script",
+        "            2 started a session (1 new, 1 restored), median 21.0 s, 20.0 s in the script"]
+    assert report.scratch_lines(state, []) == ["SCRATCH  6 runs, 120 s of GPU, $0.50"]
