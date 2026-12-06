@@ -47,13 +47,23 @@ def test_a_value_that_changed_in_place_is_dropped():
 
 
 def test_a_fingerprint_sees_a_change_of_one_byte_and_two_values_that_swap():
-    array = np.arange(1000, dtype=np.int16)
+    array = np.arange(1001, dtype=np.int16)  # 2002 bytes: 250 words and 2 bytes after them
     swapped = array.copy()
     swapped[[3, 7]] = swapped[[7, 3]]
-    one = array.copy()
+    one, last = array.copy(), array.copy()
     one.view(np.uint8)[11] ^= 1
-    prints = {held.fingerprint(value) for value in (array, swapped, one, array.astype(np.int32))}
-    assert len(prints) == 4 and held.fingerprint(array.copy()) == held.fingerprint(array)
+    last.view(np.uint8)[-1] ^= 1
+    prints = {held.fingerprint(value) for value in (array, swapped, one, last, array.astype(np.int32))}
+    assert len(prints) == 5 and held.fingerprint(array.copy()) == held.fingerprint(array)
+
+
+def test_a_tensor_has_the_sums_of_the_array_of_its_bytes(monkeypatch):
+    torch = pytest.importorskip("torch")
+    monkeypatch.setattr(held, "CHUNK", 3)  # several parts, and a last one that is shorter
+    array = np.random.default_rng(0).integers(-2**15, 2**15, 1003, dtype=np.int16)
+    tensor = torch.from_numpy(array)
+    assert held.tensor_sums(torch, tensor) == held.array_sums(array)
+    assert held.tensor_sums(torch, tensor[1:]) == held.array_sums(array[1:])  # a view that starts in a word
 
 
 def test_a_loader_reads_the_weights_under_the_weights_folder_once(tmp_path, monkeypatch):
