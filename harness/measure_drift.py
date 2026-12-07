@@ -71,6 +71,7 @@ def main(argv: list[str] | None = None) -> dict:
         trials = Trials(args.target, args.option, args.workload, args.store or store_uri(machine.default_store()), Path(folder))
         (Path(folder) / "code" / "scratch" / "drift.py").write_text(DRIFT)
         trials.request["seconds"] = int(args.minutes * 60) + 1800
+        trials.runner.timeout_s = trials.request["seconds"]  # the runner's own limit is 30 minutes
         try:
             result = trials.script("drift.py", str(args.minutes), warm=False)
         finally:
