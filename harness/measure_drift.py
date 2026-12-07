@@ -29,8 +29,8 @@ from harness.gpu.evaluate import run_case
 minutes = float(sys.argv[1])
 code = bench.load()
 cases = bench.cases()
-middle = sorted(cases, key=lambda case: case.width * case.height)
-chosen = [middle[0], middle[len(middle) // 2], middle[-1]]
+by_size = sorted(cases, key=lambda case: case.size)
+chosen = [by_size[0], by_size[len(by_size) // 2], by_size[-1]]
 for case in chosen:
     bench.warm(code, case)
 runs = {case.id: [] for case in chosen}
@@ -40,7 +40,7 @@ while time.perf_counter() - began < minutes * 60:
         made = run_case(code, case, bench.job())
         runs[case.id].append([round(time.perf_counter() - began, 2), made["seconds"]])
 with open(os.path.join(os.environ["SCRATCH_OUT"], "drift.json"), "w") as out:
-    json.dump({"cases": {case.id: [case.width, case.height] for case in chosen}, "runs": runs}, out)
+    json.dump({"cases": {case.id: case.label for case in chosen}, "runs": runs}, out)
 print(json.dumps({"runs": sum(map(len, runs.values()))}))
 '''
 
@@ -80,8 +80,7 @@ def main(argv: list[str] | None = None) -> dict:
     raw = json.loads(base64.b64decode(result["files"]["drift.json"]))
     found = summary(raw["runs"], args.minutes, args.windows)
     for case, row in found.items():
-        width, height = raw["cases"][case]
-        print(f"{case} ({width}x{height}), {row['runs']} runs: medians {row['medians']} s, "
+        print(f"{case} ({raw['cases'][case]}), {row['runs']} runs: medians {row['medians']} s, "
               f"drift from the first window {row['drift_percent']} %")
     largest = max(abs(value) for row in found.values() for value in row["drift_percent"])
     print(json.dumps({"largest_drift_percent": largest, "cases": found}))
