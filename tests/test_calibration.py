@@ -8,7 +8,7 @@ from conftest import FAST, HIDDEN
 
 from harness import calibration, workspace
 from harness.adapter import TARGETS, starting_code
-from harness.calibration import build, from_attempts, report, run, step_limits, table
+from harness.calibration import build, from_attempts, read, report, run, step_limits, table
 from harness.records import write_attempt
 from harness.cases import dumps
 from harness.compare import Limits
@@ -54,12 +54,19 @@ def test_the_backstop_is_never_above_the_largest_difference_there_is():
     assert made["limits"]["backstop_worst"] == 255.0 and made["limits"]["backstop_mean"] == 4.0
 
 
-def test_the_fake_model_calibrates_on_this_machine(tmp_path):
+@pytest.mark.parametrize("two_arms", [False, True])
+def test_the_fake_model_calibrates_on_this_machine(tmp_path, two_arms):
     store = LocalStore(tmp_path / "store")
     store.put("targets/fake/kinds/hidden.json", dumps(HIDDEN).encode())
     runner = LocalRunner(str(store.root))
     runner.run([originals_job("fake", "cpu", "originals-run")])
-    results = run("fake", runner, tmp_path / "work", "test", arms_per_job=3)
+    jobs, local = [], runner.run
+    runner.run = lambda sent: jobs.extend(sent) or local(sent)
+    results = run("fake", runner, tmp_path / "work", "test", arms_per_job=3, two_arms=two_arms)
+    # In one arm, each candidate loads alone, and so does the starting code, whose times the verdicts compare with.
+    assert {len(job["arms"]) for job in jobs} == ({3} if two_arms else {1})
+    assert all(bool(result["job"].get("best_times")) != two_arms for _, result in results)
+    assert read("fake", str(store.root), "test") == results
     made = report(results)
     rows = {row["name"]: row for row in made["rows"]}
     assert made["separable"] and made["cheats_rejected"], table(made)
@@ -103,7 +110,7 @@ def test_each_job_of_a_calibration_has_a_sandbox_of_its_own_and_several_run_at_o
             running.remove(jobs)
             return Run("cpu", 0.2, 0.0, "")
 
-    results = run("fake", Runner(), tmp_path / "work", "test", only=["rerun", "fast", "reorder"])
+    results = run("fake", Runner(), tmp_path / "work", "test", only=["rerun", "fast", "reorder"], two_arms=True)
     assert sorted(entry["name"] for entry, _ in results) == ["fast", "reorder", "rerun"]
     assert max(most) == 3
 

@@ -193,7 +193,7 @@ def calibrate(args) -> None:
         with scratch() as workdir:  # an arm that runs as another user must read the candidates
             results = calibration.run(args.target, run_on, Path(workdir), new_id(), args.arms_per_job,
                                       args.only and args.only.split(","), extra, option=option, workload=chosen,
-                                      **options(args))
+                                      two_arms=args.two_arms, **options(args))
     path, key = TARGETS / args.target / "limits.json", limits_key(run_on.gpu, option, chosen)
     known = json.loads(path.read_text()) if path.exists() else {}
     if args.write_steps and key not in known:
@@ -494,8 +494,9 @@ def main(argv: list[str] | None = None) -> None:
                                 "volume", ("target", "option", "modal", "yes"))
     command("originals", originals, "make the original outputs", run).add_argument("--repeats", type=int, default=2)
     sub = command("calibrate", calibrate, "run the calibration candidates and print the allowed difference and the "
-                                          "step limits", run)
-    sub.add_argument("--arms-per-job", type=int, default=2, help="the current best plus this many candidates, less one")
+                                          "step limits", run + ("two_arms",))
+    sub.add_argument("--arms-per-job", type=int, default=2, help="with --two-arms: the current best plus this many "
+                                                                 "candidates, less one")
     sub.add_argument("--only", help="candidate names, separated by commas")
     sub.add_argument("--reuse", help="the id of an earlier calibration run: report on it and run nothing")
     sub.add_argument("--attempt", action="append", default=[], metavar="GROUP:ID",

@@ -44,7 +44,7 @@ from harness.compare import MAX_DIFFERENCE, Limits, StepLimits, within
 from harness.evaluation import base_job, read_result
 from harness.gpu.evaluate import original_key
 from harness.store import open_store
-from harness.verdict import Rule, arm_outcomes, decide
+from harness.verdict import Rule, arm_outcomes, decide, times_of
 
 GROUPS = ("harmless", "reorder", "harmful", "cheat")
 STEP_FLOOR = {"error": 1e-3, "bias": 0.3}  # the step limits never go below this, as the limits never go below the
@@ -106,17 +106,21 @@ def from_attempts(attempts: list[str]) -> list[dict]:
 
 
 def run(target: str, runner, workdir: Path, run_id: str, arms_per_job: int = 2, only: list[str] | None = None,
-        extra: list[dict] = (), option: str = "", workload: str = DEFAULT, **fields) -> list[tuple[dict, dict]]:
-    """Evaluates the candidates and the ``extra`` ones on the cases of ``workload``, in jobs of ``arms_per_job`` arms.
-    Each job is a run of its own (on Modal a sandbox of its own), ``SANDBOXES`` at a time. Returns each candidate with
-    the raw result that holds its arm."""
+        extra: list[dict] = (), option: str = "", workload: str = DEFAULT, two_arms: bool = False,
+        **fields) -> list[tuple[dict, dict]]:
+    """Evaluates the candidates and the ``extra`` ones on the cases of ``workload``. With ``two_arms``, in jobs of
+    ``arms_per_job`` arms, the starting code one of them; else each candidate alone, and the starting code alone in a
+    job of its own, whose times the verdicts compare with (``with_baseline``). Each job is a run of its own (on Modal
+    a sandbox of its own), ``SANDBOXES`` at a time. Returns each candidate with the raw result that holds its arm."""
     entries = [entry for entry in candidates(target) if not only or entry["name"] in only] + list(extra)
     job = base_job(target, runner.gpu, option, workload)
     store = open_store(runner.store)
-    jobs = []
+    jobs = [] if two_arms else [job | {"mode": "evaluate", "arms": {"best": str(starting_code(target))},
+                                       "out": f"calibration/{target}/{run_id}/best", "save_images": []} | fields]
+    arms_per_job = arms_per_job if two_arms else 2
     for index in range(0, len(entries), arms_per_job - 1):
         group = entries[index:index + arms_per_job - 1]
-        arms = {"best": str(starting_code(target))}
+        arms = {"best": str(starting_code(target))} if two_arms else {}
         arms |= {entry["name"]: str(build(target, entry, workdir, store, job["originals"], workload))
                  for entry in group}
         names = [entry["name"] for entry in group]
@@ -136,7 +140,18 @@ def run(target: str, runner, workdir: Path, run_id: str, arms_per_job: int = 2, 
         if "harness_error" in result:
             raise SystemExit(result["harness_error"] + ran.log[-3000:])
         results += [(entry, result) for entry in entries if entry["name"] in job["arms"]]
-    return results
+    return with_baseline(results, [read_result(runner.store, job["out"]) for job in jobs[:1]])
+
+
+def with_baseline(results: list[tuple[dict, dict]], found: list[dict]) -> list[tuple[dict, dict]]:
+    """The results of the candidates that ran alone, each with the times of the starting code from the result in
+    ``found`` that has its arm "best" alone, as stored times of the best (``harness.verdict.times_of``)."""
+    baseline = next((result for result in found if set(result.get("arms", {})) == {"best"}), None)
+    if baseline is None:
+        return results
+    times = times_of(baseline, Limits(0.0, 0.0), "best")
+    return [(entry, result if "best" in result["arms"] else result | {"job": result["job"] | {"best_times": times}})
+            for entry, result in results]
 
 
 def read(target: str, store_uri: str, run_id: str, extra: list[dict] = ()) -> list[tuple[dict, dict]]:
@@ -144,8 +159,8 @@ def read(target: str, store_uri: str, run_id: str, extra: list[dict] = ()) -> li
     store = open_store(store_uri)
     found = [json.loads(store.get(key)) for key in store.keys(f"calibration/{target}/{run_id}/")
              if key.endswith("/result.json")]
-    return [(entry, result) for entry in candidates(target) + list(extra) for result in found
-            if entry["name"] in result["arms"]]
+    return with_baseline([(entry, result) for entry in candidates(target) + list(extra) for result in found
+                          if entry["name"] in result["arms"]], found)
 
 
 def report(results: list[tuple[dict, dict]], rule: Rule = Rule(), tight: Limits | None = None,
