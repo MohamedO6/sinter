@@ -24,13 +24,14 @@ from harness import agent, backends, kb, strategy, workspace
 from harness.adapter import load_target
 from harness.workload import DEFAULT, check, practice_cases
 from harness.briefing import FILE as BRIEFING, briefing, strategy_briefing
-from harness.config import (AGENT_MODEL, GRACE_S, ITERATION_S, PROJECT_MISSES, QUICK_REPEATS, SCRATCH_SECONDS,
-                            STEPS_PER_PROJECT, STRATEGY_EVERY, TIMED_PASSES)
-from harness.evaluation import base_job, evaluation_job, limits, read_result
+from harness.config import (AGENT_MODEL, GRACE_S, ITERATION_S, PROJECT_MISSES, QUICK_REPEATS, ROUNDS,
+                            SCRATCH_SECONDS, STEPS_PER_PROJECT, STRATEGY_EVERY, TIMED_PASSES)
+from harness.evaluation import alternated, base_job, evaluation_job, limits, read_result, times_key
 from harness.profiler import comparison, kinds_table, profile_job, read_profiles, read_test_profiles, summary
 from harness.records import attempts, new_id, record_spend, write_attempt
 from harness.store import open_store
-from harness.verdict import Rule, decide, hidden_report, kind_table, measured, memory, practice_report
+from harness.verdict import (Rule, decide, hidden_report, kind_table, measured, memory, practice_report,
+                             stored_times, times_of)
 
 RETRY_S = 600  # the wait after a session that failed before it ran a test, for example at a usage limit
 ENDING = ("{why}, so the campaign is ending and this command runs nothing. Write your handoff with "
@@ -89,21 +90,34 @@ def single_steps(row: dict, limits) -> str:
     return line + (f"\n      the checks failed: {found['error'][-1500:]}" if "error" in found else "")
 
 
-def timings_text(speed: dict, looks: list[dict], rule: Rule) -> str:
-    """How many times the test timed each hidden prompt, and what each look at the gain found."""
+def timings_text(speed: dict, looks: list[dict], rule: Rule, one_arm: bool = False) -> str:
+    """How many times the test timed each hidden prompt, and what each look at the gain found. ``one_arm``: the test
+    timed your commit alone, against stored times of the best."""
     low, high = speed["timings"]
-    text = f"Each hidden prompt ran {low if low == high else f'{low} to {high}'} times in each arm."
+    arms, fresh = (" of your commit", "your commit again in a fresh process") if one_arm else (
+        " in each arm", "both arms again in a fresh pair of processes")
+    text = f"Each hidden prompt ran {low if low == high else f'{low} to {high}'} times{arms}."
     if looks:
         text += " The looks at the gain: " + "; ".join(
-            f"look {look['look']} after {look['timings']} timings in each arm"
-            + (f" and a second pair of processes, {look['extra_seconds']:.0f} s more" if look["extra_seconds"] else "")
+            f"look {look['look']} after {look['timings']} timings{arms}"
+            + (f" and a fresh process, {look['extra_seconds']:.0f} s more" if look["extra_seconds"] else "")
             + f": {look['improvement']:.2%} ± {look['uncertainty']:.2%}, needed {look['needed']:.2%}, "
             + look["outcome"]
             for look in looks) + "."
     return text + (f" A test looks at the gain after {TIMED_PASSES} timings of every kind. While the gain is neither "
-                   "kept nor out of reach, it loads both arms again in a fresh pair of processes, times the kinds "
-                   "there, most those whose timings spread most for the time of one run, for at most "
-                   f"{rule.extra_seconds:.0f} s with the load, and looks again: {rule.looks} looks at most.")
+                   f"kept nor out of reach, it loads {fresh}, times the kinds there, most those whose timings spread "
+                   f"most for the time of one run, for at most {rule.extra_seconds:.0f} s with the load, and looks "
+                   f"again: {rule.looks} looks at most.")
+
+
+def mode_text(one_arm: bool, rule: Rule) -> str:
+    """Which arms a test loads, for the agent."""
+    if not one_arm:
+        return ("This test loaded your commit and the current best side by side and timed them in turns (two arms, "
+                "the campaign's --two-arms option).")
+    return ("This test loaded your commit alone and compared its times with stored times of the current best on this "
+            "GPU (one arm, the default). The times of the best were measured earlier, so the uncertainty of the gain "
+            f"includes an allowance of {rule.drift:.1%} for a drift of the machine.")
 
 
 def handoff_text(entry: dict) -> str:
@@ -143,14 +157,18 @@ class Campaign:
         self.stop_seen = None  # when this process found a stop request in the store
         self.stop_id = None  # and the id of that request
         self.stop_looked = 0.0  # when it last looked
+        # In one arm: the stored times of the best that tests compare with, measured in this process, with "key", their
+        # store key, and "commit", the best they time. A campaign that continues in a new process measures them again.
+        self.times = None
 
     @classmethod
     def create(cls, folder: Path, target: str, runner, caps: dict, message: str = "",
                host: str = "laptop", start: str = "", option: str = "", workload: str = DEFAULT,
-               release_memory: bool = False) -> "Campaign":
+               release_memory: bool = False, two_arms: bool = False) -> "Campaign":
         """``start`` holds patches to the starting code. With them, the first best is the code that they give. With
-        ``release_memory``, every GPU run of the campaign returns cached GPU memory after each output, for a GPU that
-        is too small for two arms."""
+        ``release_memory``, every GPU run of the campaign returns cached GPU memory after each output. With
+        ``two_arms``, a test loads the best and the candidate side by side and times them in turns; else it loads the
+        candidate alone and compares its times with stored times of the best."""
         check(target, workload)
         folder.mkdir(parents=True)
         base = workspace.create(folder / "workspace", target)
@@ -162,7 +180,7 @@ class Campaign:
                  "message": message, "seconds": 0.0, "stopped": None, "saved": None, "host": host,
                  "strategy_due": bool(start), "strategy_sessions": [], "strategies": [], "projects": []} \
             | ({"option": option} if option else {}) | ({"workload": workload} if workload != DEFAULT else {}) \
-            | ({"release_memory": True} if release_memory else {})
+            | ({"release_memory": True} if release_memory else {}) | ({"two_arms": True} if two_arms else {})
         (folder / "state.json").write_text(json.dumps(state, indent=1))
         return cls(folder, runner)
 
@@ -236,11 +254,17 @@ class Campaign:
                 self.lock.acquire()
             self.running -= 1
 
-    def paid(self, job: dict) -> dict:
-        """Runs one job and adds its cost to the campaign. The job names the campaign, so its result does too."""
+    @property
+    def one_arm(self) -> bool:
+        return not self.state.get("two_arms")
+
+    def paid(self, *jobs: dict) -> dict:
+        """Runs jobs in one run and adds its cost to the campaign. Each job names the campaign, so its result does
+        too."""
         with self.on_gpu():
             run = self.runner.run([job | {"campaign": self.state["id"]}
-                                   | ({"release_memory": True} if self.state.get("release_memory") else {})])
+                                   | ({"release_memory": True} if self.state.get("release_memory") else {})
+                                   for job in jobs])
         self.state["gpu_dollars"] += run.dollars
         self.state["run_dollars"] = run.dollars
         self.save()
@@ -252,8 +276,9 @@ class Campaign:
         return self.state["seconds"] + (time.time() - self.started if self.started else 0.0)
 
     def final_dollars(self) -> float:
-        """What the final measurement is expected to cost: the most that one test with a full stage has cost. Until a
-        test has run its full stage, a tenth of the GPU cap."""
+        """What the final measurement is expected to cost: the most that one test with a full stage has cost, in one
+        arm times the 2 ROUNDS loads of the final measurement. Until a test has run its full stage, a tenth of the GPU
+        cap."""
         known = self.state.get("final_dollars")
         return 0.1 * self.state["caps"]["gpu_dollars"] if known is None else known
 
@@ -321,11 +346,12 @@ class Campaign:
     # The agent's commands. Each returns the text that the agent sees, and an exit code.
 
     def evaluate(self, what: str, candidate: Path, work: Path, **fields) -> tuple[str, dict, dict]:
-        """Runs one evaluation."""
+        """Runs one evaluation: of the candidate alone against the stored times of the best in one arm."""
         out = f"{what}/{self.state['target']}/{new_id()}"
-        best = workspace.export(self.workspace, self.state["best"], work / "best")
+        best = None if self.one_arm else workspace.export(self.workspace, self.state["best"], work / "best")
+        times = {"best_times": self.times} if self.one_arm else {}
         run = self.paid(evaluation_job(self.state["target"], self.runner.gpu, out, best, candidate, self.option,
-                                       self.workload, **fields))
+                                       self.workload, **fields, **times))
         test = out.rsplit("/", 1)[1]
         self.evaluated = out
         self.notes.append(f"Test {test}. `.harness/bin/kb test {test}` shows this answer again.")
@@ -362,7 +388,8 @@ class Campaign:
         group = {case["id"]: case["group"] for case in result["cases"]}
         practice = lambda arm: [run for run in result["arms"].get(arm, {}).get("runs", [])
                                 if group[run["case"]] == "practice"]
-        used = memory(practice("best"), practice("candidate"), self.rule)
+        times = stored_times(result)
+        used = memory([times] if times else practice("best"), practice("candidate"), self.rule)
         if used["best_bytes"]:
             lines.append(f"Peak GPU memory on these {self.output}s: best {used['best_bytes'] / 2**30:.1f} GiB, yours "
                          f"{used['candidate_bytes'] / 2**30:.1f} GiB. Allowed over all kinds: "
@@ -375,15 +402,66 @@ class Campaign:
         return f"{text}\nRead this again with `.harness/bin/kb profile {out.rsplit('/', 1)[1]}`." if text else ""
 
     def quick_answer(self, out: str, result: dict) -> tuple[str, int]:
-        """What the agent sees of the practice cases of a test, with the profiles of the two arms."""
-        if "harness_error" in result or result["arms"]["best"]["status"] != "ok":
+        """What the agent sees of the practice cases of a test, with the profiles of the two arms, or in one arm with
+        the profile of the best from the start of the session."""
+        if "harness_error" in result or result["arms"].get("best", {"status": "ok"})["status"] != "ok":
             return "The harness failed. This is not a fault of your change. Try again.", 1
         arm = result["arms"]["candidate"]
         if arm["status"] != "ok" and arm["failed_in"] != "hidden":
             return self.failure(out, arm), 1
+        self.lend_profile(out, result)
         table = self.practice_table(result, f"Each practice prompt ran {QUICK_REPEATS} times. The time is the mean "
                                             "of the runs after the first.")
         return "\n\n".join(part for part in (table, self.profile_answer(out)) if part), 0
+
+    def lend_profile(self, out: str, result: dict) -> None:
+        """In one arm, the profile of the best's practice output of the profiled kind, from the start of the session,
+        goes with the test, so that its answer and `kb profile` set the candidate's profile next to it."""
+        profiled = f"{out}/profiles/candidate.json"
+        times = stored_times(result)
+        if times is None or not self.store.exists(profiled) or self.state.get("profile_commit") != times["commit"]:
+            return
+        kind = json.loads(self.store.get(profiled)).get("kind")
+        if profile := self.profiles().get(str(kind)):
+            self.store.put(f"{out}/profiles/best.json", json.dumps(profile | {"stored": self.state["profile"]},
+                                                                   indent=1).encode())
+
+    def timed_best(self) -> str | None:
+        """In one arm, makes sure that the stored times of the current best were measured in this process. Returns
+        the answer of a test that cannot run without them."""
+        if not self.one_arm or (self.times or {}).get("commit") == self.state["best"]:
+            return None
+        try:
+            self.measure_best()
+            return None
+        except Exception as error:
+            print(f"could not time the best: {error!r}", flush=True)
+            return (f"The harness could not time the current best, which a test compares with: {error}. This is not a "
+                    "fault of your change. Try again.")
+
+    def measure_best(self) -> None:
+        """In one arm: times the best alone, as a test times a candidate, and stores its times for the tests to
+        compare with."""
+        out, commit = f"baselines/{self.state['target']}/{new_id()}", self.state["best"]
+        with scratch() as work:
+            best = workspace.export(self.workspace, commit, Path(work) / "best")
+            job = evaluation_job(self.state["target"], self.runner.gpu, out, None, best, self.option, self.workload,
+                                 practice_repeats=QUICK_REPEATS, passes=TIMED_PASSES, save_images=[],
+                                 caches={"best": self.caches()["best"]})
+            job["arms"] = {"best": job["arms"]["candidate"]}
+            self.paid(job)
+            result = read_result(self.runner.store, out)
+            if "harness_error" in result or result["arms"]["best"]["status"] != "ok":
+                why = result.get("harness_error") or result["arms"]["best"]["error"]
+                raise RuntimeError(f"its run {out} failed: {str(why)[-2000:]}")
+            self.keep_times(times_of(result, self.limits, "best"), job, best, out, commit)
+
+    def keep_times(self, times: dict, job: dict, code: Path, source: str, commit: str) -> None:
+        """Stores ``times`` as those of the best, ``commit``, whose code is in ``code``."""
+        key = times_key(job, code, source.rsplit("/", 1)[1])
+        made = times | {"commit": commit, "campaign": self.state["id"], "source": source, "created": time.time()}
+        self.store.put(key, json.dumps(made, indent=1).encode())
+        self.times = made | {"key": key}
 
     def record(self, attempt: str, commit: str, verdict: str, reasons: list[str], decision: dict, run: dict,
                hypothesis: str | None = None, parent: str | None = None, **fields) -> dict:
@@ -596,6 +674,8 @@ class Campaign:
                         {}, {"seconds": 0.0, "dollars": 0.0}, what)
             return (f"The checkpoint is stored, with no change of the code and no test: step {self.chain['step']} of "
                     f"{STEPS_PER_PROJECT} of project {project['name']!r}."), 0
+        if why := self.timed_best():
+            return why, 1
         self.tests += 1
         with scratch() as work:
             candidate = workspace.export(self.workspace, commit, Path(work) / "candidate")
@@ -732,8 +812,11 @@ class Campaign:
             return "Nothing to test. The files are the same as the current best.", 1
         # The earlier tests of the same files against the same best: their runs pool with this test's, and their
         # looks count, so that a repeat adds runs and is no new draw.
+        if why := self.timed_best():
+            return why, 1
         parent, tree = self.state["best"], workspace.tree(self.workspace, commit)
-        key = f"{parent}:{tree}"
+        # In one arm, the tests of a series compare with the same stored times of the best.
+        key = f"{parent}:{tree}" + (f":{self.times['key']}" if self.one_arm else "")
         if key in self.testing:
             return ("A test of the same files against the same best is running. A test after it pools its runs with "
                     "that test's."), 1
@@ -749,6 +832,10 @@ class Campaign:
                                                  practice_repeats=QUICK_REPEATS, passes=TIMED_PASSES,
                                                  profile=kinds[0], caches=self.caches(), pooled=pooled,
                                                  first_look=series[-1]["look"] + 1 if series else 1, **self.checks())
+                decision = decide(result, self.limits, self.rule)
+                if decision["verdict"] == "kept" and self.state["best"] == parent and self.one_arm:
+                    # The runs of a kept test in one arm are the stored times of the new best.
+                    self.keep_times(times_of(result, self.limits, "candidate"), result["job"], candidate, out, commit)
         finally:
             self.testing.discard(key)
         quick, code = self.quick_answer(out, result)
@@ -756,7 +843,6 @@ class Campaign:
         if code or stopped.get("stage") == "quick":  # no verdict: the iteration goes on
             why = f"\nThe test ended after the quick stage: {stopped['why']}." if stopped else ""
             return f"{quick}{why}\nNo attempt is recorded. The files stay in this folder, committed.", 1
-        decision = decide(result, self.limits, self.rule)
         moved = self.state["best"] != parent  # another test was kept while this one ran
         if decision["verdict"] == "kept" and moved:
             decision |= {"verdict": "rejected", "reasons": [
@@ -776,7 +862,9 @@ class Campaign:
                         "each pair of processes counting the same, and the looks of the earlier tests count, so this "
                         f"test looked first at look {result['job']['first_look']}.")
         if "improvement" in speed:
-            self.state["final_dollars"] = max(run["dollars"], self.state.get("final_dollars") or 0.0)
+            # In one arm the final measurement loads each version alone ROUNDS times: 2 ROUNDS such runs.
+            final = run["dollars"] * (2 * ROUNDS if self.one_arm else 1)
+            self.state["final_dollars"] = max(final, self.state.get("final_dollars") or 0.0)
             if self.state["baseline_s"] is None:
                 self.state["baseline_s"] = self.state["best_s"] = speed["best_s"]
             if decision["verdict"] == "kept" and not moved:  # the gain of one host: two hosts' times do not compare
@@ -788,7 +876,8 @@ class Campaign:
             text.append(f"Hidden prompts: {self.output}s {passed}{rules}. Faster by "
                         f"{measured(speed)} on average over the {len(speed['kinds'])} kinds{shared}. The slowest "
                         f"kind is {speed['slowest_kind']}: {speed['slowest_change']:+.1%}.")
-            text.append(timings_text(speed, result["arms"]["candidate"].get("looks", []), self.rule))
+            text.append(timings_text(speed, result["arms"]["candidate"].get("looks", []), self.rule, self.one_arm))
+            text.append(mode_text(self.one_arm, self.rule))
             text.append("The hidden prompt of each kind:\n" + kind_table(speed["kinds"]))
         if result["arms"]["candidate"]["status"] != "ok":
             text.append(self.failure(out, result["arms"]["candidate"]))
@@ -816,8 +905,8 @@ class Campaign:
     def own_runs(self, test: str) -> list[dict]:
         """The runs of the hidden prompts of an earlier test, by kind, without the runs that it pooled."""
         result = read_result(self.runner.store, f"attempts/{self.state['target']}/{test}")
-        return [{key: row[key] for key in ("kind", "best_runs", "candidate_runs", "processes")}
-                for row in hidden_report(result, self.limits)]
+        return [{key: row[key] for key in ("kind", "best_runs", "candidate_runs", "processes", "best_processes")
+                 if key in row} for row in hidden_report(result, self.limits)]
 
     def run_script(self, arguments: list[str]) -> tuple[str, int]:
         """Runs one script of the workspace on the GPU: no evaluation, no attempt. Its GPU time is paid."""
@@ -1059,6 +1148,8 @@ class Campaign:
         started = self.started = time.time()  # the time of the iteration includes the profile of the best
         if self.state.get("profile_commit") != self.state["best"]:
             self.profile_best()
+        if not self.strategy:  # before the session, so that its first test does not wait for it
+            self.timed_best()
         self.write_profiles()
         records = [record for record in attempts(self.store, self.state["target"])
                    if (record.get("workload") or DEFAULT) == self.workload]  # the attempts of this workload only
@@ -1189,15 +1280,21 @@ class Campaign:
         return reason
 
     def finish(self, passes: int = TIMED_PASSES) -> dict | None:
-        """Measures the final best against the starting code once more, with the hidden cases run ``passes`` times."""
+        """Measures the final best against the starting code once more, with the hidden cases run ``passes`` times.
+        In one arm, each is loaded alone, in turns, ``ROUNDS`` times (``harness.evaluation.alternated``)."""
         if self.state["best"] == self.state["base"]:
             return None
         out = f"finals/{self.state['target']}/{new_id()}"
         with scratch() as work:
             base = workspace.export(self.workspace, self.state["base"], Path(work) / "best")
             best = workspace.export(self.workspace, self.state["best"], Path(work) / "candidate")
-            self.paid(evaluation_job(self.state["target"], self.runner.gpu, out, base, best, self.option, self.workload,
-                                     passes=passes, **self.checks()))
-        self.state["final"] = {"out": out, "decision": decide(read_result(self.runner.store, out), self.limits, self.rule)}
+            job = evaluation_job(self.state["target"], self.runner.gpu, out, base, best, self.option, self.workload,
+                                 passes=passes, **self.checks())
+            if self.one_arm:
+                result = alternated(lambda jobs: self.paid(*jobs), job, base, best, ROUNDS, self.runner.store)[0]
+            else:
+                self.paid(job)
+                result = read_result(self.runner.store, out)
+        self.state["final"] = {"out": out, "decision": decide(result, self.limits, self.rule)}
         self.backup()
         return self.state["final"]

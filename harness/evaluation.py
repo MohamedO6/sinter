@@ -37,10 +37,52 @@ def originals_job(target: str, gpu: str, out: str, option: str = "", workload: s
                                                       "arms": {"original": str(starting_code(target))}} | fields
 
 
-def evaluation_job(target: str, gpu: str, out: str, best: Path, candidate: Path, option: str = "",
+def evaluation_job(target: str, gpu: str, out: str, best: Path | None, candidate: Path, option: str = "",
                    workload: str = DEFAULT, **fields) -> dict:
-    arms = {"best": str(best), "candidate": str(candidate)}
+    """A job of the arms "best" and "candidate", or of "candidate" alone when ``best`` is None: a test in one arm,
+    whose ``best_times`` field holds the stored times of the best."""
+    arms = ({"best": str(best)} if best else {}) | {"candidate": str(candidate)}
     return base_job(target, gpu, option, workload) | {"mode": "evaluate", "arms": arms, "out": out} | fields
+
+
+def times_key(job: dict, code: Path, source: str) -> str:
+    """Where the stored times of one version of the code go (``harness.verdict.times_of``): by its target, GPU type,
+    workload, options and code hash, and the id of the run that measured them."""
+    return (f"times/{job['target']}/{gpu_type(job['gpu'])[0]}/{job.get('workload', DEFAULT)}/"
+            f"{job.get('option') or 'default'}/{code_hash(code)}/{source}.json")
+
+
+def alternated(run, job: dict, best: Path, candidate: Path, rounds: int, store_uri: str) -> tuple[dict, list]:
+    """Times ``best`` and ``candidate`` one arm at a time: ``rounds`` rounds of a fresh process of each, the best
+    first in odd rounds and the candidate first in even ones, so that a drift over time mostly cancels. ``run`` runs a
+    list of jobs; each round is one run, on one machine. Only the first round of the candidate runs ``checks`` and
+    saves images. The result at ``out`` holds the runs of both as the two arms of one job, each round a pair of
+    processes; each round's own result is under ``out/rounds/``. Returns that result and the runs of ``run``."""
+    out, store, runs, parts = job["out"], open_store(store_uri), [], {}
+    for index in range(1, rounds + 1):
+        order = [("best", best), ("candidate", candidate)][::1 if index % 2 else -1]
+        jobs = [job | {"arms": {name: str(code)}, "out": f"{out}/rounds/{index}/{name}"}
+                | ({} if (name, index) == ("candidate", 1) else {"checks": None, "save_images": []})
+                for name, code in order]
+        runs.append(run(jobs))
+        for (name, _), made in zip(order, jobs):
+            parts[name, index] = read_result(store_uri, made["out"])
+    first = parts["candidate", 1]
+    result = {"job": first["job"] | {"arms": {"best": str(best), "candidate": str(candidate)}, "out": out,
+                                     "rounds": rounds},
+              "cases": first.get("cases", []), "started": parts["best", 1]["started"],
+              "seconds": sum(part["seconds"] for part in parts.values()), "arms": {}}
+    errors = [part["harness_error"] for part in parts.values() if "harness_error" in part]
+    if errors:
+        result["harness_error"] = errors[0]
+    else:
+        for name in ("best", "candidate"):
+            arms = [parts[name, index]["arms"][name] for index in range(1, rounds + 1)]
+            failed = next((arm for arm in arms if arm["status"] != "ok"), arms[0])
+            result["arms"][name] = arms[0] | {key: failed[key] for key in ("status", "error", "failed_in")} | {
+                "runs": [run | {"process": index} for index, arm in enumerate(arms, 1) for run in arm["runs"]]}
+    store.put(f"{out}/result.json", json.dumps(result, indent=1).encode())
+    return result, runs
 
 
 def read_result(store_uri: str, out: str) -> dict:

@@ -36,7 +36,8 @@ def test_the_report_of_a_campaign_that_is_running(campaign, tmp_path):
     text = report.text(loaded)
     assert text == report.text(report.load(campaign.store, "fake-1"))  # the same text for the same store
     lines = text.splitlines()
-    assert lines[0] == "campaign fake-1" and lines[1].startswith("running; last saved ")
+    assert lines[0] == "campaign fake-1     tests in one arm, against stored times of the best"
+    assert lines[1].startswith("running; last saved ")
     assert lines[1].endswith("4 iterations, 0.0 hours") and lines[2] == "cost: GPU $0.00, agent $0.00"
     assert section(text, "RESULT") == ["RESULT   1 kept, 1 rejected, 2 unfinished, 0 checkpoint, 0 error",
                                       "final: not measured yet"]
@@ -50,7 +51,7 @@ def test_the_report_of_a_campaign_that_is_running(campaign, tmp_path):
     assert section(text, "REJECTED")[1] == "1 with a wrong output"
     (kept,) = section(text, "KEPT")[1:]
     kept_id = next(run["id"] for run in loaded["runs"] if run["record"] and run["record"]["verdict"] == "kept")
-    assert kept.startswith(kept_id) and kept.endswith("faster  compute each row once")
+    assert kept.startswith(kept_id) and kept.endswith("faster  one arm  compute each row once")
     assert section(text, "PROBLEMS") == ["PROBLEMS 0 sessions with an error, 0 harness errors"]
     # Every run of the campaign is found by the campaign that its job names: the first profile, the three tests and
     # the profile reused from the kept test, which is a copy and not a run.
@@ -194,10 +195,13 @@ def test_a_kept_change_shows_how_many_cases_rule_b_passed():
     kept = lambda rules: {"id": "a1", "verdict": "kept", "created": "1", "hypothesis": "reorder",
                           "decision": {"speed": {"improvement": 0.1}} | ({"rules": rules} if rules else {})}
     rules = {"practice": {"A": 0, "B": 1, "failed": 0}, "hidden": {"A": 1, "B": 2, "failed": 0}}
-    assert report.kept_lines([kept(rules)])[1].endswith("faster  rule B on 3 cases  reorder")
-    assert report.kept_lines([kept(None)])[1].endswith("faster  reorder")
+    assert report.kept_lines([kept(rules)])[1].endswith("faster  two arms  rule B on 3 cases  reorder")
+    assert report.kept_lines([kept(None)])[1].endswith("faster  two arms  reorder")
     in_project = kept(None) | {"project": "p1", "step": 3}
-    assert report.kept_lines([in_project])[1].endswith("faster  project step 3  reorder")
+    assert report.kept_lines([in_project])[1].endswith("faster  two arms  project step 3  reorder")
+    one_arm = kept(None)
+    one_arm["decision"]["one_arm"] = "stored"
+    assert report.kept_lines([one_arm])[1].endswith("faster  one arm  reorder")
 
 
 def test_the_report_counts_the_tests_that_timed_more_while_undecided():

@@ -18,14 +18,14 @@ from harness import calibration, cleanup, hosts, install, machine, report, smoke
 from harness.adapter import TARGETS, load_target, names, option_text, starting_code
 from harness.campaign import Campaign, pending_stop, scratch, stop_key
 from harness.compare import Limits
-from harness.config import CAMPAIGNS, load_env, store_uri
+from harness.config import CAMPAIGNS, ROUNDS, load_env, store_uri
 from harness.export import code_patches, export_branch
 from harness.gpu.arm import isolation_warning, unreadable, unreadable_message
-from harness.evaluation import evaluation_job, limits, limits_key, originals_job, read_result
+from harness.evaluation import alternated, evaluation_job, limits, limits_key, originals_job, read_result
 from harness.profiler import (kinds_table, load_profile_job, load_summary, profile_job, read_profile, read_profiles,
                               summary)
 from harness.records import attempts, new_id
-from harness.runners import LocalRunner, ModalRunner, confirm
+from harness.runners import LocalRunner, ModalRunner, Run, confirm
 from harness.store import open_store
 from harness.verdict import decide, hidden_report, kind_table
 from harness.workload import DEFAULT, check
@@ -168,9 +168,14 @@ def submit(args) -> None:
     option, chosen = target_option(args), workload(args)
     best, allowed = args.best or starting_code(args.target), limits(args.target, run_on.gpu, option, chosen)
     checks = {"checks": {"limits": asdict(allowed)}} if allowed.steps else {}
-    run = run_on.run([evaluation_job(args.target, run_on.gpu, out, best, args.candidate, option, chosen, **checks,
-                                     **options(args))])
-    result = read_result(run_on.store, out)
+    job = evaluation_job(args.target, run_on.gpu, out, best, args.candidate, option, chosen, **checks, **options(args))
+    if args.two_arms:
+        run = run_on.run([job])
+        result = read_result(run_on.store, out)
+    else:  # one version at a time, in turns
+        result, runs = alternated(run_on.run, job, best, args.candidate, ROUNDS, run_on.store)
+        run = Run(run_on.gpu, sum(made.seconds for made in runs), sum(made.dollars for made in runs),
+                  "\n".join(made.log for made in runs))
     report_run(run, result)
     print(json.dumps(decide(result, allowed), indent=2))
     if result.get("arms", {}).get("candidate", {}).get("status") == "ok":
@@ -188,7 +193,7 @@ def calibrate(args) -> None:
         with scratch() as workdir:  # an arm that runs as another user must read the candidates
             results = calibration.run(args.target, run_on, Path(workdir), new_id(), args.arms_per_job,
                                       args.only and args.only.split(","), extra, option=option, workload=chosen,
-                                      **options(args))
+                                      two_arms=args.two_arms, **options(args))
     path, key = TARGETS / args.target / "limits.json", limits_key(run_on.gpu, option, chosen)
     known = json.loads(path.read_text()) if path.exists() else {}
     if args.write_steps and key not in known:
@@ -335,7 +340,7 @@ def new_campaign(args, parent: Path) -> Campaign:
     paid(args, run_on.gpu, caps)
     return Campaign.create(parent / f"{args.target}-{new_id()}", args.target, run_on, caps,
                            message=args.message or "", host=args.host, start=start, option=target_option(args),
-                           workload=workload(args), release_memory=args.release_memory)
+                           workload=workload(args), release_memory=args.release_memory, two_arms=args.two_arms)
 
 
 def start_on_host(args) -> None:
@@ -385,6 +390,8 @@ def campaign(args) -> None:
             current.state["message"] = args.message
         if args.release_memory:
             current.state["release_memory"] = True
+        if args.two_arms:
+            current.state["two_arms"] = True
         current.save()
     print(f"campaign {current.state['id']} in {current.folder}", flush=True)
     reason = current.run(args.model, args.max_iterations)
@@ -464,8 +471,12 @@ def main(argv: list[str] | None = None) -> None:
         "groups": (["--groups"], {"help": "the case groups to run, separated by commas; the default is both"}),
         "release_memory": (["--release-memory"], {
             "action": "store_true",
-            "help": "return cached GPU memory after each output, for a GPU that is too small for two arms"}),
+            "help": "return cached GPU memory after each output, for a small GPU"}),
         "yes": (["--yes", "-y"], {"action": "store_true", "help": "start the paid Modal run without asking"}),
+        "two_arms": (["--two-arms"], {
+            "action": "store_true",
+            "help": "load the best and the candidate side by side and time them in turns; the default loads one "
+                    "version at a time, for a GPU that is too small for two. A campaign keeps it"}),
     }
     run = ("target", "gpu", "modal", "store", "option", "workload", "kinds", "groups", "release_memory", "yes")
 
@@ -483,8 +494,9 @@ def main(argv: list[str] | None = None) -> None:
                                 "volume", ("target", "option", "modal", "yes"))
     command("originals", originals, "make the original outputs", run).add_argument("--repeats", type=int, default=2)
     sub = command("calibrate", calibrate, "run the calibration candidates and print the allowed difference and the "
-                                          "step limits", run)
-    sub.add_argument("--arms-per-job", type=int, default=2, help="the current best plus this many candidates, less one")
+                                          "step limits", run + ("two_arms",))
+    sub.add_argument("--arms-per-job", type=int, default=2, help="with --two-arms: the current best plus this many "
+                                                                 "candidates, less one")
     sub.add_argument("--only", help="candidate names, separated by commas")
     sub.add_argument("--reuse", help="the id of an earlier calibration run: report on it and run nothing")
     sub.add_argument("--attempt", action="append", default=[], metavar="GROUP:ID",
@@ -496,11 +508,12 @@ def main(argv: list[str] | None = None) -> None:
     sub = command("profile", profile, "profile the starting code, or the folder given with --candidate", run)
     sub.add_argument("--candidate", type=folder, help="a folder of inference code")
     sub.add_argument("--load", action="store_true", help="profile the load of the model, and not an output")
-    sub = command("submit", submit, "evaluate one candidate and print the verdict", run)
+    sub = command("submit", submit, "evaluate one candidate and print the verdict", run + ("two_arms",))
     sub.add_argument("--candidate", required=True, type=folder, help="a folder of inference code")
     sub.add_argument("--best", type=folder, help="the folder of the current best; the default is the starting code")
     sub = command("campaign", campaign, "start a campaign of the agent, or continue one",
-                  ("target", "gpu", "modal", "store", "option", "workload", "release_memory", "yes"), target=False)
+                  ("target", "gpu", "modal", "store", "option", "workload", "release_memory", "two_arms", "yes"),
+                  target=False)
     sub.add_argument("--host", choices=list(hosts.HOSTS), default="laptop",
                      help="where the campaign loop and the agent run")
     sub.add_argument("--folder", type=folder, help="continue the campaign in this folder")
