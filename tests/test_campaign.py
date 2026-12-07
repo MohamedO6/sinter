@@ -16,6 +16,7 @@ from harness.campaign import STOPPING, Campaign, scratch, stop_key
 from harness.cases import dumps
 from harness.cli import main
 from harness.compare import Limits
+from harness.config import ROUNDS
 from harness.evaluation import originals_job
 from harness.export import code_patches, export_branch
 from harness.records import attempts
@@ -63,14 +64,16 @@ def test_a_good_change_is_kept_and_profiled(campaign, tmp_path):
     assert report["tested"].startswith(f"Test {test}. `.harness/bin/kb test {test}` shows this answer again.\n"
                                        "Verdict: kept.")
     assert "on average over the 3 kinds" in report["tested"]
-    assert "Each hidden prompt ran 3 times in each arm. The looks at the gain: look 1 after 9 timings in each arm: " \
+    assert "Each hidden prompt ran 3 times of your commit. The looks at the gain: look 1 after 9 timings of your " \
+           "commit: " \
            in report["tested"] and "While the gain is neither kept nor out of reach" in report["tested"]
     assert campaign.answer({"command": "kb", "arguments": ["test", test]})[0] + "\n" == report["tested"]
     assert report["tested"].strip().endswith("Verdict: kept. This commit is the current best, and the next test "
                                              "measures against it.")
     assert "The practice prompts of the quick stage:" in report["tested"]
     assert "Each practice prompt ran 3 times" in report["tested"]
-    assert "One profiled output of each arm: kind 1, 96x96" in report["tested"]
+    assert "One profiled output of your commit, next to the profile of the best from the start of the session: kind " \
+           "1, 96x96" in report["tested"]
     assert "stage step" in report["tested"] and "kb profile" in report["tested"]
     assert "No kind 9" in report["unknown"] and campaign.tests == 1
     assert "Nothing to test. The files are the same as the current best." in report["again"]
@@ -121,7 +124,8 @@ def kept_edit(campaign: Campaign, tmp_path, kind: str, lose_profile: bool = Fals
 
 
 def test_a_kept_change_keeps_its_cache_and_the_next_session_profiles_it_on_every_kind(campaign, tmp_path):
-    assert kept_edit(campaign, tmp_path, "2") == ["profile", "evaluate"]  # the one profile job is of the first best
+    # The one profile job is of the first best, and the first evaluation times it alone for the tests in one arm.
+    assert kept_edit(campaign, tmp_path, "2") == ["profile", "evaluate", "evaluate"]
     state, store = campaign.state, campaign.store
     assert state["profile_commit"] == state["base"] != state["best"]
     assert store.get(f"caches/fake-1/{state['best']}.tar") == store.get("caches/fake-1/iteration-1.tar")
@@ -218,20 +222,26 @@ def test_the_gpu_budget_stops_a_campaign(campaign):
     assert campaign.stop_reason() == "the GPU budget is used" and campaign.test([])[1] == 1
 
 
-def test_the_final_measurement_fits_in_the_gpu_cap(campaign, tmp_path):
-    local = campaign.runner.run
-    campaign.runner.run = lambda jobs: replace(local(jobs), dollars=3.0)  # every run costs $3 of the $10 cap
-    assert campaign.final_dollars() == 1.0  # a tenth of the cap, before any test has run its full stage
+@pytest.mark.parametrize("two_arms", [False, True])
+def test_the_final_measurement_fits_in_the_gpu_cap(campaign, tmp_path, two_arms):
+    campaign.state["two_arms"] = two_arms
+    local, cap = campaign.runner.run, 10.0 if two_arms else 9.0
+    campaign.state["caps"]["gpu_dollars"] = cap
+    campaign.runner.run = lambda jobs: replace(local(jobs), dollars=3.0 if two_arms else 1.0)  # each run costs this
+    assert campaign.final_dollars() == cap / 10  # a tenth of the cap, before any test has run its full stage
     report = scripted(campaign, tmp_path, f"edit({FAST[0]!r}, {FAST[1]!r})\n"
                       "out['kept'] = run('.harness/bin/test', '1', 'compute each row once')\n"
                       f"edit({FEWER_STEPS[0]!r}, {FEWER_STEPS[1]!r})\n"
                       "out['refused'] = run('.harness/bin/test', '1', 'one step less')")
-    # The first profile and the test cost $6, and the final measurement is expected to cost what the test did.
-    assert "Verdict: kept." in report["kept"] and campaign.final_dollars() == 3.0
-    assert report["refused"].startswith("The GPU budget is used") and campaign.state["gpu_dollars"] == 6.0
+    # In two arms the first profile and the test cost $6, and the final measurement is expected to cost what the test
+    # did. In one arm the profile, the times of the best and the test cost $3, and the final measurement loads each
+    # version alone ROUNDS times: 2 ROUNDS times what the test cost.
+    assert "Verdict: kept." in report["kept"] and campaign.final_dollars() == (3.0 if two_arms else 2 * ROUNDS)
+    assert report["refused"].startswith("The GPU budget is used")
+    assert campaign.state["gpu_dollars"] == (6.0 if two_arms else 3.0)
     assert campaign.run() == "the GPU budget is used"
     campaign.finish()
-    assert campaign.state["final"] and campaign.state["gpu_dollars"] == 9.0
+    assert campaign.state["final"] and campaign.state["gpu_dollars"] == (9.0 if two_arms else 3.0 + ROUNDS)
 
 
 def test_the_stored_state_shows_the_gpu_spend_during_an_iteration(campaign):
@@ -445,7 +455,7 @@ def test_a_repeat_of_the_same_files_pools_its_runs_with_the_earlier_test(campaig
     assert f"pooled its runs with those of 1 earlier test of the same files against the same best ({first['id']})" \
            in report["again"] and "test looked first at look 2" in report["again"]
     assert [first["decision"]["speed"]["look"], again["decision"]["speed"]["look"]] == [1, 2]
-    runs = lambda record: len(record["decision"]["speed"]["kinds"][0]["best_runs"])
+    runs = lambda record: len(record["decision"]["speed"]["kinds"][0]["candidate_runs"])
     assert runs(again) == 2 * runs(first)
     query = "select pooled from attempts where pooled != ''"
     listing = campaign.answer({"command": "kb", "arguments": ["attempts", query]})
@@ -886,3 +896,58 @@ def test_a_campaign_of_a_workload_tests_its_kinds_weighs_them_and_keeps_it(tmp_p
         main(["campaign", "--resume", "fake-1", "--workload", "batched", "--store", str(store.root)])
     with pytest.raises(SystemExit, match="no workload"):
         Campaign.create(tmp_path / "fake-2", "fake", runner, dict(CAPS), workload="rush")
+
+
+@pytest.mark.parametrize("two_arms", [False, True])
+def test_a_campaign_keeps_a_speed_up_and_rejects_unchanged_code_in_one_arm_or_in_two(tmp_path, two_arms):
+    store = LocalStore(tmp_path / "store")
+    store.put("targets/fake/kinds/hidden.json", dumps(HIDDEN).encode())
+    runner = LocalRunner(str(store.root), homes=tmp_path / "homes")
+    runner.run([originals_job("fake", "cpu", "originals-run")])
+    made = Campaign.create(tmp_path / "fake-1", "fake", runner, dict(CAPS), two_arms=two_arms)
+    sent, run = [], runner.run
+    runner.run = lambda jobs: sent.append(jobs) or run(jobs)
+    report = scripted(made, tmp_path, "source.write_text(source.read_text() + '# the same code\\n')\n"
+                      "out['same'] = run('.harness/bin/test', '1', 'a comment')\n"
+                      f"edit({FAST[0]!r}, {FAST[1]!r})\n"
+                      "out['fast'] = run('.harness/bin/test', 'all', 'compute each row once')\n"
+                      "out['kb'] = run('.harness/bin/kb', 'attempts')")
+    assert "Verdict: rejected." in report["same"] and "Verdict: kept." in report["fast"]
+    every = lambda: [job for jobs in sent for job in jobs if job["mode"] == "evaluate"]
+    tests = every()
+    if two_arms:
+        assert [set(job["arms"]) for job in tests] == [{"best", "candidate"}] * 2
+        assert "loaded your commit and the current best side by side" in report["fast"]
+    else:  # the best alone first, then each candidate alone
+        assert [set(job["arms"]) for job in tests] == [{"best"}, {"candidate"}, {"candidate"}]
+        assert tests[0]["out"].startswith("baselines/") and tests[1]["best_times"]["commit"] == made.state["base"]
+        assert "loaded your commit alone" in report["fast"] and "of your commit." in report["fast"]
+        assert "One profiled output of your commit, next to the profile of the best" in report["fast"]
+        stored = json.loads(store.get(made.times["key"]))  # the kept test's runs time the new best
+        assert made.times["commit"] == stored["commit"] == made.state["best"]
+        assert set(stored["kinds"]) == {"1", "2", "3"}
+        assert made.times["key"].startswith("times/fake/cpu/default/default/")
+
+    final = made.finish()
+    assert final["decision"]["verdict"] == "kept"
+    finals = every()[len(tests):]
+    if two_arms:
+        assert [set(job["arms"]) for job in finals] == [{"best", "candidate"}] and "one_arm" not in final["decision"]
+    else:  # one arm at a time, the first in turns, each round in a run of its own
+        assert [list(job["arms"]) for job in finals] == [["best"], ["candidate"], ["candidate"], ["best"], ["best"],
+                                                         ["candidate"]]
+        assert [len(jobs) for jobs in sent[-3:]] == [2, 2, 2] and final["decision"]["one_arm"] == "alternated"
+        assert {row["processes"][0] for row in final["decision"]["speed"]["kinds"]} == {1}
+        assert set(final["decision"]["speed"]["kinds"][0]["processes"]) == {1, 2, 3}
+
+
+def test_a_test_in_one_arm_that_cannot_time_the_best_says_so_and_runs_nothing(campaign, tmp_path, monkeypatch):
+    def broken():
+        raise RuntimeError("no GPU left")
+
+    monkeypatch.setattr(campaign, "measure_best", broken)
+    report = scripted(campaign, tmp_path, f"edit({FAST[0]!r}, {FAST[1]!r})\n"
+                      "out['tested'] = run('.harness/bin/test', '1', 'compute each row once')")
+    assert report["tested"].startswith("The harness could not time the current best, which a test compares with: "
+                                       "no GPU left.") and campaign.tests == 0
+    assert campaign.state["best"] == campaign.state["base"]

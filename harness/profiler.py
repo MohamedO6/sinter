@@ -125,13 +125,16 @@ def changed(best: list[dict], candidate: list[dict]) -> list[tuple[str, dict, di
 
 
 def comparison(profiles: dict[str, dict]) -> str:
-    """The profile of the candidate next to the profile of the best, both from the same run."""
+    """The profile of the candidate next to the profile of the best, both from the same run, or in one arm the
+    profile of the best from the start of the session ("stored")."""
     if set(profiles) != {"best", "candidate"}:
         return ""
     best, candidate = profiles["best"], profiles["candidate"]
-    lines = [f"One profiled output of each arm: kind {candidate.get('kind')}, {size(candidate)}, "
+    whose = ("One profiled output of your commit, next to the profile of the best from the start of the session"
+             if "stored" in best else "One profiled output of each arm")
+    lines = [f"{whose}: kind {candidate.get('kind')}, {size(candidate)}, "
              "practice prompt. The profiler slows an output, so compare the two columns, not the times of the test. "
-             "With the same code in both arms, a row differs by up to about 5 ms.",
+             "With the same code in both, a row differs by up to about 5 ms.",
              f"{'best ms':>9}{'yours ms':>9}{'diff ms':>9}{'calls':>14}  what"]
 
     def line(name: str, best_s: float | None, candidate_s: float | None, calls: str = "") -> None:

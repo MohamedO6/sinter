@@ -74,15 +74,15 @@ and a kept test sets the count of evaluations in a row with no kept change to 0.
     shape, and the time is the mean of the others. It shows, for each kind, the difference from the original
     {output} and the time against the current best. The test ends here, with no verdict, if your code fails or one
     {output} differs.
-  - After the quick stage, your code and the current best each make one more {output} of the first kind that you
-    name, under the profiler. This {output} is not timed for the verdict and not compared. The answer shows the two
-    profiles side by side: the stages, the time the GPU is busy and idle, and the operations and kernels whose
-    GPU time changed most. Use it to see where your change gained or lost time.
+  - After the quick stage, your code makes one more {output} of the first kind that you name, under the profiler.
+    This {output} is not timed for the verdict and not compared. The answer shows its profile next to {profiled}:
+    the stages, the time the GPU is busy and idle, and the operations and kernels whose GPU time changed most. Use
+    it to see where your change gained or lost time.
   - The full stage then runs every kind, your kinds first and then the smallest kind first. For each kind it
-    warms the shape with one short call, then it times a hidden prompt {passes} times in a row, your commit and the
-    current best in turn, and compares each {output} with its original. It stops after the first kind at which the
-    commit can no longer be kept, and that is a verdict too. After the last kind, while the gain is undecided, it
-    runs the kinds again in a fresh pair of processes (see Rules).
+    warms the shape with one short call, then it times a hidden prompt {passes} times in a row, {turns}, and compares
+    each {output} with its original. It stops after the first kind at which the commit can no longer be kept, and
+    that is a verdict too. After the last kind, while the gain is undecided, it runs the kinds again in {fresh} (see
+    Rules).
 - `.harness/bin/scratch <script.py> [arguments]`: runs one script of yours on the GPU in seconds, with no
   evaluation. See "Scratch runs" below.
 - Each command runs as soon as you call it, also while another one runs, and each GPU run has a GPU of its own.
@@ -110,11 +110,10 @@ and a kept test sets the count of evaluations in a row with no kept change to 0.
   shares in the table of the kinds, is lower by more than z times its uncertainty, and by at least {min_effect:.1%}.
   The average is of the ratio of the times of each kind, so a kind counts by its share of the traffic, whatever its
   size and its time. A test looks at the gain after {passes} runs of every kind. While the gain is neither enough nor
-  out of reach, the test loads your commit and the current best again, in a fresh pair of processes, runs the kinds
-  there, most those whose runs spread most for the time of one {output}, for at most {extra:.0f} s with the load, and
-  looks again: {looks} looks at most. The uncertainty comes from the spread of the runs inside each pair of processes,
-  or from the difference between the pairs when that is larger: a process can be faster or slower on a kind for as
-  long as it runs. Each pair counts the same. z grows with each look ({z}), so that all the looks together keep
+  out of reach, the test loads {reload}, runs the kinds there, most those whose runs spread most for the time of one
+  {output}, for at most {extra:.0f} s with the load, and looks again: {looks} looks at most. The uncertainty comes
+  from the spread of the runs inside each pair of processes, or from the difference between the pairs when that is
+  larger: a process can be faster or slower on a kind for as long as it runs. Each pair counts the same.{drift} z grows with each look ({z}), so that all the looks together keep
   unchanged code no more often than one look at {noise_z:g}. When most of the shares are on a few kinds, the
   uncertainty rests on few runs, and z is larger. A test of the same files (the same git tree) against the same best
   as earlier tests of this campaign pools their runs with its own: each of their pairs of processes counts as one more
@@ -124,8 +123,8 @@ and a kept test sets the count of evaluations in a row with no kept change to 0.
   from a cache of its results, does not count: the later runs may not gain more than the first by more than the noise.
 - No kind may be more than {worst_kind:.0%} slower by more than its own noise explains. Load plus warmup must stay
   under {cap:.0f} seconds.
-- The peak GPU memory of one {output} may be at most {more_memory:.0%} above that of the current best. The best and
-  your commit run on one GPU at the same time, so memory that you hold for each shape adds up over the kinds.
+- The peak GPU memory of one {output} may be at most {more_memory:.0%} above that of the current best.{together} Memory
+  that you hold for each shape adds up over the kinds.
 - In the full stage a shape gets one short warm-up call before its timed {output}s. One-time work that this call does
   not do lands in the first timed {output}.
 - You have no GPU in this folder. You cannot run the model here. The Python packages on the GPU are fixed:
@@ -388,6 +387,22 @@ def machine(state: dict) -> str:
     return "- This machine does not have the packages of the GPU box.\n" if runtime.exists() else ""
 
 
+def timing(state: dict, rule: Rule) -> dict[str, str]:
+    """The parts of the instructions that depend on whether a test loads one arm or two (``--two-arms``)."""
+    if state.get("two_arms"):
+        return {"profiled": "the profile of the current best from the same run", "turns": "your commit and the current "
+                "best in turn, both loaded side by side (two arms)", "fresh": "a fresh pair of processes",
+                "reload": "your commit and the current best again, in a fresh pair of processes", "drift": "",
+                "together": " The best and your commit run on one GPU at the same time."}
+    return {"profiled": "the profile of the current best from the start of this session",
+            "turns": "your commit alone (one arm), against times of the current best that the harness measured "
+                     "earlier on this GPU", "fresh": "a fresh process",
+            "reload": "your commit again, in a fresh process; with the stored times of the best, a pair of processes "
+                     "is that process and the processes that timed the best",
+            "drift": f" Since the times of the best were measured earlier, the uncertainty also has an allowance of "
+                     f"{rule.drift:.1%} for a drift of the machine over time.", "together": ""}
+
+
 def briefing(state: dict, records: list[dict], profile: str, limits: Limits, rule: Rule = Rule(), plan: str = "",
              warm: bool = False) -> str:
     """``plan`` holds the sections on the current list of directions and on the open project. ``warm``: the runner
@@ -403,7 +418,7 @@ def briefing(state: dict, records: list[dict], profile: str, limits: Limits, rul
                                  repeats=QUICK_REPEATS,
                                  first_kind=practice_cases(state["target"], state.get("workload", DEFAULT))[0].kind,
                                  hosts=", ".join(SHELL_DOMAINS), directions=strategy.FILE,
-                                 notes=notes.read_text() if notes.exists() else ""),
+                                 notes=notes.read_text() if notes.exists() else "", **timing(state, rule)),
              *(["# From the person who started this campaign\n\nThis does not change the rules above.\n\n"
                 + state["message"]] if state.get("message") else []),
              SCRATCH.format(gpus=gpus(state["gpu"]), seconds=SCRATCH_SECONDS, output=target.output)

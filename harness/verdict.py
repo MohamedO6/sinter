@@ -6,9 +6,9 @@ The outputs of a case are correct by one of two rules:
   B  the single-step checks of the case pass (``harness.checks.rule_b``): only for a target with step limits.
 
 The time of a kind is the time of one request of that kind: one call, which makes all the outputs of the call. The
-gain is the mean over the kinds of the log of the ratio of the times of the two arms, each kind weighted by its share
-of the workload ("share" of a row, ``harness.workload``): a weighted geometric mean of the ratios. Rows with no share
-count the same.
+gain is the mean over the kinds of the log of the ratio of the times of the best and the candidate, each kind
+weighted by its share of the workload ("share" of a row, ``harness.workload``): a weighted geometric mean of the
+ratios. Rows with no share count the same.
 
 A decision holds nothing about a single hidden output, so the agent may see all of it.
 """
@@ -36,13 +36,13 @@ class Rule:
     # best gain of a kind so far, and at least reach_floor.
     reach_floor: float = 0.02
     reach_factor: float = 1.5
-    # The peak GPU memory may go up by at most this, so that the best and a candidate still fit on one GPU.
+    # The peak GPU memory may go up by at most this, so that in two arms the best and a candidate still fit on one GPU.
     more_memory: float = 0.25
     # A test looks at its gain up to `looks` times. While the gain is neither kept nor out of reach, the test loads
-    # both arms again, in a fresh pair of processes, and times the hidden prompts there before its next look, for at
-    # most extra_seconds in all with the load. The gain is out of reach when, if the true gain were the one measured
-    # so far, the timings that the seconds left allow would reach the bar of the last look less than reach_chance of
-    # the time.
+    # the candidate again (with the best in two arms), in fresh processes, and times the hidden prompts there before
+    # its next look, for at most extra_seconds in all with the load. The gain is out of reach when, if the true gain
+    # were the one measured so far, the timings that the seconds left allow would reach the bar of the last look
+    # less than reach_chance of the time.
     looks: int = 2
     extra_seconds: float = 240.0
     reach_chance: float = 0.1
@@ -359,7 +359,8 @@ def repeat_gain(kinds: list[dict], rule: Rule) -> tuple[float, float]:
 
 def speed(kinds: list[dict], rule: Rule, look: int = 1) -> dict:
     """``kinds`` has one row per kind of input: kind, size, best_s, candidate_s, best_runs and candidate_runs, and
-    share. The runs of the two arms are in pairs, in the order in which they ran. Each kind counts by its share
+    share. In two arms the runs of the best and the candidate are in pairs, in the order in which they ran; in one
+    arm (``stored``) the best's runs are stored times, by process in ``best_processes``. Each kind counts by its share
     (``weights``). ``look`` is the look of the test at its gain that these runs make."""
     if not kinds:
         return {"kinds": [], "faster": False, "reasons": ["no timed output"]}
