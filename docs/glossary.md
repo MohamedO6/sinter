@@ -11,6 +11,9 @@
 | originals | The outputs of the starting code on every case, made once per GPU type by `sinter originals`. Every comparison is against them. |
 | starting code | The target's `code/` folder. A campaign edits a copy; the folder itself makes the originals. |
 | arm | One version of the code, loaded in its own worker process during an evaluation: `original` (the starting code), `best` or `candidate`. |
+| one arm | The default mode of a test: only the candidate is loaded and timed, and its times are set against stored times of the best on the same GPU, with an allowance for drift. See [How it works](how-it-works.md#one-arm-and-two-arms). |
+| two arms | The mode of `--two-arms`: the best and the candidate are loaded side by side and timed in turns, so that a drift moves both alike. It needs GPU memory for two copies of the model. |
+| stored times | The runs of the best of each kind, its practice times and its peak memory, in the store under `times/`, that a test in one arm compares with. |
 | best | The code that a candidate must beat: the starting code, or the last kept commit of the campaign. |
 | candidate | The code under test, set against the best. |
 | test | The agent's command that evaluates its workspace against the best, in two stages. `submit` is the operator's version. |
