@@ -342,3 +342,69 @@ def test_the_size_column_of_the_table_of_kinds_fits_a_long_label():
     rows = [{"kind": "1", "size": size, "best_s": 1.0, "candidate_s": 0.9} for size in ("8x8", "16x2048x512x8")]
     lines = kind_table(rows).splitlines()
     assert len({len(line) for line in lines}) == 1 and lines[2].startswith("1     16x2048x512x8  ")
+
+
+def one_arm(gain: float, spread: float, count: int = 3, runs: int = 3) -> list[dict]:
+    """``count`` kinds whose candidate runs change by gain, gain - spread and gain + spread against stored runs of the
+    best, timed earlier in a process of their own."""
+    rows = noisy(gain, spread, count)
+    return [row | {"best_runs": [1.0] * runs, "best_processes": [1] * runs} for row in rows]
+
+
+def test_in_one_arm_the_candidate_is_set_against_the_mean_of_the_stored_runs_of_the_best():
+    row = {"kind": "1", "best_runs": [1.0, 1.02, 0.96, 0.98], "best_processes": [1, 1, 2, 2],
+           "candidate_runs": [0.97, 0.97]}
+    base = (np.mean(np.log([1.0, 1.02])) + np.mean(np.log([0.96, 0.98]))) / 2  # each process counts the same
+    assert change(row) == pytest.approx(np.log(0.97) - base)
+    inside = (np.var(np.log([1.0, 1.02]), ddof=1) / 2 + np.var(np.log([0.96, 0.98]), ddof=1) / 2) / 4
+    assert variance(row) == pytest.approx(inside)  # the candidate's runs do not spread
+    means = [np.mean(np.log([1.0, 1.02])), np.mean(np.log([0.96, 0.98]))]
+    assert between(row) == pytest.approx(np.var(means, ddof=1) / 2)
+
+
+def test_in_one_arm_the_drift_allowance_adds_to_the_uncertainty_of_the_gain():
+    steady = one_arm(0.01, 0.0)
+    made = speed(steady, RULE)
+    assert made["uncertainty"] == pytest.approx(1 - np.exp(-RULE.drift))
+    assert made["needed"] == pytest.approx(1 - np.exp(-look_z(RULE, 1) * RULE.drift)) and made["faster"] is False
+    assert speed(one_arm(0.015, 0.0), RULE)["faster"]
+    assert speed(kinds((1.0, 0.99), (1.0, 0.99), (1.0, 0.99)), RULE)["faster"]  # two arms have no allowance
+    assert judge(steady, 1, 0.0, RULE)["needed"] == pytest.approx(made["needed"])
+    assert early_stop(one_arm(0.0, 0.0), 1, RULE) is not None
+
+
+def test_in_one_arm_unchanged_code_is_kept_rarely_though_the_machine_drifts():
+    """Unchanged code, three kinds of three runs that spread by 0.5%, and a drift of the machine as large as the
+    allowance between the stored runs of the best and the test. Without the allowance it would be kept 1 time in 10."""
+    rng, rule = np.random.default_rng(1), Rule()
+
+    def kept(rule: Rule) -> float:
+        made = 0
+        for _ in range(600):
+            shift = rng.normal(0, Rule().drift)
+            rows = [{"kind": str(kind), "best_s": 1.0, "candidate_s": 1.0, "best_processes": [1] * 3,
+                     "best_runs": list(np.exp(rng.normal(0, 0.005, 3))),
+                     "candidate_runs": list(np.exp(shift + rng.normal(0, 0.005, 3)))} for kind in range(3)]
+            made += speed(rows, rule)["faster"]
+        return made / 600
+
+    assert kept(rule) < 0.01 and kept(Rule(drift=0.0)) > 0.05
+
+
+def test_in_one_arm_a_first_run_that_the_best_also_has_is_no_gain_from_a_repeat():
+    rows = one_arm(0.0, 0.0, 24)
+    for row in rows:  # both versions are slow on their first run after a warm-up
+        row |= {"best_runs": [1.1, 1.0, 1.0], "candidate_runs": [1.1 * 0.95, 0.95, 0.95]}
+    assert not any("earlier run" in reason for reason in speed(rows, RULE)["reasons"])
+    for row in rows:
+        row["best_runs"] = [1.0, 1.0, 1.0]
+    assert any("earlier run" in reason for reason in speed(rows, RULE)["reasons"])
+
+
+def test_in_one_arm_earlier_tests_pool_their_candidate_runs_and_not_the_stored_runs_of_the_best():
+    own = one_arm(0.01, 0.0, 1)
+    earlier = [{"test": "t1", "kinds": [{"kind": "1", "best_runs": [1.0] * 3, "best_processes": [1] * 3,
+                                         "candidate_runs": [0.97] * 3, "processes": [1] * 3}]}]
+    (row,) = pool(own, earlier)
+    assert row["best_runs"] == [1.0] * 3 and len(row["candidate_runs"]) == 6
+    assert change(row) == pytest.approx((np.log(0.99) + np.log(0.97)) / 2)

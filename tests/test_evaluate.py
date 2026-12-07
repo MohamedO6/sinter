@@ -250,3 +250,25 @@ def test_the_looks_and_the_verdict_weigh_each_kind_by_the_share_of_the_job(store
     mean = sum(shares[row["kind"]] * verdict.change(row) for row in kinds)
     assert decision["speed"]["improvement"] == pytest.approx(1 - np.exp(mean))
     assert made["arms"]["candidate"]["looks"][0]["improvement"] == pytest.approx(decision["speed"]["improvement"])
+
+
+def test_a_job_in_one_arm_loads_only_the_candidate_and_compares_it_with_stored_times_of_the_best(store, tmp_path):
+    limits, same = Limits(**STOP["limits"]), str(starting_code("fake"))
+    baseline = result(store, tmp_path, arms={"best": same}, practice_repeats=3, passes=3)
+    assert set(baseline["arms"]) == {"best"} and len(baseline["arms"]["best"]["runs"]) == 18
+    times = verdict.times_of(baseline, limits, "best")
+    assert set(times["kinds"]) == {"1", "2", "3"} and times["kinds"]["1"]["best_processes"] == [1, 1, 1]
+    assert set(times["practice"]) == {"1", "2", "3"}
+    fields = {"stop": STOP, "quick": ["1"], "practice_repeats": 3, "passes": 3, "best_times": times}
+    (tmp_path / "one").mkdir()
+    fast = result(store, tmp_path / "one", arms={"candidate": str(edited(tmp_path, "fast", *FAST))}, **fields)
+    assert set(fast["arms"]) == {"candidate"}
+    assert [look["outcome"] for look in fast["arms"]["candidate"]["looks"]] == ["kept"]
+    decision = decide(fast, limits)
+    assert decision["verdict"] == "kept" and decision["one_arm"] == "stored"
+    assert decision["speed"]["uncertainty"] == pytest.approx(1 - np.exp(-Rule().drift))  # the fake's times repeat
+    assert all(row["best_seconds"] == times["practice"]["1"] for row in decision["practice"])
+    (tmp_path / "same").mkdir()
+    unchanged = result(store, tmp_path / "same", arms={"candidate": same}, **fields)
+    assert decide(unchanged, limits)["verdict"] == "rejected"
+    assert unchanged["arms"]["candidate"]["stopped"]["why"].endswith("out of reach")

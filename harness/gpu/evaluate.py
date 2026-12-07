@@ -11,7 +11,8 @@ A job is a JSON object, and the file holds one job or a list of jobs:
   target           the name of the adapter
   option           the options of the target (``harness.adapter.option_text``); none for the default run
   workload         the workload whose cases run (``harness.workload``); none for the default workload
-  arms             {name: folder of that arm's inference code}; "originals", "profile" and "load" use one arm
+  arms             {name: folder of that arm's inference code}; "originals", "profile" and "load" use one arm. An
+                   "evaluate" job may have one arm too: it times that arm alone
   groups           the case groups to run: "practice", "hidden" or both
   kinds            the kinds of input to run; the default is every kind
   practice_repeats how many times in a row each practice case runs (evaluate); the first run warms its shape
@@ -23,7 +24,8 @@ A job is a JSON object, and the file holds one job or a list of jobs:
                    such an arm has no practice run, so its practice outputs are not compared
   stop             {"limits": ..., "rule": ...}, the allowed difference and the verdict rule (evaluate). With it the
                    cases run kind by kind, the smallest case first: a short warm-up, then the hidden case. The job
-                   ends after the kind at which the arm "candidate" can no longer be kept against the arm "best".
+                   ends after the kind at which the arm "candidate" can no longer be kept against the arm "best", or
+                   in one arm against ``best_times``.
                    After the last kind it looks at the gain (``harness.verdict.judge``), and while the gain is
                    undecided, a fresh pair of processes times the kinds again before the next look. The looks go to
                    "looks" of the arm "candidate", and the runs of the second pair of processes have "process": 2.
@@ -46,6 +48,8 @@ A job is a JSON object, and the file holds one job or a list of jobs:
   pooled           the earlier tests of the same files against the same best, whose runs the looks of a job with
                    ``stop`` pool with its own (``harness.verdict.pool``): [{"test": id, "kinds": rows}]
   first_look       the number of the first look of the job: one more than the last look of the pooled tests
+  best_times       the stored times of the best (``harness.verdict.times_of``), for a job with ``stop`` and the one
+                   arm "candidate": its stop rule and its looks compare the candidate's runs with these
   checks           {"arms": [...], "steps": "all", "loop_cases": 3, "limits": ...}: measures the single steps of these
                    arms (evaluate), against the states that the originals run stored. "all" checks every step or
                    every case, and a number checks that many, chosen at random. With "limits", the limits of
@@ -103,13 +107,13 @@ from harness.compare import Limits, within
 from harness.gpu.arm import UNPRIVILEGED, Arm
 from harness.store import open_store
 from harness.checks import rule_b
-from harness.verdict import Rule, early_stop, judge, outcomes, pool, with_shares
+from harness.verdict import Rule, early_stop, judge, outcomes, paired, pool, with_shares, with_stored
 
 DEFAULTS = {"groups": ["practice", "hidden"], "kinds": None, "practice_repeats": 1, "save_images": ["candidate"],
             "short_warmup": [], "stop": None, "quick": [], "profile": None, "repeats": 2, "passes": 1,
             "load_timeout_s": 600,
             "generate_timeout_s": 300, "release_memory": False, "caches": {}, "checks": None, "pooled": [],
-            "first_look": 1}
+            "first_look": 1, "best_times": None}
 # Every step is checked: the steps differ in how far a change of rounding moves them, and a test must not
 # depend on which steps it draws.
 CHECKS = {"arms": ["candidate"], "steps": "all", "loop_cases": 3}
@@ -611,16 +615,30 @@ def differs(job: dict, runs: list[dict], checked: list[dict]) -> str | None:
     return DIFFERS + (", and its single steps do not pass the checks" if limits.steps else "")
 
 
+def hidden_runs(cases: list[Case], runs: dict[str, list[dict]], job: dict) -> dict[str, list[tuple]]:
+    """The runs of each hidden case that has run, in the order of their first runs: each run of the candidate with the
+    run of the best next to it, or with None in one arm."""
+    hidden, made = {case.id for case in cases if case.group == "hidden"}, {}
+    for best, candidate in paired(None if job["best_times"] else runs["best"], runs["candidate"]):
+        if candidate["case"] in hidden:
+            made.setdefault(candidate["case"], []).append((best, candidate))
+    return made
+
+
+def rows_of(kind: str, made: list[tuple], job: dict) -> dict:
+    """The row of ``harness.verdict`` of one kind from its runs (``hidden_runs``), without the pooled tests."""
+    row = {"kind": kind, "best_runs": [best["seconds"] for best, _ in made if best],
+           "candidate_runs": [candidate["seconds"] for _, candidate in made],
+           "processes": [candidate.get("process", 1) for _, candidate in made]}
+    return with_stored([row], job["best_times"])[0]
+
+
 def stop_reason(job: dict, cases: list[Case], runs: dict[str, list[dict]], checked: list[dict] = (),
                 seconds: float | None = None) -> str | None:
     """Why the candidate can no longer be kept, from the hidden cases that have run and the checks of the
     candidate, with ``seconds`` for the runs of a second look. None while it can."""
     rule = Rule(**job["stop"]["rule"])
-    group = {case.id: case.group for case in cases}
-    pairs = {}  # the runs of each hidden case that has run, in the order of the cases
-    for best, candidate in zip(runs["best"], runs["candidate"]):
-        if group[candidate["case"]] == "hidden":
-            pairs.setdefault(candidate["case"], []).append((best, candidate))
+    pairs = hidden_runs(cases, runs, job)
     left = [case.kind for case in cases if case.group == "hidden" and case.id not in pairs]
     if not left:
         return None
@@ -628,8 +646,7 @@ def stop_reason(job: dict, cases: list[Case], runs: dict[str, list[dict]], check
     if why := differs(job, [candidate for _, candidate in last], list(checked)):
         return why
     kind = {case.id: case.kind for case in cases}
-    rows = [{"kind": kind[case], "best_runs": [best["seconds"] for best, _ in made],
-             "candidate_runs": [candidate["seconds"] for _, candidate in made]} for case, made in pairs.items()]
+    rows = [rows_of(kind[case], made, job) for case, made in pairs.items()]
     shares = job.get("shares")
     return early_stop(with_shares(pool(rows, job["pooled"]), shares),
                       sum(shares[kind] for kind in left) if shares else len(left), rule, seconds, job["first_look"])
@@ -662,19 +679,16 @@ def time_output(arm: Arm, case: Case, job: dict, runs: dict[str, list[dict]], or
 
 
 def timed_kinds(cases: list[Case], runs: dict[str, list[dict]], costs: dict, job: dict) -> list[dict]:
-    """The rows of ``harness.verdict`` for the hidden cases that have run: the runs of the two arms, the pair of
+    """The rows of ``harness.verdict`` for the hidden cases that have run: the runs of the arms, the pair of
     processes of each run, what one more run and one more warm-up of a kind cost, from ``costs``, and the share of the
     kind in the workload, with the runs of the tests that the job pools with."""
     rows, warms = [], [costs[case.kind, "warm_s"] for case in cases if costs[case.kind, "warm_s"]]
+    pairs = hidden_runs(cases, runs, job)
     for case in cases:
-        made = [(best, candidate) for best, candidate in zip(runs["best"], runs["candidate"])
-                if candidate["case"] == case.id]
-        if case.group == "hidden" and made:
-            rows.append({"kind": case.kind, "best_runs": [best["seconds"] for best, _ in made],
-                         "candidate_runs": [candidate["seconds"] for _, candidate in made],
-                         "processes": [candidate.get("process", 1) for _, candidate in made],
-                         "pair_s": costs[case.kind, "time_s"] / len(made),
-                         "warm_s": costs[case.kind, "warm_s"] or (float(np.mean(warms)) if warms else 0.0)})
+        if made := pairs.get(case.id):
+            rows.append(rows_of(case.kind, made, job) | {
+                "pair_s": costs[case.kind, "time_s"] / len(made),
+                "warm_s": costs[case.kind, "warm_s"] or (float(np.mean(warms)) if warms else 0.0)})
     return with_shares(pool(rows, job["pooled"]), job.get("shares"))
 
 
@@ -815,7 +829,7 @@ def evaluate(job: dict, store, workdir: Path) -> dict:
     stop_limits = Limits.of(job["stop"]["limits"]) if job["stop"] else None
     for position, case in enumerate(order):
         alive = [arm for arm in arms if not failed_in[arm.name]]
-        if failed_in[arms[0].name] or len(alive) < 2:  # nothing is left to compare with the first arm
+        if failed_in[arms[0].name] or len(alive) < min(2, len(arms)):  # nothing is left to compare with the first arm
             break
         if case.group == "hidden" and not public_log_bytes:
             public_log_bytes = {arm.name: arm.log_size() for arm in arms}
