@@ -11,7 +11,7 @@ a symlink to `.agents`. Edit the files in `.agents/`, not the symlink. See
 
 The goal is a harness that works for any model, with an agent that finds new strategies by itself. FLUX 3 Image Klein is the first target, not the goal. Do not fit the harness to it.
 
-Its defining feature is fast iteration: on a GPU machine the agent gets a first answer on an idea (is it correct, is it faster) in about 10 s, from a warm GPU session that it drives, and the full test still decides what is kept (issue 123). The aim now is a usable product and a demo: a campaign from the starting code of FLUX 3 Image Klein on one H100, with the `batched` workload, run with the warm session. A striking result is not the aim. Issue 139 holds the usability goal.
+Its defining feature is fast iteration: on a GPU machine the agent gets a first answer on an idea (is it correct, is it faster) in about 10 s, from a warm GPU session that it drives, and the full test still decides what is kept (issue 123). The aim now is a usable product and a demo: an extended campaign of FLUX 3 Image Klein on one A100 in a long-lived Modal GPU sandbox, building on the best of campaign `0828`, with the `batched` workload and the warm session. A striking result is not the aim. Issue 139 holds the usability goal.
 
 When the owner changes a high-level goal, update this section, the opening of `README.md`, issue 139 and the "Current goal" callout of the [spec in Notion](https://app.notion.com/p/41d046be18798173b5d5eb69fe15106e) to match.
 
