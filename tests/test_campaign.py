@@ -927,6 +927,8 @@ def test_a_campaign_keeps_a_speed_up_and_rejects_unchanged_code_in_one_arm_or_in
         assert made.times["commit"] == stored["commit"] == made.state["best"]
         assert set(stored["kinds"]) == {"1", "2", "3"}
         assert made.times["key"].startswith("times/fake/cpu/default/default/")
+    rows = [line.split("\t") for line in report["kb"].splitlines()]
+    assert rows[0][2] == "arms" and {row[2] for row in rows[1:]} == {"2" if two_arms else "1"}
 
     final = made.finish()
     assert final["decision"]["verdict"] == "kept"

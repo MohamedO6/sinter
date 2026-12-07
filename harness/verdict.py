@@ -403,6 +403,12 @@ def measured(speed: dict) -> str:
     return f"{speed['improvement']:.2%} ± {speed['uncertainty']:.2%} (a kept change needed {speed['needed']:.2%})"
 
 
+def arms(decision: dict) -> str:
+    """How the verdict timed the two versions, in a few words."""
+    return {"stored": "one arm, against stored times of the best",
+            "alternated": "one arm at a time, in turns"}.get(decision.get("one_arm"), "two arms")
+
+
 def memory(best: list[dict], candidate: list[dict], rule: Rule) -> dict:
     """The largest peak GPU memory of an output in each arm, from the runs of the arms, and whether the candidate's
     is within the rule. A target that reports no memory always passes."""

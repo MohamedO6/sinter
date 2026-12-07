@@ -19,7 +19,7 @@ from concurrent.futures import ThreadPoolExecutor
 import numpy as np
 
 from harness import backends
-from harness.verdict import kind_table, measured
+from harness.verdict import arms, kind_table, measured
 
 RUNS = ("attempts", "checks", "profiles")  # the prefixes of the runs that iterations start
 THREADS = 32
@@ -125,7 +125,9 @@ def head(state: dict) -> list[str]:
     hours = f"{state['iterations']} iterations, {state['seconds'] / 3600:.1f} hours"
     stopped = f"stopped: {state['stopped']}" if state["stopped"] else f"running; last saved {state['saved']}"
     workload = f"     workload {state['workload']}" if state.get("workload") else ""
-    return [f"campaign {state['id']}{workload}", f"{stopped}     {hours}",
+    mode = ("two arms side by side (--two-arms)" if state.get("two_arms")
+            else "one arm, against stored times of the best")
+    return [f"campaign {state['id']}{workload}     tests in {mode}", f"{stopped}     {hours}",
             f"cost: GPU ${state['gpu_dollars']:.2f}, agent ${state['agent_dollars']:.2f}"]
 
 
@@ -147,7 +149,7 @@ def result_lines(state: dict, records: list[dict]) -> list[str]:
         speed = final["decision"]["speed"]
         shares = " by their shares" if "share" in speed["kinds"][0] else ""
         lines.append(f"         final: {measured(speed)} faster than the starting code on average over "
-                     f"the kinds{shares}, verdict {final['decision']['verdict']}")
+                     f"the kinds{shares}, verdict {final['decision']['verdict']}, {arms(final['decision'])}")
         lines += indent(kind_table(speed["kinds"]), 9)
     elif final:
         lines.append(f"         final: no time, verdict {final['decision']['verdict']}")
@@ -304,6 +306,7 @@ def kept_lines(records: list[dict]) -> list[str]:
         speed = record["decision"]["speed"]
         spread = f" ± {percent(speed['uncertainty'])}" if "uncertainty" in speed else ""
         lines.append(f"         {record['id']}  {percent(speed['improvement']):>6}{spread} faster  "
+                     + ("one arm  " if record["decision"].get("one_arm") else "two arms  ")
                      + (f"project step {record['step']}  " if record.get("project") else "")
                      + (f"rule B on {by_steps} cases  " if by_steps else "") + hypothesis)
     if len(lines) == 1:

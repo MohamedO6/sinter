@@ -24,8 +24,9 @@ from harness.workload import DEFAULT
 PAGES = ROOT / "knowledge"
 COLUMNS = ("id", "created", "gpu", "verdict", "improvement", "slowest_change", "rule_b_cases", "reasons", "hypothesis",
            "special_note", "dollars", "parent", "commit", "tree", "pooled", "campaign", "step", "direction",
-           "project", "workload")
-LISTING = "select id, verdict, round(improvement * 100, 1) as faster_percent, hypothesis, reasons from attempts order by created"
+           "project", "workload", "arms")
+LISTING = ("select id, verdict, arms, round(improvement * 100, 1) as faster_percent, hypothesis, reasons from attempts "
+           "order by created")
 
 
 def pages(root: Path = PAGES) -> list[Path]:
@@ -81,7 +82,8 @@ def row(record: dict) -> dict:
     return flat | {"improvement": speed.get("improvement"), "slowest_change": speed.get("slowest_change"),
                    "rule_b_cases": sum(group["B"] for group in rules.values()) if rules else None,
                    "reasons": "; ".join(record.get("reasons", [])), "pooled": ", ".join(record.get("pooled") or []),
-                   "workload": record.get("workload") or DEFAULT}
+                   "workload": record.get("workload") or DEFAULT,
+                   "arms": (1 if record.get("decision", {}).get("one_arm") else 2) if speed else None}
 
 
 def attempts(store, target: str, sql: str | None = None) -> str:
