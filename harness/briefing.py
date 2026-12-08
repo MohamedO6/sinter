@@ -397,7 +397,8 @@ def sharing(gpu: str, shared: bool) -> str:
         them = "it" if gpu_type(gpu)[1] == 1 else "them all"
         text += (f". This machine has {gpus(gpu)}, and one GPU run at a time uses {them}: a test, a checkpoint or a "
                  "script that starts while another GPU run is in progress waits until that run ends, and that run is "
-                 "not disturbed.")
+                 "not disturbed. The command's output says so at once, with what the GPU runs and about how long it "
+                 "has left.")
     else:
         text += f", and each GPU run has {gpus(gpu)} of its own."
     return textwrap.fill(text, 118, subsequent_indent="  ")

@@ -148,7 +148,7 @@ def test_the_briefing_says_whether_gpu_runs_take_turns():
     one = " ".join(briefing(state, [], "", Limits(1.0, 2.0), shared=True).split())
     assert "GPU of its own" not in one
     assert ("This machine has one H100 GPU, and one GPU run at a time uses it: a test, a checkpoint or a script that "
-            "starts while another GPU run is in progress waits until that run ends, and that run is not "
-            "disturbed.") in one
+            "starts while another GPU run is in progress waits until that run ends, and that run is not disturbed. The "
+            "command's output says so at once, with what the GPU runs and about how long it has left.") in one
     eight = " ".join(briefing(state | {"gpu": "B200:8"}, [], "", Limits(1.0, 2.0), shared=True).split())
     assert "This machine has 8 B200 GPUs, and one GPU run at a time uses them all:" in eight

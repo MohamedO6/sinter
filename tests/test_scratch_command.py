@@ -140,3 +140,45 @@ def test_a_warm_script_needs_a_gpu_machine(campaign, monkeypatch):
     monkeypatch.setattr(type(campaign.runner), "warm", False)
     text, code = campaign.answer({"command": "scratch", "arguments": ["--warm", "scratch/read.py"]})
     assert code == 1 and "Run the script without --warm" in text
+
+
+def test_a_scratch_run_that_waits_for_the_gpu_says_at_once_what_runs_there(campaign, monkeypatch):
+    import threading
+    import time
+    from harness import machine
+    from harness.campaign import wait_text
+
+    monkeypatch.setenv(machine.DATA_ENV, str(campaign.folder / "data"))
+    (campaign.workspace / "scratch").mkdir()
+    (campaign.workspace / "scratch" / "probe.py").write_text("print('ran')\n")
+    answers = campaign.workspace / ".harness" / "answers"
+    request = campaign.workspace / ".harness" / "requests" / "r1.json"
+    request.write_text(json.dumps({"command": "scratch", "arguments": ["scratch/probe.py"]}))
+    with machine.hold_gpus(turn=machine.Turn("test 1a2b", 600.0)):
+        waiter = threading.Thread(target=campaign.reply, args=(request,))
+        waiter.start()
+        while not (answers / "r1.notice").exists():
+            time.sleep(0.05)
+        assert not (answers / "r1.json").exists()
+    waiter.join()
+    told = (answers / "r1.notice").read_text()
+    assert told.startswith("The GPU is busy with test 1a2b, which has run for ") and told.endswith(
+        "such runs of this campaign took 10.0 min at the median. This command starts when the GPU is free; the run "
+        "in progress is not disturbed.\n")
+    assert "Exit code 0." in json.loads((answers / "r1.json").read_text())["text"]
+
+    busy = {"what": "scratch run 3", "started": 1000.0, "queued": 2}
+    assert wait_text(busy, "B200:8", 1130.0) == (
+        "The GPUs are busy with scratch run 3, which has run for 2.2 min. The time left is unknown. 2 other GPU "
+        "commands wait too, and the GPU goes to any one of them first. This command starts when the GPU is free; the "
+        "run in progress is not disturbed.")
+    assert wait_text({}, "H100", 0.0).startswith("The GPU is busy with another GPU run. The time left is unknown. This")
+
+
+def test_the_expected_time_of_a_test_is_the_median_of_the_tests_of_its_campaign(campaign):
+    campaign.earlier = [{"verdict": "kept", "seconds": 100.0}, {"verdict": "rejected", "seconds": 300.0},
+                        {"verdict": "checkpoint", "seconds": 40.0}, {"verdict": "unfinished", "seconds": 0.0}]
+    campaign.records = [{"verdict": "rejected", "seconds": 250.0}]
+    assert campaign.turn("test 1", ("kept", "rejected")).expected_s == 250.0
+    assert campaign.turn("checkpoint 2", ("checkpoint",)).expected_s == 40.0
+    assert campaign.turn("scratch run 1").expected_s is None

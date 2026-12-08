@@ -109,8 +109,8 @@ def kept_edit(campaign: Campaign, tmp_path, kind: str, lose_profile: bool = Fals
     """Keeps an edit that is faster and writes a compile cache. Returns the modes of the jobs that ran."""
     modes, run = [], campaign.runner.run
 
-    def watched(jobs):
-        made = run(jobs)
+    def watched(jobs, *turn):
+        made = run(jobs, *turn)
         modes.extend(job["mode"] for job in jobs)
         if lose_profile and jobs[0]["mode"] == "evaluate":
             (campaign.store.root / jobs[0]["out"] / "profiles" / "candidate.json").unlink()
@@ -135,7 +135,7 @@ def test_a_kept_change_keeps_its_cache_and_the_next_session_profiles_it_on_every
     text = campaign.answer({"command": "profile", "arguments": []})[0]
     assert "a best before the current one" in text and "The next session profiles the current best" in text
     jobs, run = [], campaign.runner.run
-    campaign.runner.run = lambda given: jobs.extend(given) or run(given)
+    campaign.runner.run = lambda given, *turn: jobs.extend(given) or run(given, *turn)
     for _ in range(2):
         campaign.session(arguments=[sys.executable, "-c", "print('{}')"])
     assert [job["mode"] for job in jobs] == ["profile"]  # only the first session on a best profiles it
@@ -227,7 +227,8 @@ def test_the_final_measurement_fits_in_the_gpu_cap(campaign, tmp_path, two_arms)
     campaign.state["two_arms"] = two_arms
     local, cap = campaign.runner.run, 10.0 if two_arms else 9.0
     campaign.state["caps"]["gpu_dollars"] = cap
-    campaign.runner.run = lambda jobs: replace(local(jobs), dollars=3.0 if two_arms else 1.0)  # each run costs this
+    # each run costs this
+    campaign.runner.run = lambda jobs, *turn: replace(local(jobs, *turn), dollars=3.0 if two_arms else 1.0)
     assert campaign.final_dollars() == cap / 10  # a tenth of the cap, before any test has run its full stage
     report = scripted(campaign, tmp_path, f"edit({FAST[0]!r}, {FAST[1]!r})\n"
                       "out['kept'] = run('.harness/bin/test', '1', 'compute each row once')\n"
@@ -247,7 +248,7 @@ def test_the_final_measurement_fits_in_the_gpu_cap(campaign, tmp_path, two_arms)
 def test_the_stored_state_shows_the_gpu_spend_during_a_session(campaign):
     campaign.backup()
     local = campaign.runner.run
-    campaign.runner.run = lambda jobs: replace(local(jobs), dollars=3.0)
+    campaign.runner.run = lambda jobs, *turn: replace(local(jobs, *turn), dollars=3.0)
     campaign.started = time.time() - 60  # a session in progress
     campaign.profile_best()
     stored = json.loads(campaign.store.get("campaigns/fake-1/state.json"))
@@ -870,7 +871,8 @@ def test_a_campaign_that_releases_memory_asks_it_of_every_gpu_run(tmp_path):
     runner = LocalRunner(str(store.root), homes=tmp_path / "homes")
     made = Campaign.create(tmp_path / "fake-1", "fake", runner, dict(CAPS), release_memory=True)
     jobs = []
-    made.runner.run = lambda sent: jobs.extend(sent) or type("Run", (), {"dollars": 0.0, "seconds": 0.0, "log": ""})()
+    made.runner.run = lambda sent, *turn: jobs.extend(sent) or type("Run", (), {"dollars": 0.0, "seconds": 0.0,
+                                                                                 "log": ""})()
     made.paid({"mode": "profile"})
     assert jobs[0]["release_memory"] is True
     plain = Campaign.create(tmp_path / "fake-2", "fake", runner, dict(CAPS))
@@ -906,7 +908,7 @@ def test_a_campaign_keeps_a_speed_up_and_rejects_unchanged_code_in_one_arm_or_in
     runner.run([originals_job("fake", "cpu", "originals-run")])
     made = Campaign.create(tmp_path / "fake-1", "fake", runner, dict(CAPS), two_arms=two_arms)
     sent, run = [], runner.run
-    runner.run = lambda jobs: sent.append(jobs) or run(jobs)
+    runner.run = lambda jobs, *turn: sent.append(jobs) or run(jobs, *turn)
     report = scripted(made, tmp_path, "source.write_text(source.read_text() + '# the same code\\n')\n"
                       "out['same'] = run('.harness/bin/test', '1', 'a comment')\n"
                       f"edit({FAST[0]!r}, {FAST[1]!r})\n"

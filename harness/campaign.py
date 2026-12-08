@@ -11,6 +11,7 @@ After every session the campaign is also saved to the store, so that another mac
 import base64
 import json
 import shutil
+import statistics
 import tempfile
 import threading
 import time
@@ -25,7 +26,8 @@ from harness.adapter import load_target
 from harness.workload import DEFAULT, check, practice_cases
 from harness.briefing import FILE as BRIEFING, briefing, strategy_briefing
 from harness.config import (AGENT_MODEL, GRACE_S, SESSION_S, PROJECT_MISSES, QUICK_REPEATS, ROUNDS,
-                            SCRATCH_SECONDS, STEPS_PER_PROJECT, STRATEGY_EVERY, TIMED_PASSES)
+                            SCRATCH_SECONDS, STEPS_PER_PROJECT, STRATEGY_EVERY, TIMED_PASSES, gpu_type)
+from harness.machine import Turn
 from harness.evaluation import alternated, base_job, evaluation_job, limits, read_result, times_key
 from harness.profiler import comparison, kinds_table, profile_job, read_profiles, read_test_profiles, summary
 from harness.records import attempts, load_state, new_id, record_spend, write_attempt
@@ -68,6 +70,29 @@ def scratch():
     with tempfile.TemporaryDirectory() as work:
         Path(work).chmod(0o755)
         yield work
+
+
+def span(seconds: float) -> str:
+    return f"{seconds:.0f} s" if seconds < 100 else f"{seconds / 60:.1f} min"
+
+
+def wait_text(busy: dict, gpu: str, now: float) -> str:
+    """What a command whose GPU run waits says at once: the run in progress (``machine.holder``), how long it has
+    run and is expected to run, and how many other runs wait too."""
+    the = "The GPU is" if gpu_type(gpu)[1] == 1 else "The GPUs are"
+    text = f"{the} busy with {busy.get('what') or 'another GPU run'}"
+    expected, ran = busy.get("expected_s"), now - busy["started"] if "started" in busy else None
+    if ran is not None:
+        text += f", which has run for {span(ran)}"
+    if expected and ran is not None and expected > ran:
+        text += (f". About {span(expected - ran)} is left: such runs of this campaign took {span(expected)} at the "
+                 "median")
+    else:
+        text += ". The time left is unknown"
+    if queued := busy.get("queued"):
+        text += (f". {queued} other GPU command{'s wait' if queued > 1 else ' waits'} too, and the GPU goes to any one "
+                 "of them first")
+    return text + ". This command starts when the GPU is free; the run in progress is not disturbed."
 
 
 def single_steps(row: dict, limits) -> str:
@@ -146,6 +171,7 @@ class Campaign:
         self.handoff = None  # the note that the agent left for the next session
         self.last_diff = None  # the change of the last attempt stored, or the change that a step started from
         self.scripts = 0  # the scratch runs of this session
+        self.earlier = []  # the attempts of this campaign before this session
         # Each command of the agent runs in a thread of its own. It holds the lock while it reads or changes the
         # state and the workspace, and lets it go while it waits for a GPU run, so that other commands run then.
         self.lock, self.local = threading.Lock(), threading.local()
@@ -258,13 +284,31 @@ class Campaign:
     def one_arm(self) -> bool:
         return not self.state.get("two_arms")
 
-    def paid(self, *jobs: dict) -> dict:
+    def turn(self, what: str, verdicts: tuple[str, ...] = ()) -> Turn:
+        """The turn on the GPUs of a run, ``what``, whose expected time is the median time of the attempts of this
+        campaign with one of ``verdicts``."""
+        times = [record["seconds"] for record in self.earlier + self.records
+                 if record.get("verdict") in verdicts and record.get("seconds")]
+        return Turn(what, statistics.median(times) if times else None, self.waiting)
+
+    def waiting(self, busy: dict) -> None:
+        """Tells the command of this thread at once that its GPU run waits, and for what: the client prints the
+        notice of its request when it appears."""
+        text = wait_text(busy, self.runner.gpu, time.time())
+        if (request := getattr(self.local, "request", None)) is None:  # a run of the harness, between sessions
+            return print(text, flush=True)
+        notice = self.workspace / workspace.PRIVATE / "answers" / f"{request}.notice"
+        draft = notice.with_suffix(".notice.tmp")
+        draft.write_text((notice.read_text() if notice.exists() else "") + text + "\n")
+        draft.rename(notice)
+
+    def paid(self, *jobs: dict, turn: Turn | None = None) -> dict:
         """Runs jobs in one run and adds its cost to the campaign. Each job names the campaign, so its result does
         too."""
         with self.on_gpu():
             run = self.runner.run([job | {"campaign": self.state["id"]}
                                    | ({"release_memory": True} if self.state.get("release_memory") else {})
-                                   for job in jobs])
+                                   for job in jobs], turn or self.turn("a run of the harness"))
         self.state["gpu_dollars"] += run.dollars
         self.state["run_dollars"] = run.dollars
         self.save()
@@ -350,8 +394,10 @@ class Campaign:
         out = f"{what}/{self.state['target']}/{new_id()}"
         best = None if self.one_arm else workspace.export(self.workspace, self.state["best"], work / "best")
         times = {"best_times": self.times} if self.one_arm else {}
+        kind, verdicts = ("test", ("kept", "rejected")) if what == "attempts" else ("checkpoint", ("checkpoint",))
         run = self.paid(evaluation_job(self.state["target"], self.runner.gpu, out, best, candidate, self.option,
-                                       self.workload, **fields, **times))
+                                       self.workload, **fields, **times),
+                        turn=self.turn(f"{kind} {out.rsplit('/', 1)[1]}", verdicts))
         test = out.rsplit("/", 1)[1]
         self.evaluated = out
         self.notes.append(f"Test {test}. `.harness/bin/kb test {test}` shows this answer again.")
@@ -449,7 +495,7 @@ class Campaign:
                                  practice_repeats=QUICK_REPEATS, passes=TIMED_PASSES, save_images=[],
                                  caches={"best": self.caches()["best"]})
             job["arms"] = {"best": job["arms"]["candidate"]}
-            self.paid(job)
+            self.paid(job, turn=self.turn("a timing of the current best"))
             result = read_result(self.runner.store, out)
             if "harness_error" in result or result["arms"]["best"]["status"] != "ok":
                 why = result.get("harness_error") or result["arms"]["best"]["error"]
@@ -933,6 +979,7 @@ class Campaign:
             best = workspace.export(self.workspace, self.state["best"], Path(work) / "best")
             # The script reads the practice part of the originals.
             originals = base_job(self.state["target"], self.runner.gpu, self.option)["originals"]
+            kind = "warm scratch run" if warm else "scratch run"
             with self.on_gpu():
                 result, run = self.runner.scratch({"target": self.state["target"], "option": self.option,
                                                    "workload": self.workload, "campaign": self.state["id"],
@@ -940,7 +987,7 @@ class Campaign:
                                                    "originals": originals,
                                                    "script": str(script.relative_to(code)),
                                                    "arguments": arguments[1:], "seconds": SCRATCH_SECONDS}
-                                                  | ({"warm": True} if warm else {}))
+                                                  | ({"warm": True} if warm else {}), self.turn(f"{kind} {number}"))
         self.charge_scratch(run, out, ran=True)
         self.store.put(f"{out}/result.json", json.dumps(
             {"campaign": self.state["id"], "session": self.state["sessions"] + 1, "arguments": arguments,
@@ -1020,7 +1067,8 @@ class Campaign:
         with scratch() as work:
             best = workspace.export(self.workspace, commit, Path(work) / "best")
             self.paid(profile_job(self.state["target"], self.runner.gpu, out, best, self.option, self.workload,
-                                  caches={"best": self.caches()["best"]}))
+                                  caches={"best": self.caches()["best"]}),
+                      turn=self.turn("a profile of the current best"))
         self.adopt_profiles(f"{out}/profiles/best", commit)
         self.save()
 
@@ -1115,7 +1163,7 @@ class Campaign:
         """Answers one request."""
         home = self.workspace / workspace.PRIVATE
         with self.lock:
-            self.local.held, self.local.notes, self.evaluated = True, [], None
+            self.local.held, self.local.notes, self.local.request, self.evaluated = True, [], path.stem, None
             try:
                 text, code = self.answer(json.loads(path.read_text()))
             except Exception as error:  # the agent gets an answer in every case, so its command never hangs
@@ -1154,6 +1202,7 @@ class Campaign:
         self.write_profiles()
         records = [record for record in attempts(self.store, self.state["target"])
                    if (record.get("workload") or DEFAULT) == self.workload]  # the attempts of this workload only
+        self.earlier = [record for record in records if record.get("campaign") == self.state["id"]]
         if self.strategy:
             page = strategy_briefing(self.state, records, self.profile_text(), self.limits, self.rule,
                                      "\n\n".join(filter(None, [self.handoffs(), self.earlier_lists()])))
@@ -1292,9 +1341,11 @@ class Campaign:
             job = evaluation_job(self.state["target"], self.runner.gpu, out, base, best, self.option, self.workload,
                                  passes=passes, **self.checks())
             if self.one_arm:
-                result = alternated(lambda jobs: self.paid(*jobs), job, base, best, ROUNDS, self.runner.store)[0]
+                final = self.turn("the final measurement")
+                result = alternated(lambda jobs: self.paid(*jobs, turn=final), job, base, best, ROUNDS,
+                                    self.runner.store)[0]
             else:
-                self.paid(job)
+                self.paid(job, turn=self.turn("the final measurement"))
                 result = read_result(self.runner.store, out)
         self.state["final"] = {"out": out, "decision": decide(result, self.limits, self.rule)}
         self.backup()

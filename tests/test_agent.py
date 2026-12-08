@@ -96,3 +96,24 @@ def test_the_agent_runs_on_the_default_model_at_the_default_effort_unless_a_mode
 def test_the_backend_has_its_own_default_effort_unless_one_is_named(tmp_path):
     line = claude.command("prompt", tmp_path / "s.json", None, 1.0, effort="max")
     assert line[line.index("--effort") + 1] == "max" and backends.get() is backends.get("claude") is claude
+
+
+def test_a_command_prints_a_notice_of_the_harness_at_once_and_then_the_answer(tmp_path):
+    import json
+    import subprocess
+    import sys
+    import time
+
+    agent.install_commands(tmp_path)
+    home = tmp_path / ".harness"
+    command = subprocess.Popen([sys.executable, str(home / "bin" / "scratch"), "x.py"], stdout=subprocess.PIPE,
+                               text=True)
+    while not (requests := list((home / "requests").glob("*.json"))):
+        time.sleep(0.05)
+    (request,) = requests
+    assert json.loads(request.read_text()) == {"command": "scratch", "arguments": ["x.py"]}
+    (home / "answers" / f"{request.stem}.notice").write_text("The GPU is busy.\n")
+    assert command.stdout.readline() == "The GPU is busy.\n"  # before the answer
+    (home / "answers" / f"{request.stem}.notice").write_text("The GPU is busy.\nStill busy.\n")
+    (home / "answers" / f"{request.stem}.json").write_text(json.dumps({"text": "Exit code 0.", "code": 0}))
+    assert command.communicate()[0] == "Still busy.\nExit code 0.\n" and command.returncode == 0
