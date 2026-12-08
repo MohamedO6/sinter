@@ -166,6 +166,7 @@ class LocalRunner:
     sessions aside first, so that their GPU memory is free (``WarmSession.set_aside``)."""
 
     warm = True  # it runs scripts in warm sessions
+    shared = True  # its GPU runs take turns on the GPUs of the machine
 
     def __init__(self, store: str, target: str | None = None, gpu: str | None = None, timeout_s: int = 1800,
                  homes: Path | None = None):
@@ -230,8 +231,8 @@ class LocalRunner:
             printed.seek(0)
             return printed.read().decode(errors="replace"), timed_out
 
-    def run(self, jobs: list[dict]) -> Run:
-        with machine.hold_gpus(self.weights is not None), tempfile.TemporaryDirectory() as folder:
+    def run(self, jobs: list[dict], turn: machine.Turn = machine.Turn()) -> Run:
+        with machine.hold_gpus(self.weights is not None, turn), tempfile.TemporaryDirectory() as folder:
             self.set_aside()
             start, folder = time.time(), Path(folder)
             copies = self.stage(folder, jobs[0]["target"], [arm for job in jobs for arm in job["arms"].values()])
@@ -267,12 +268,12 @@ class LocalRunner:
     def home(self, campaign: str) -> Path:
         return self.homes / campaign
 
-    def scratch(self, request: dict) -> tuple[dict, Run]:
+    def scratch(self, request: dict, turn: machine.Turn = machine.Turn()) -> tuple[dict, Run]:
         self.check_readable([request["code"], *([request["best"]] if request.get("best") else [])])
         home = self.home(request["campaign"])
         home.mkdir(parents=True, exist_ok=True)
         # Every script holds the lock, also on a CPU: the end of one script acts on every process of its user.
-        with machine.hold_gpus():
+        with machine.hold_gpus(turn=turn):
             start = time.time()
             result = self.warm_run(request, home) if request.get("warm") else self.cold_run(request, home)
         seconds = time.time() - start
@@ -384,6 +385,7 @@ def harness_tar(target: str) -> bytes:
 
 class ModalRunner:
     warm = False  # each script has a sandbox of its own
+    shared = False  # so does each GPU run
 
     def __init__(self, target: str, store: str, gpu: str | None = None, timeout_s: int = 1800):
         self.target, self.store, self.timeout_s = target, store, timeout_s
@@ -456,8 +458,9 @@ class ModalRunner:
         finally:
             sandbox.terminate()
 
-    def run(self, jobs: list[dict]) -> Run:
-        """Runs the jobs in one sandbox. The sandbox ends when the jobs end, also when this machine is offline."""
+    def run(self, jobs: list[dict], turn: machine.Turn = machine.Turn()) -> Run:
+        """Runs the jobs in one sandbox. The sandbox ends when the jobs end, also when this machine is offline. It
+        waits for no other run, so ``turn`` has no use."""
         import modal
 
         folders = sorted({folder for job in jobs for folder in job["arms"].values()})
@@ -520,8 +523,9 @@ class ModalRunner:
     # The agent's scripts. Each runs in a sandbox of its own, which ends when the script ends: the agent works for
     # minutes between scripts, and a sandbox kept for the next script would be paid for that time.
 
-    def scratch(self, request: dict) -> tuple[dict, Run]:
-        """The whole life of the sandbox is paid. A failure of the sandbox is a result with ``harness_error``."""
+    def scratch(self, request: dict, turn: machine.Turn = machine.Turn()) -> tuple[dict, Run]:
+        """The whole life of the sandbox is paid. A failure of the sandbox is a result with ``harness_error``.
+        ``turn`` has no use, as in ``run``."""
         start, box = time.time(), None
         try:
             volume = self.practice(request["originals"]) if request.get("originals") else None

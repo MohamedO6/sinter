@@ -7,10 +7,15 @@ user ``nobody``, which must read the GPU Python and the weights, so the folder i
 
 import fcntl
 import hashlib
+import json
 import os
 import re
 import subprocess
+import threading
+import time
+from collections.abc import Callable
 from contextlib import contextmanager
+from dataclasses import dataclass
 from pathlib import Path
 
 from harness.config import GPU_DOLLARS_PER_SECOND
@@ -37,17 +42,61 @@ def scratch_homes() -> Path:
     return data() / "scratch"
 
 
+@dataclass(frozen=True)
+class Turn:
+    """A GPU run's turn on the GPUs: what the run is, such as "test 1a2b", and its expected time, for the runs that
+    wait for it, and what it does when it has to wait itself: ``waiting`` gets the turn of the run in progress
+    (``holder``)."""
+    what: str = ""
+    expected_s: float | None = None
+    waiting: Callable[[dict], None] | None = None
+
+
+HOLDER = "gpu.holder.json"  # the turn of the GPU run in progress, next to the lock
+queued = 0  # the GPU runs of this process that wait for the GPUs
+queued_lock = threading.Lock()
+
+
+def holder() -> dict:
+    """The turn of the GPU run in progress, with ``started``, its start time. Empty when that run named nothing."""
+    try:
+        return json.loads((data() / HOLDER).read_text())
+    except (OSError, ValueError):
+        return {}
+
+
 @contextmanager
-def hold_gpus(needed: bool = True):
-    """Waits until no other GPU run, of this process or another, holds the GPUs of the machine, and holds them."""
+def hold_gpus(needed: bool = True, turn: Turn = Turn()):
+    """Waits until no other GPU run, of this process or another, holds the GPUs of the machine, and holds them.
+    Before it waits, it calls ``turn.waiting`` with the turn of the run in progress and ``queued``, the count of the
+    other runs of this process that wait too."""
     if not needed:
         yield
         return
+    global queued
     path = data() / "gpu.lock"
     path.parent.mkdir(parents=True, exist_ok=True)
     with open(path, "a") as file:  # each holder opens the file, so threads of one process wait for each other too
-        fcntl.flock(file, fcntl.LOCK_EX)
-        yield
+        try:
+            fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            with queued_lock:
+                others, queued = queued, queued + 1
+            try:
+                if turn.waiting:
+                    turn.waiting(holder() | {"queued": others})
+                fcntl.flock(file, fcntl.LOCK_EX)
+            finally:
+                with queued_lock:
+                    queued -= 1
+        mine = path.with_name(HOLDER)
+        draft = mine.with_suffix(f".{os.getpid()}.{threading.get_ident()}")
+        draft.write_text(json.dumps({"what": turn.what, "expected_s": turn.expected_s, "started": time.time()}))
+        draft.rename(mine)
+        try:
+            yield
+        finally:
+            mine.unlink(missing_ok=True)
 
 
 def python_env(target: str, runtime: bytes) -> Path:

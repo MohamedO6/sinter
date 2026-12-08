@@ -297,6 +297,40 @@ def test_one_gpu_run_at_a_time_holds_the_machines_gpus(monkeypatch):
     assert max(most) == 1
 
 
+
+def test_a_gpu_run_that_must_wait_is_told_at_once_what_holds_the_gpus(tmp_path, monkeypatch):
+    import threading
+    from harness import machine
+
+    monkeypatch.setenv(machine.DATA_ENV, str(tmp_path))
+    held, release, told, then = threading.Event(), threading.Event(), [], []
+
+    def hold():
+        with machine.hold_gpus(turn=machine.Turn("test 1a2b", 180.0)):
+            held.set()
+            release.wait()
+
+    def wait():
+        turn = machine.Turn("scratch run", waiting=lambda busy: told.append(busy) or release.set())
+        with machine.hold_gpus(turn=turn):
+            then.append(machine.holder())
+
+    first = threading.Thread(target=hold)
+    first.start()
+    held.wait()
+    waiter = threading.Thread(target=wait)
+    waiter.start()
+    first.join()
+    waiter.join()
+    (busy,) = told
+    assert busy["what"] == "test 1a2b" and busy["expected_s"] == 180.0 and busy["queued"] == 0
+    assert time.time() - 5 < busy["started"] <= time.time()
+    assert then[0]["what"] == "scratch run" and machine.holder() == {}  # the waiter held the GPUs, and let them go
+    with machine.hold_gpus(turn=machine.Turn(waiting=told.append)):  # a free lock: no wait to tell of
+        pass
+    assert len(told) == 1
+
+
 class TimedOutBox(FakeBox):
     """A sandbox that Modal stopped at its time limit, with exit code 124, after the run printed two lines."""
     stdout = io.StringIO("loaded\ncase 3\n")
