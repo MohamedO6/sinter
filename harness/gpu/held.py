@@ -1,22 +1,25 @@
 """Values that a process holds for the rest of its life: in a warm session (``harness.gpu.session``), for every later
-script too. Each value is held with a fingerprint of its arrays and tensors, and ``changed`` drops a value whose
-arrays or tensors a script changed in place, so that the next script makes it again.
+script too. Each value is held with a fingerprint of the arrays and tensors that scripts share, and ``changed`` drops
+a value whose shared arrays or tensors a script changed in place, so that the next script makes it again.
 
 Two kinds of value are held:
 
 - The weights that the loaders of ``LOADERS`` read from a file or a folder under ``$WEIGHTS_DIR``. In a warm session
-  (``install``) a second call with the same arguments returns what the first read, so the weights are read once. A
-  dict comes back as a new dict of the same arrays. What the code does with the weights after that, such as a
-  conversion or a repacking, runs again in each script.
+  (``install``) the weights are read once, and each call with the same arguments gets its own copy of what the first
+  read (``copy_of``), so that the code may change what it loads, such as a model's layers, hooks or the device of its
+  weights, without changing what the next script gets. What the code does with the weights runs again in each script.
 - The values that a script keeps with ``bench.keep``, each under its name and the version of the code that made it.
+  Each call gets the value itself.
 """
 
+import copy
 import functools
 import hashlib
 import importlib.abc
 import importlib.util
 import os
 import sys
+import types
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
@@ -36,32 +39,71 @@ class Held:
     value: Any
     version: str
     fingerprint: str
+    copied: bool = False  # each call gets a copy, which shares only the tensors outside host memory
 
 
 HELD: dict[str, Held] = {}
+ATOMIC = (type, types.ModuleType, types.FunctionType, types.BuiltinFunctionType, types.MethodType, str, bytes, int,
+          float, complex, bool, type(None))
 
 
-def keep(name: str, make: Callable[[], Any], version: str = "") -> Any:
+def keep(name: str, make: Callable[[], Any], version: str = "", copied: bool = False) -> Any:
     """The value held under ``name``, made with ``make`` when there is none or when it was made for another
-    ``version``."""
+    ``version``. ``copied``: the caller hands out only copies of it (``copy_of``)."""
     if name not in HELD or HELD[name].version != version:
         HELD.pop(name, None)  # the earlier value can go before the next is made
         value = make()
-        HELD[name] = Held(value, version, fingerprint(value))
+        HELD[name] = Held(value, version, fingerprint(value, host=not copied), copied)
     return HELD[name].value
 
 
 def changed() -> list[str]:
-    """Drops the held values whose arrays or tensors changed since they were made, and returns their names."""
-    names = [name for name, held in HELD.items() if fingerprint(held.value) != held.fingerprint]
+    """Drops the held values whose shared arrays or tensors changed since they were made, and returns their names."""
+    names = [name for name, held in HELD.items()
+             if fingerprint(held.value, host=not held.copied) != held.fingerprint]
     for name in names:
         del HELD[name]
     return names
 
 
-def fingerprint(value: Any) -> str:
+def on_host(item: Any) -> bool:
+    """Whether ``item``, an array or a tensor, is in host memory."""
+    return isinstance(item, np.ndarray) or item.device.type == "cpu"
+
+
+def copy_of(value: Any) -> Any:
+    """A copy of ``value`` for one script: of every object in it, such as the modules of a model with their hooks,
+    and of its arrays and tensors in host memory, which costs host memory and a copy at its bandwidth. A plain tensor
+    on a device is shared, so that the copy takes no device memory: a script that writes into it changes the held
+    value, which ``changed`` then drops."""
+    torch = sys.modules.get("torch")
+    memo: dict[int, Any] = {}
+    seen, left = set(), [value]
+    while torch is not None and left:
+        item = left.pop()
+        if isinstance(item, ATOMIC) or id(item) in seen:
+            continue
+        seen.add(id(item))
+        if isinstance(item, (np.ndarray, torch.Tensor)):
+            if not on_host(item) and type(item) in (torch.Tensor, torch.nn.Parameter) and item.is_leaf:
+                shared = item.detach()
+                if type(item) is torch.nn.Parameter:
+                    shared = torch.nn.Parameter(shared, requires_grad=item.requires_grad)
+                shared.__dict__.update(item.__dict__)
+                memo[id(item)] = shared  # its own object, so that the script may give it other data
+        elif isinstance(item, dict):
+            left.extend(item.values())
+        elif isinstance(item, (list, tuple, set, frozenset)):
+            left.extend(item)
+        elif hasattr(item, "__dict__"):
+            left.extend(vars(item).values())
+    return copy.deepcopy(value, memo)
+
+
+def fingerprint(value: Any, host: bool = True) -> str:
     """A digest of the arrays and tensors in ``value``, found in dicts, lists and tuples and in the state of a torch
-    module: their names, shapes, types and bytes. It is the same on every device."""
+    module: their names, shapes, types and bytes. It is the same on every device. ``host``: with those in host
+    memory."""
     parts = []
 
     def walk(item, where: str) -> None:
@@ -73,9 +115,11 @@ def fingerprint(value: Any) -> str:
             for index, part in enumerate(item):
                 walk(part, f"{where}/{index}")
         elif isinstance(item, np.ndarray):
-            parts.append(f"{where} {item.dtype} {item.shape} {array_sums(item)}")
+            if host:
+                parts.append(f"{where} {item.dtype} {item.shape} {array_sums(item)}")
         elif torch is not None and isinstance(item, torch.Tensor):
-            parts.append(f"{where} {item.dtype} {tuple(item.shape)} {tensor_sums(torch, item)}")
+            if host or not on_host(item):
+                parts.append(f"{where} {item.dtype} {tuple(item.shape)} {tensor_sums(torch, item)}")
         elif torch is not None and isinstance(item, torch.nn.Module):
             walk(dict(item.state_dict()), where)
 
@@ -125,14 +169,22 @@ def weight_path(args: tuple, kwargs: dict) -> Path | None:
 
 
 def remembered(name: str, read: Callable, args: tuple, kwargs: dict) -> Any:
-    """What ``read`` returns, held when the call reads the weights under ``$WEIGHTS_DIR``."""
+    """A copy of what ``read`` returns, held when the call reads the weights under ``$WEIGHTS_DIR``. What cannot be
+    copied goes to this call itself and is read again by the next."""
     path = weight_path(args, kwargs)
     if path is None:
         return read(*args, **kwargs)
     rest = [repr(arg) for arg in args[1:]] + [f"{key}={value!r}" for key, value in sorted(kwargs.items())
                                               if key not in PATH_ARGUMENTS]
-    value = keep(f"{name}({', '.join([str(path), *rest])})", lambda: read(*args, **kwargs))
-    return dict(value) if isinstance(value, dict) else value
+    key = f"{name}({', '.join([str(path), *rest])})"
+    value = keep(key, lambda: read(*args, **kwargs), copied=True)
+    try:
+        return copy_of(value)
+    except Exception as error:
+        del HELD[key]
+        print(f"harness: the warm session cannot copy {key} ({error!r}), so the next script reads it again",
+              file=sys.stderr)
+        return value
 
 
 def patch(module, names: tuple[str, ...]) -> None:

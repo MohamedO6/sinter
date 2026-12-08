@@ -221,13 +221,16 @@ what a script keeps. A warm script has what a script above has, and:
 - Your code is imported again for each script, from the script's own copy of this folder. A value that you kept
   from an earlier script still uses the code that made it.
 - The weights that `safetensors`, `torch.load` and the `from_pretrained` of `transformers` and `diffusers` read from
-  `$WEIGHTS_DIR` are read once: a later call with the same arguments returns the same arrays. What your code does
-  with them after the read runs again in each script.
+  `$WEIGHTS_DIR` are read once. Each call with the same arguments gets its own copy of what was read, so your code
+  may cut layers, add hooks, swap weights or move the model to the GPU, and the next script still gets it as read.
+  Weights in host memory are copied, a fraction of a second per GB; tensors that were read onto the GPU are shared.
+  What your code does with the weights runs again in each script.
 - `bench.keep(name, make, *code)` holds `make()` for the later scripts, for example the current best loaded or the
   weights in another layout. It is made again when the source of `code`, such as the function that changes the
   layout, is not the source it was made with.
-- A held value whose arrays or tensors a script changed in place is dropped at the end of the script, and the
-  answer says so.
+- A held value whose shared arrays or tensors a script writes into, such as weights read onto the GPU or a value of
+  `bench.keep`, is dropped at the end of the script, and the answer says so. The next script that asks for it reads
+  or makes it again.
 - Between two scripts, every process of the warm session is stopped. A warm script has no network.
 - A test, a checkpoint or a script without `--warm` sets the warm session aside, to free the GPU: where the machine
   has NVIDIA's `cuda-checkpoint`, its GPU memory waits in host memory and it stays warm, and else it ends. A warm
