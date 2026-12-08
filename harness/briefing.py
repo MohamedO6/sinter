@@ -213,10 +213,11 @@ only `test` can keep a change. What a script has:
 WARM = """\
 ## Warm scripts
 
-`.harness/bin/scratch --warm scratch/<name>.py [arguments]` runs the script in the warm session of this campaign: one
-process on the GPU that runs your warm scripts one after another, so that what one script set up is still there for
-the next: the imported packages, the CUDA setup, the kernels compiled in the process, the weights that were read and
-what a script keeps. A warm script has what a script above has, and:
+On this machine `.harness/bin/scratch scratch/<name>.py [arguments]` runs the script in the warm session of this
+campaign: one process on the GPU that runs your scripts one after another, so that what one script set up is still
+there for the next: the imported packages, the CUDA setup, the kernels compiled in the process, the weights that were
+read and what a script keeps. `.harness/bin/scratch --cold scratch/<name>.py [arguments]` runs the script in a
+process of its own, which starts with nothing. A warm script has what a script above has, and:
 
 - Your code is imported again for each script, from the script's own copy of this folder. A value that you kept
   from an earlier script still uses the code that made it.
@@ -232,7 +233,7 @@ what a script keeps. A warm script has what a script above has, and:
   `bench.keep`, is dropped at the end of the script, and the answer says so. The next script that asks for it reads
   or makes it again.
 - Between two scripts, every process of the warm session is stopped. A warm script has no network.
-- A test, a checkpoint or a script without `--warm` sets the warm session aside, to free the GPU: where the machine
+- A test, a checkpoint or a cold script sets the warm session aside, to free the GPU: where the machine
   has NVIDIA's `cuda-checkpoint`, its GPU memory waits in host memory and it stays warm, and else it ends. A warm
   script that reaches its time limit, ends the process or breaks its CUDA setup ends it too. The next warm script
   then starts a new warm session, from a snapshot of the warm session after its first script where the machine has

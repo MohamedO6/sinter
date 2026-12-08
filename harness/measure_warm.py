@@ -12,7 +12,7 @@ kind of trial. It stores nothing.
   which the session keeps. It compares the output with that of the first trial and times it.
 - ``step``: loads the code in the warm session and runs one single step from the original's stored state, compares
   it with the original's next state and times it.
-- ``cold step``: the step trial in a process of its own, as a script without ``--warm`` runs.
+- ``cold step``: the step trial in a process of its own, as ``scratch --cold`` runs.
 - ``aside``: sets the session aside as a test does; ``after aside`` is the step trial after it.
 - ``crash``: a script that ends the session's process; ``after crash`` is the step trial after it.
 """

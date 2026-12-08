@@ -55,9 +55,10 @@ def test_the_briefing_says_what_a_scratch_run_has():
     assert "The source of the installed packages" in page and "bit for bit" not in page
     for name in ("load", "cases", "warm", "output", "check", "original", "state", "limits"):  # the names are real
         assert f"bench.{name}(" in page and callable(getattr(bench, name))
-    assert "--warm" not in page
+    assert "--cold" not in page and "warm session" not in page
     warm = briefing(state, [], "", Limits(1.0, 2.0), warm=True)
-    assert "`.harness/bin/scratch --warm scratch/<name>.py [arguments]`" in warm and callable(bench.keep)
+    assert "`.harness/bin/scratch scratch/<name>.py [arguments]` runs the script in the warm session" in warm
+    assert "`.harness/bin/scratch --cold scratch/<name>.py [arguments]`" in warm and callable(bench.keep)
     assert "`bench.keep(name, make, *code)`" in warm and all(name in held.LOADERS for name in
                                                              ("safetensors.torch", "torch", "transformers.modeling_utils",
                                                               "diffusers.models.modeling_utils"))
