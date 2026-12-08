@@ -37,7 +37,7 @@ from pathlib import Path
 
 from harness.adapter import load_target
 from harness.gpu.arm import HARNESS_ROOT, SECRET_PREFIXES, tool_env
-from harness.gpu.processes import SCRATCH_USER, end_running
+from harness.gpu.processes import SCRATCH_NAME, SCRATCH_USER, end_running
 
 STDOUT_CHARS = 8000  # the tail of stdout that comes back
 STDERR_CHARS = 4000
@@ -68,8 +68,11 @@ NAMED = {"SCRATCH_TARGET": "target", "SCRATCH_OPTION": "option", "SCRATCH_WORKLO
 
 
 def environment(request: dict, paths: list[str], home: Path, out: Path) -> dict[str, str]:
-    """The variables of a script: those of this process without the secrets, and those that name what it has."""
+    """The variables of a script: those of this process without the secrets, and those that name what it has. As
+    root, ``USER`` and ``LOGNAME`` name ``SCRATCH_USER``, which has no account, for the libraries that look up the
+    user's name, such as ``getpass.getuser()``."""
     env = {key: value for key, value in os.environ.items() if not key.startswith(SECRET_PREFIXES)}
+    env |= {"USER": SCRATCH_NAME, "LOGNAME": SCRATCH_NAME} if os.geteuid() == 0 else {}
     env |= {"PYTHONPATH": os.pathsep.join(paths), "HOME": str(home), "TMPDIR": str(home),
             "SCRATCH_OUT": str(out), "PYTHONUNBUFFERED": "1", "PYTHONDONTWRITEBYTECODE": "1"}
     return env | {variable: request[field] for variable, field in NAMED.items() if request.get(field)}
