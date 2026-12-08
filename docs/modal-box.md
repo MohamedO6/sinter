@@ -40,6 +40,6 @@ git fetch origin campaign/<id>:campaign/<id>     # the campaign to start from
 
 ## When the machine ends
 
-The store keeps the campaign after every iteration. On a new machine, set up as above, then run `calibrate --write` again or copy `limits.json`, and continue with `sinter campaign --resume <id>`. At the end, `sinter export --campaign <id>` puts the kept commits on a branch; push it from a clone with GitHub access.
+The store keeps the campaign after every session. On a new machine, set up as above, then run `calibrate --write` again or copy `limits.json`, and continue with `sinter campaign --resume <id>`. At the end, `sinter export --campaign <id>` puts the kept commits on a branch; push it from a clone with GitHub access.
 
 Stop the machine with `python -m harness.box --stop <sandbox id>`.

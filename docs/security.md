@@ -10,7 +10,7 @@ Set in `harness/backends/claude.py` and `harness/agent.py`:
 - File tools stay in the workspace (`--restricted`). They are denied the repository, `~/.aws`, `~/.ssh`, `~/.claude`, `~/.claude.json` and `~/.modal.toml`.
 - The shell runs in the Claude Code sandbox: it writes only the workspace, cannot read the home folder or the campaign folders outside the workspace, and reaches only the hosts in `SHELL_DOMAINS`. No command runs outside the sandbox.
 - The session gets only the variables in `KEPT` (path, locale, proxy, Claude Code login). Shell commands do not get the login.
-- `--max-budget-usd` and the iteration's deadline bound each session.
+- `--max-budget-usd` and the campaign's deadline for a session bound each session.
 
 ## What bounds the code under test
 
