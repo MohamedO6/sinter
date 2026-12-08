@@ -6,7 +6,7 @@ import pytest
 from harness import cleanup, hosts
 from harness.adapter import starting_code
 from harness.cli import main
-from harness.config import ITERATION_S
+from harness.config import SESSION_S
 from harness.evaluation import code_hash
 from harness.store import LocalStore
 
@@ -38,7 +38,7 @@ def test_only_volumes_that_the_harness_named_and_no_longer_needs_are_listed(tmp_
     store = LocalStore(tmp_path / "store")
     campaign(store, "ended", stopped="the caps are used")
     campaign(store, "busy")
-    campaign(store, "crashed", age=ITERATION_S * 2)
+    campaign(store, "crashed", age=SESSION_S * 2)
     campaign(store, "box-on", host="modal-cpu")
     campaign(store, "box-off", host="modal-cpu")
     sandboxes.update({"box-on": Sandbox(None), "box-off": Sandbox(0)})

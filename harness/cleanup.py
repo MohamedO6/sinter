@@ -17,7 +17,7 @@ import time
 
 from harness import hosts
 from harness.adapter import names, starting_code
-from harness.config import GRACE_S, ITERATION_S, modal_name
+from harness.config import GRACE_S, SESSION_S, modal_name
 from harness.evaluation import code_hash
 
 PRACTICE = re.compile(r"(?P<target>\w+)-(?P<gpu>.+?)-(?P<hash>[0-9a-f]{12})(?:-.*)?")
@@ -29,7 +29,7 @@ def running(state: dict, now: float) -> bool:
     if state["host"] != "laptop":
         sandbox = hosts.find(state["id"])
         return sandbox is not None and sandbox.poll() is None
-    return not state["stopped"] and now - state["saved_at"] < ITERATION_S + GRACE_S
+    return not state["stopped"] and now - state["saved_at"] < SESSION_S + GRACE_S
 
 
 def unneeded(volumes: list[str], store, now: float | None = None) -> dict[str, str]:

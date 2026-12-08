@@ -14,7 +14,7 @@ from harness.adapter import TARGETS, Target, load_target
 from harness.workload import DEFAULT, definition, practice_cases, shares
 from harness.compare import Limits
 from harness.install import gpu_python
-from harness.config import (GRACE_S, ITERATION_S, PROJECT_MISSES, QUICK_REPEATS, SCRATCH_SECONDS, STEPS_PER_PROJECT,
+from harness.config import (GRACE_S, SESSION_S, PROJECT_MISSES, QUICK_REPEATS, SCRATCH_SECONDS, STEPS_PER_PROJECT,
                             TIMED_PASSES, gpu_type)
 from harness.verdict import Rule, look_z
 
@@ -336,7 +336,7 @@ def fact_card(gpu: str) -> str:
 
 def standing(state: dict) -> str:
     caps = state["caps"]
-    lines = [f"- Iteration {state['iterations'] + 1}. Evaluations in a row with no kept change: {state['streak']} "
+    lines = [f"- Iteration {state['sessions'] + 1}. Evaluations in a row with no kept change: {state['streak']} "
              f"of {caps['max_failures_in_a_row']}."]
     if state.get("baseline_s"):
         lines.append(f"- The code at the start of this campaign: about {state['baseline_s']:.3f} s per "
@@ -349,9 +349,9 @@ def standing(state: dict) -> str:
                  f"cost ${state.get('run_dollars', 0) or 0:.2f}. The harness ends the campaign when the budget "
                  "no longer pays for an iteration, so do not hold work back to save it.")
     used = state.get("seconds", 0.0)
-    session = min(ITERATION_S, max(0.0, caps["hours"] * 3600 - used) + GRACE_S)
+    session = min(SESSION_S, max(0.0, caps["hours"] * 3600 - used) + GRACE_S)
     lines.append(f"- Time: {used / 3600:.1f} of the {caps['hours']:g} hours of the campaign used. This session ends "
-                 f"after at most {session / 60:.0f} minutes: {ITERATION_S / 3600:g} hours, or {GRACE_S / 60:.0f} "
+                 f"after at most {session / 60:.0f} minutes: {SESSION_S / 3600:g} hours, or {GRACE_S / 60:.0f} "
                  "minutes after the time of the campaign is used. Once the GPU budget does not pay for one more run "
                  "like the last, or the time is used, `test`, `checkpoint` and `scratch` run nothing.")
     return "\n".join(lines)

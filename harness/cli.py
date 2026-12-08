@@ -24,7 +24,7 @@ from harness.gpu.arm import isolation_warning, unreadable, unreadable_message
 from harness.evaluation import alternated, evaluation_job, limits, limits_key, originals_job, read_result
 from harness.profiler import (kinds_table, load_profile_job, load_summary, profile_job, read_profile, read_profiles,
                               summary)
-from harness.records import attempts, new_id
+from harness.records import attempts, load_state, new_id
 from harness.runners import LocalRunner, ModalRunner, Run, confirm
 from harness.store import open_store
 from harness.verdict import decide, hidden_report, kind_table
@@ -222,14 +222,14 @@ def stored_state(args, campaign_id: str) -> dict:
     store = open_store(store_of(args))
     if not store.exists(key):
         raise SystemExit(f"The store has no campaign {campaign_id}.")
-    state = json.loads(store.get(key))
+    state = load_state(store.get(key))
     args.target, args.gpu = state["target"], args.gpu or state["gpu"]
     return state
 
 
 def evidence(state: dict, store) -> str:
     """The kept changes of a campaign up to its last save, with the measurement of each."""
-    lines = [f"campaign {state['id']}: {state['iterations']} iterations, {state['kept']} kept, "
+    lines = [f"campaign {state['id']}: {state['sessions']} iterations, {state['kept']} kept, "
              f"GPU ${state['gpu_dollars']:.2f}, agent ${state['agent_dollars']:.2f}"]
     for record in sorted(attempts(store, state["target"]), key=lambda record: record["created"]):
         if record["campaign"] == state["id"] and record["verdict"] == "kept" and report.saved(state, None, record):
@@ -360,7 +360,7 @@ def start_on_host(args) -> None:
             state = current.state
     passed = ["--yes"] + (["--modal"] if on_modal(args) else [])  # the person was asked here; the sandbox has no terminal
     caps = [(f"--{name.replace('_', '-')}", value) for name, value in given_caps(args).items()] if args.resume else []
-    for name, value in (("--store", store_of(args)), ("--model", args.model), ("--max-iterations", args.max_iterations),
+    for name, value in (("--store", store_of(args)), ("--model", args.model), ("--max-sessions", args.max_sessions),
                         ("--message", args.message if args.resume else None), *caps):
         passed += [name, str(value)] if value is not None else []
     sandbox = hosts.HOSTS[args.host](state["id"], passed, state["caps"]["hours"], state["target"])
@@ -394,9 +394,9 @@ def campaign(args) -> None:
             current.state["two_arms"] = True
         current.save()
     print(f"campaign {current.state['id']} in {current.folder}", flush=True)
-    reason = current.run(args.model, args.max_iterations)
+    reason = current.run(args.model, args.max_sessions)
     print(f"stopped: {reason}")
-    if args.max_iterations is None:
+    if args.max_sessions is None:
         current.finish()
         current.runner.drop_scratch(current.state["id"])  # the campaign has ended: its scratch home is not needed
     print(evidence(current.state, current.store))
@@ -530,7 +530,7 @@ def main(argv: list[str] | None = None) -> None:
     sub.add_argument("--message", help="your own instructions to the agent, shown in every briefing; with --folder "
                                        "or --resume, it replaces the message of the campaign")
     sub.add_argument("--model", help="the model of the agent; the default is AGENT_MODEL in harness/config.py")
-    sub.add_argument("--max-iterations", type=int, help="stop after this many iterations, with no final measurement")
+    sub.add_argument("--max-sessions", type=int, help="stop after this many iterations, with no final measurement")
     command("status", status, "the state, the attempts and the cost of a campaign", ("store",)).add_argument(
         "--campaign", metavar="ID", required=True)
     sub = command("report", report_command, "what happened in a campaign: outcomes, times, costs and tests",

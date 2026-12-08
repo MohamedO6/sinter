@@ -46,9 +46,9 @@ def problems(text: str) -> list[str]:
     return found
 
 
-def entry(number: int, iteration: int, text: str) -> dict:
+def entry(number: int, session: int, text: str) -> dict:
     """What the state of the campaign holds of one list."""
-    return {"n": number, "iteration": iteration,
+    return {"n": number, "session": session,
             "directions": [{"n": direction["n"], "title": direction["title"]} for direction in parse(text)]}
 
 

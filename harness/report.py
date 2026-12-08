@@ -19,6 +19,7 @@ from concurrent.futures import ThreadPoolExecutor
 import numpy as np
 
 from harness import backends
+from harness.records import load_state
 from harness.verdict import arms, kind_table, measured
 
 RUNS = ("attempts", "checks", "profiles")  # the prefixes of the runs that iterations start
@@ -72,7 +73,7 @@ def belongs(state: dict, result: dict | None, record: dict | None) -> bool:
 def load(store, campaign_id: str) -> dict:
     """The state, the session outcomes, the runs and the stored results of the scratch scripts of one campaign. The
     reads run in parallel threads."""
-    state = json.loads(store.get(f"campaigns/{campaign_id}/state.json"))
+    state = load_state(store.get(f"campaigns/{campaign_id}/state.json"))
     target, read = state["target"], lambda key: json.loads(store.get(key))
     with ThreadPoolExecutor(THREADS) as pool:
         listed = list(pool.map(store.keys, [f"campaigns/{campaign_id}/sessions/", "spend/", f"scratch/{target}/",
@@ -122,7 +123,7 @@ def failed(result: dict) -> bool:
 
 
 def head(state: dict) -> list[str]:
-    hours = f"{state['iterations']} iterations, {state['seconds'] / 3600:.1f} hours"
+    hours = f"{state['sessions']} iterations, {state['seconds'] / 3600:.1f} hours"
     stopped = f"stopped: {state['stopped']}" if state["stopped"] else f"running; last saved {state['saved']}"
     workload = f"     workload {state['workload']}" if state.get("workload") else ""
     mode = ("two arms side by side (--two-arms)" if state.get("two_arms")
@@ -134,7 +135,7 @@ def head(state: dict) -> list[str]:
 def unsaved_lines(state: dict, unsaved: list[dict]) -> list[str]:
     """The runs of the iteration that is still running. The other sections leave them out."""
     kinds = Counter("attempt" if run["record"] else run["where"].rstrip("s") for run in unsaved)
-    lines = [f"NOT SAVED  iteration {state['iterations'] + 1} is still running; the campaign saves at the end of each "
+    lines = [f"NOT SAVED  iteration {state['sessions'] + 1} is still running; the campaign saves at the end of each "
              "iteration", "           the other sections leave out its runs: "
              + ", ".join(f"{n} {kind}{'s' if n > 1 else ''}" for kind, n in sorted(kinds.items()))]
     lines += [f"           attempt {run['id']}: {run['record']['verdict']}" for run in unsaved if run["record"]]
@@ -160,8 +161,8 @@ def result_lines(state: dict, records: list[dict]) -> list[str]:
     return lines
 
 
-def iteration_lines(state: dict, runs: list[dict]) -> list[str]:
-    count = state["iterations"]
+def session_lines(state: dict, runs: list[dict]) -> list[str]:
+    count = state["sessions"]
     if not count:
         return ["ITERATION  none yet"]
     tests = sum(run["seconds"] for run in runs if run["where"] != "profiles") / count
@@ -274,7 +275,7 @@ def long_summary(state: dict) -> list[str]:
     lists, projects = state.get("strategies") or [], state.get("projects") or []
     counted = lambda what, iterations: f"{len(iterations)} {what}" + (
         f", in iterations {', '.join(map(str, iterations))}" if iterations else "")
-    sessions = counted("lists of directions", [listed["iteration"] for listed in lists])
+    sessions = counted("lists of directions", [listed["session"] for listed in lists])
     if "strategy_sessions" in state:
         sessions = f"{counted('strategy sessions', state['strategy_sessions'])}; {sessions}"
     ends = Counter(project["status"] for project in projects)
@@ -360,7 +361,7 @@ def text(loaded: dict, other: dict | None = None) -> str:
     state, runs = loaded["state"], loaded["runs"]
     records = [run["record"] for run in runs if run["record"]]
     sections = [head(state), *([unsaved_lines(state, loaded["unsaved"])] if loaded.get("unsaved") else []),
-                result_lines(state, records), iteration_lines(state, runs), test_lines(runs),
+                result_lines(state, records), session_lines(state, runs), test_lines(runs),
                 scratch_lines(state, loaded["scratch"]),
                 rejected_lines(records), long_lines(state), kept_lines(records),
                 problem_lines(loaded["sessions"], runs)]

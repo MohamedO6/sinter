@@ -169,10 +169,10 @@ def test_the_report_counts_strategy_sessions_and_projects_apart(campaign, tmp_pa
 
 def test_report_and_status_read_the_records_of_an_older_campaign(campaign, tmp_path, capsys):
     """Older campaigns stored fields and verdicts that no campaign makes now."""
-    campaign.iteration(arguments=[sys.executable, "-c", "print('{}')"])
+    campaign.session(arguments=[sys.executable, "-c", "print('{}')"])
     state = json.loads(campaign.store.get("campaigns/fake-1/state.json"))
     del state["strategy_sessions"]
-    state["projects"] = [{"id": "p", "name": "old", "plan": "a plan", "direction": None, "iteration": 1, "step": 2,
+    state["projects"] = [{"id": "p", "name": "old", "plan": "a plan", "direction": None, "session": 1, "step": 2,
                           "misses": 1, "last": "o2", "status": "abandoned", "reason": "black images", "steps": []}]
     campaign.store.put("campaigns/fake-1/state.json", json.dumps(state).encode())
     old = {"target": "fake", "campaign": "fake-1", "created": "2026-01-01 00:00:00", "decision": {}, "reasons": [],

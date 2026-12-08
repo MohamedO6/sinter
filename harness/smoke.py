@@ -76,11 +76,11 @@ def run(host: str, store_uri: str | None = None, model: str | None = None,
         current = Campaign.create(Path(parent) / f"fake-smoke-{new_id()}", "fake", LocalRunner(store_uri),
                                   dict(CAPS), message=MESSAGE, host=host)
         if host == "laptop":
-            current.iteration(model, arguments)
+            current.session(model, arguments)
             printed = ""
         else:
             current.backup()
-            passed = ["--store", store_uri, "--max-iterations", "1"] + (["--model", model] if model else [])
+            passed = ["--store", store_uri, "--max-sessions", "1"] + (["--model", model] if model else [])
             hosts.HOSTS[host](current.state["id"], passed, CAPS["hours"], "fake")
             printed = wait(current.state["id"])
     ok, reason, session = verdict(open_store(store_uri), current.state["id"])
