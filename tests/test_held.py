@@ -80,13 +80,54 @@ def test_a_loader_reads_the_weights_under_the_weights_folder_once(tmp_path, monk
     import weightsio
 
     first, again = weightsio.load(str(weights / "w.npy")), weightsio.load(weights / "w.npy")
-    assert first is not again and first["w"] is again["w"] and len(weightsio.READS) == 1
+    assert first["w"] is not again["w"] and len(weightsio.READS) == 1  # each call has its own copy
     weightsio.load(weights / "w.npy", scale=2)  # other arguments read again
     weightsio.load(tmp_path / "elsewhere.npy")
     weightsio.load(tmp_path / "elsewhere.npy")  # outside the weights folder every call reads
     model = weightsio.Model.from_pretrained(weights / "w.npy")
-    assert weightsio.Model.from_pretrained(weights / "w.npy") is model and len(weightsio.READS) == 5
+    model[0][0] = 9.0
+    model.append(np.ones(2))
+    again = weightsio.Model.from_pretrained(weights / "w.npy")
+    assert len(again) == 1 and again[0].tolist() == [0.0, 1.0, 2.0] and len(weightsio.READS) == 5
     first["w"][0] = 9.0
-    assert len(held.changed()) == 1  # the next call reads it again
+    assert held.changed() == []  # a change to a copy changes nothing that is held
     weightsio.load(weights / "w.npy")
-    assert len(weightsio.READS) == 6
+    assert len(weightsio.READS) == 5
+
+
+def test_a_model_changed_by_the_code_that_loads_it_leaves_the_next_copy_as_read():
+    torch = pytest.importorskip("torch")
+    loaded = held.keep("model", lambda: (torch.nn.Sequential(*[torch.nn.Linear(4, 4) for _ in range(3)]), {}),
+                       copied=True)
+    model, _ = held.copy_of(loaded)
+    model[0].weight = torch.nn.Parameter(model[0].weight[:2])  # a weight swapped for a view
+    del model[2:]  # layers cut
+    model.register_forward_hook(lambda *_: None)
+    model.to(torch.float64)
+    again, _ = held.copy_of(loaded)
+    assert len(again) == 3 and not again._forward_hooks and again[0].weight.shape == (4, 4)
+    assert again[1].weight.dtype == torch.float32 and again[1].weight.data_ptr() != loaded[0][1].weight.data_ptr()
+    assert held.changed() == []
+
+
+def test_a_tensor_outside_host_memory_is_shared_and_a_write_into_it_drops_the_value(monkeypatch):
+    torch = pytest.importorskip("torch")
+    monkeypatch.setattr(held, "on_host", lambda item: False)  # as if on a GPU
+    loaded = held.keep("model", lambda: torch.nn.Linear(2, 2), copied=True)
+    model = held.copy_of(loaded)
+    assert model.weight is not loaded.weight and model.weight.data_ptr() == loaded.weight.data_ptr()
+    model.weight = torch.nn.Parameter(torch.zeros(2, 2))
+    assert held.changed() == []
+    held.copy_of(loaded).weight.data.add_(1.0)
+    assert held.changed() == ["model"]
+
+
+def test_a_value_that_cannot_be_copied_goes_to_its_call_and_is_read_again(tmp_path, monkeypatch, capsys):
+    import threading
+
+    monkeypatch.setenv("WEIGHTS_DIR", str(tmp_path))
+    reads = []
+    read = lambda path: reads.append(path) or {"lock": threading.Lock()}
+    first = held.remembered("read", read, (str(tmp_path / "w"),), {})
+    assert held.remembered("read", read, (str(tmp_path / "w"),), {}) is not first and len(reads) == 2
+    assert "cannot copy read(" in capsys.readouterr().err and held.HELD == {}
