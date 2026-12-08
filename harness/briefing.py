@@ -85,7 +85,7 @@ and a kept test sets the count of evaluations in a row with no kept change to 0.
     Rules).
 - `.harness/bin/scratch <script.py> [arguments]`: runs one script of yours on the GPU in seconds, with no
   evaluation. See "Scratch runs" below.
-- Each command runs as soon as you call it, also while another one runs, and each GPU run has a GPU of its own.
+{sharing}
   A command run with the Bash tool's `run_in_background` lets you go on working; you are told when it ends. A test
   commits the files as they are when it starts and measures that commit: edits after that do not change it. A test
   can be kept only against the best that it measured against, so a test that ends after another test was kept while
@@ -390,6 +390,19 @@ def machine(state: dict) -> str:
     return "- This machine does not have the packages of the GPU box.\n" if runtime.exists() else ""
 
 
+def sharing(gpu: str, shared: bool) -> str:
+    """The rule on when a command runs. ``shared``: the GPU runs take turns on the GPUs of one machine."""
+    text = "- Each command runs as soon as you call it, also while another one runs"
+    if shared:
+        them = "it" if gpu_type(gpu)[1] == 1 else "them all"
+        text += (f". This machine has {gpus(gpu)}, and one GPU run at a time uses {them}: a test, a checkpoint or a "
+                 "script that starts while another GPU run is in progress waits until that run ends, and that run is "
+                 "not disturbed.")
+    else:
+        text += f", and each GPU run has {gpus(gpu)} of its own."
+    return textwrap.fill(text, 118, subsequent_indent="  ")
+
+
 def timing(state: dict, rule: Rule) -> dict[str, str]:
     """The parts of the instructions that depend on whether a test loads one arm or two (``--two-arms``)."""
     if state.get("two_arms"):
@@ -407,9 +420,9 @@ def timing(state: dict, rule: Rule) -> dict[str, str]:
 
 
 def briefing(state: dict, records: list[dict], profile: str, limits: Limits, rule: Rule = Rule(), plan: str = "",
-             warm: bool = False) -> str:
+             warm: bool = False, shared: bool = False) -> str:
     """``plan`` holds the sections on the current list of directions and on the open project. ``warm``: the runner
-    runs warm scripts."""
+    runs warm scripts. ``shared``: its GPU runs take turns on the GPUs of one machine."""
     notes, target = TARGETS / state["target"] / "agent_notes.md", load_target(state["target"])
     parts = [INSTRUCTIONS.format(gpus=gpus(state["gpu"]), again=AGAIN, alone=ALONE, correct=correctness(limits, target),
                                  output=target.output,
@@ -418,6 +431,7 @@ def briefing(state: dict, records: list[dict], profile: str, limits: Limits, rul
                                  z=", ".join(f"{look_z(rule, look):.2f}" for look in range(1, rule.looks + 1)),
                                  worst_kind=rule.worst_kind, more_memory=rule.more_memory, cap=rule.load_warmup_cap_s,
                                  packages=packages(state["target"]), machine=machine(state),
+                                 sharing=sharing(state["gpu"], shared),
                                  repeats=QUICK_REPEATS,
                                  first_kind=practice_cases(state["target"], state.get("workload", DEFAULT))[0].kind,
                                  hosts=", ".join(SHELL_DOMAINS), directions=strategy.FILE,

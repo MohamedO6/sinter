@@ -1161,7 +1161,7 @@ class Campaign:
             files = self.begin_step()
             plan = "\n\n".join(filter(None, [self.handoffs(), self.plan(), self.project_plan(files)]))
             page = briefing(self.state, records, self.profile_text(), self.limits, self.rule, plan,
-                            warm=self.runner.warm)
+                            warm=self.runner.warm, shared=self.runner.shared)
         log = self.folder / "sessions" / f"{self.state['sessions'] + 1:03d}.json"
         log.parent.mkdir(exist_ok=True)
         log.with_suffix(".briefing.md").write_text(page)

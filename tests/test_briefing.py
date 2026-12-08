@@ -135,3 +135,20 @@ def test_the_briefing_shows_the_share_of_each_kind_of_the_workload():
     assert table.count("33.3%") == 0 and kinds("fake").count("33.3%") == 3
     assert "workload batched" in report.head({"id": "c", "workload": "batched", "stopped": "", "saved": "now",
                                               "sessions": 0, "seconds": 0, "gpu_dollars": 0, "agent_dollars": 0})[0]
+
+
+def test_the_briefing_says_whether_gpu_runs_take_turns():
+    from harness.briefing import briefing
+    from harness.compare import Limits
+
+    state = {"target": "fake", "gpu": "H100", "sessions": 0, "streak": 0, "gpu_dollars": 0.0,
+             "caps": {"max_failures_in_a_row": 3, "gpu_dollars": 1.0, "hours": 1.0}}
+    own = " ".join(briefing(state, [], "", Limits(1.0, 2.0)).split())
+    assert "also while another one runs, and each GPU run has one H100 GPU of its own." in own
+    one = " ".join(briefing(state, [], "", Limits(1.0, 2.0), shared=True).split())
+    assert "GPU of its own" not in one
+    assert ("This machine has one H100 GPU, and one GPU run at a time uses it: a test, a checkpoint or a script that "
+            "starts while another GPU run is in progress waits until that run ends, and that run is not "
+            "disturbed.") in one
+    eight = " ".join(briefing(state | {"gpu": "B200:8"}, [], "", Limits(1.0, 2.0), shared=True).split())
+    assert "This machine has 8 B200 GPUs, and one GPU run at a time uses them all:" in eight

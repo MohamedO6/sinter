@@ -166,6 +166,7 @@ class LocalRunner:
     sessions aside first, so that their GPU memory is free (``WarmSession.set_aside``)."""
 
     warm = True  # it runs scripts in warm sessions
+    shared = True  # its GPU runs take turns on the GPUs of the machine
 
     def __init__(self, store: str, target: str | None = None, gpu: str | None = None, timeout_s: int = 1800,
                  homes: Path | None = None):
@@ -384,6 +385,7 @@ def harness_tar(target: str) -> bytes:
 
 class ModalRunner:
     warm = False  # each script has a sandbox of its own
+    shared = False  # so does each GPU run
 
     def __init__(self, target: str, store: str, gpu: str | None = None, timeout_s: int = 1800):
         self.target, self.store, self.timeout_s = target, store, timeout_s
