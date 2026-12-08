@@ -101,7 +101,7 @@ def test_a_campaign_on_another_host_is_put_in_the_store_and_continued_from_it(tm
     assert asked == ["Continue? [y/N] "]
     main(["status", "--campaign", campaign_id, "--store", str(tmp_path / "store")])
     out = capsys.readouterr().out
-    assert "stopped: 0 iterations are done" in out and "caps: GPU $1.00, agent $2.00, 3 hours" in out
+    assert "stopped: 0 sessions are done" in out and "caps: GPU $1.00, agent $2.00, 3 hours" in out
     state = json.loads(LocalStore(tmp_path / "store").get(f"campaigns/{campaign_id}/state.json"))
     assert state["host"] == "modal-cpu" and state["message"] == "Try it."
 
@@ -135,7 +135,7 @@ def test_stop_finish_ends_a_campaign_with_its_final_measurement_on_this_machine_
     assert "A stop is requested" not in capsys.readouterr().out  # the loop acted on the request
     main(["campaign", "--folder", str(tmp_path / "campaigns" / here), *store, "--yes",
           "--max-sessions", "0"])
-    assert "stopped: 0 iterations are done" in capsys.readouterr().out  # the request it acted on does not stop it
+    assert "stopped: 0 sessions are done" in capsys.readouterr().out  # the request it acted on does not stop it
 
     main(["campaign", "--host", "modal-cpu", "--target", "fake", *store, *caps, "--max-sessions", "0",
           "--yes"])
@@ -147,7 +147,7 @@ def test_stop_finish_ends_a_campaign_with_its_final_measurement_on_this_machine_
     monkeypatch.setattr(hosts, "find", lambda campaign_id: running)
     main(["stop", "--finish", "--campaign", there, *store])
     assert passed[-2:] == ["--max-sessions", "0"]
-    main(["campaign", "--resume", there, *passed[:-2]])  # what the host runs, with no iteration cap
+    main(["campaign", "--resume", there, *passed[:-2]])  # what the host runs, with no session cap
     assert "stopped: a stop is requested" in capsys.readouterr().out and finished == [here, there]
 
 

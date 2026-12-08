@@ -2,7 +2,7 @@
 
 ``load`` reads a campaign from the store, and ``text`` turns what it read into the report. A campaign that is still
 running has no final measurement, and its report says so. A running campaign saves its state at the end of each
-iteration, but its runs and attempts reach the store as they happen. The report counts only the runs that started
+session, but its runs and attempts reach the store as they happen. The report counts only the runs that started
 before the last save, so that every number comes from that save, and names the newer runs apart.
 
 A run belongs to the campaign that its job names. A run from before jobs named their campaign belongs to it when it
@@ -22,7 +22,7 @@ from harness import backends
 from harness.records import load_state
 from harness.verdict import arms, kind_table, measured
 
-RUNS = ("attempts", "checks", "profiles")  # the prefixes of the runs that iterations start
+RUNS = ("attempts", "checks", "profiles")  # the prefixes of the runs that sessions start
 THREADS = 32
 HYPOTHESIS_CHARS = 100
 VERDICTS = ("kept", "rejected", "unfinished", "checkpoint", "error")
@@ -123,7 +123,7 @@ def failed(result: dict) -> bool:
 
 
 def head(state: dict) -> list[str]:
-    hours = f"{state['sessions']} iterations, {state['seconds'] / 3600:.1f} hours"
+    hours = f"{state['sessions']} sessions, {state['seconds'] / 3600:.1f} hours"
     stopped = f"stopped: {state['stopped']}" if state["stopped"] else f"running; last saved {state['saved']}"
     workload = f"     workload {state['workload']}" if state.get("workload") else ""
     mode = ("two arms side by side (--two-arms)" if state.get("two_arms")
@@ -133,10 +133,10 @@ def head(state: dict) -> list[str]:
 
 
 def unsaved_lines(state: dict, unsaved: list[dict]) -> list[str]:
-    """The runs of the iteration that is still running. The other sections leave them out."""
+    """The runs of the session that is still running. The other sections leave them out."""
     kinds = Counter("attempt" if run["record"] else run["where"].rstrip("s") for run in unsaved)
-    lines = [f"NOT SAVED  iteration {state['sessions'] + 1} is still running; the campaign saves at the end of each "
-             "iteration", "           the other sections leave out its runs: "
+    lines = [f"NOT SAVED  session {state['sessions'] + 1} is still running; the campaign saves at the end of each "
+             "session", "           the other sections leave out its runs: "
              + ", ".join(f"{n} {kind}{'s' if n > 1 else ''}" for kind, n in sorted(kinds.items()))]
     lines += [f"           attempt {run['id']}: {run['record']['verdict']}" for run in unsaved if run["record"]]
     return lines
@@ -164,15 +164,15 @@ def result_lines(state: dict, records: list[dict]) -> list[str]:
 def session_lines(state: dict, runs: list[dict]) -> list[str]:
     count = state["sessions"]
     if not count:
-        return ["ITERATION  none yet"]
+        return ["SESSION  none yet"]
     tests = sum(run["seconds"] for run in runs if run["where"] != "profiles") / count
     profiles = sum(run["seconds"] for run in runs if run["where"] == "profiles") / count
     whole, scratch = state["seconds"] / count, state.get("scratch_seconds", 0.0) / count
-    return [f"ITERATION  {whole / 60:.1f} min on average",
-            f"           GPU runs {tests:.0f} s, agent {whole - tests - profiles - scratch:.0f} s, profile runs "
+    return [f"SESSION  {whole / 60:.1f} min on average",
+            f"         GPU runs {tests:.0f} s, agent {whole - tests - profiles - scratch:.0f} s, profile runs "
             f"{profiles:.0f} s, scratch runs {scratch:.0f} s"
-            "    (per iteration; the agent's time is what is left after the GPU runs)",
-            f"           GPU cost ${state['gpu_dollars'] / count:.2f} per iteration"]
+            "    (per session; the agent's time is what is left after the GPU runs)",
+            f"         GPU cost ${state['gpu_dollars'] / count:.2f} per session"]
 
 
 def test_lines(runs: list[dict]) -> list[str]:
@@ -221,7 +221,7 @@ def looks_of(result: dict | None) -> list[dict]:
 
 def medians(scripts: list[dict]) -> str:
     """The median wall time of ``scripts``, from the start of their run to its answer, and the median time in the
-    script itself: the rest is the start of its process or session."""
+    script itself: the rest is the start of its process or warm session."""
     own = [script["seconds"] for script in scripts if "seconds" in script]
     return (f"median {np.median([script['paid_seconds'] for script in scripts]):.1f} s"
             + (f", {np.median(own):.1f} s in the script" if own else ""))
@@ -229,7 +229,7 @@ def medians(scripts: list[dict]) -> str:
 
 def scratch_lines(state: dict, scripts: list[dict]) -> list[str]:
     """The agent's scripts on the GPU. Their GPU time is that of their sandbox, with its start and its idle time. A
-    warm script runs in a session that is running, or starts one: new, or restored from its snapshot."""
+    warm script runs in a warm session that is running, or starts one: new, or restored from its snapshot."""
     lines = [f"SCRATCH  {state.get('scratch_runs', 0)} runs, {state.get('scratch_seconds', 0.0):.0f} s of GPU, "
              f"${state.get('scratch_dollars', 0.0):.2f}"]
     cold = [script for script in scripts if not script.get("warm")]
@@ -242,10 +242,10 @@ def scratch_lines(state: dict, scripts: list[dict]) -> list[str]:
         restored = sum(bool(script["warm"].get("restored")) for script in started)
         lines.append(f"         {len(warm)} warm, {medians(warm)}")
         if running:
-            lines.append(f"            {len(running)} in a running session, {medians(running)}")
+            lines.append(f"            {len(running)} in a running warm session, {medians(running)}")
         if started:
-            lines.append(f"            {len(started)} started a session ({len(started) - restored} new, {restored} "
-                         f"restored), {medians(started)}")
+            lines.append(f"            {len(started)} started a warm session ({len(started) - restored} new, "
+                         f"{restored} restored), {medians(started)}")
     return lines
 
 
@@ -273,8 +273,8 @@ def long_summary(state: dict) -> list[str]:
     """The strategy sessions, the lists of directions and the projects of a campaign, from its state. Any session
     may store a list. Older states do not name their strategy sessions."""
     lists, projects = state.get("strategies") or [], state.get("projects") or []
-    counted = lambda what, iterations: f"{len(iterations)} {what}" + (
-        f", in iterations {', '.join(map(str, iterations))}" if iterations else "")
+    counted = lambda what, numbers: f"{len(numbers)} {what}" + (
+        f", in sessions {', '.join(map(str, numbers))}" if numbers else "")
     sessions = counted("lists of directions", [listed["session"] for listed in lists])
     if "strategy_sessions" in state:
         sessions = f"{counted('strategy sessions', state['strategy_sessions'])}; {sessions}"

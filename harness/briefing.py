@@ -1,4 +1,4 @@
-"""The page that the agent gets at the start of every iteration.
+"""The page that the agent gets at the start of every session.
 
 It holds what the agent needs to choose the next change. Everything else stays behind the ``kb`` command.
 """
@@ -20,9 +20,9 @@ from harness.verdict import Rule, look_z
 
 RECENT = 12
 ALONE = """\
-No person reads this session or answers it. You decide everything yourself. The next iteration is a new session that
-does not remember this one, so a plan for the next iteration is lost unless a command stored it: a project, a
-checkpoint, a list of directions, an attempt or a handoff. Never end an iteration with a question or with a proposal
+No person reads this session or answers it. You decide everything yourself. The next session is a new one that does
+not remember this one, so a plan for the next session is lost unless a command stored it: a project, a checkpoint,
+a list of directions, an attempt or a handoff. Never end a session with a question or with a proposal
 for later work: do the work now. Read the last handoff first. Before you stop, write one with
 `.harness/bin/handoff "<text>"`: what you did, what you found, what did not work and must not be
 checked again, and what you would do next."""
@@ -36,11 +36,11 @@ You make the inference code in this folder faster on {gpus}, without a change to
 
 {alone}
 
-# One iteration
+# One session
 
-An iteration is this session. In it you test changes one after another, in the steps below, or work on a step of a
-project, a change too large for one iteration (see "Projects" below). If the best next change is a direction from
-the list, or any change too large for one iteration, open the project now, in this iteration, and do its first step.
+In this session you test changes one after another, in the steps below, or work on a step of a project, a change
+too large for one session (see "Projects" below). If the best next change is a direction from the list, or any
+change too large for one session, open the project now, in this session, and do its first step.
 
 1. Read this page. Use `.harness/bin/kb` and the web for more detail.
 2. Make one change to the code.
@@ -63,7 +63,7 @@ and a kept test sets the count of evaluations in a row with no kept change to 0.
    published about running this model fast on this GPU, and the source of their implementations, is only on the web.
 3. Look at the attempts so far. If they are all of one kind, try a different kind.
 4. Small edits that gain about 1% run out. A change that removes a large share of the time may need several
-   iterations: see the section on projects below.
+   sessions: see the section on projects below.
 
 # Commands
 
@@ -94,11 +94,11 @@ and a kept test sets the count of evaluations in a row with no kept change to 0.
   this sandbox, because it cannot read the settings in the home folder.
 - `.harness/bin/profile`: the profiles of the best, as on this page.
 - `.harness/bin/kb index | show <page> | search <words> | attempts [<sql>] | diff <attempt id> | test <test id> |
-  profile <test id> | strategy [<list>] | handoffs [<iteration>]`: the knowledge base. `kb test` shows the whole
+  profile <test id> | strategy [<list>] | handoffs [<session>]`: the knowledge base. `kb test` shows the whole
   answer of an earlier test or checkpoint again, and `kb profile` its profiles. Its id is in the answer of the test.
 - `.harness/bin/directions`: stores the ranked list of directions in `{directions}` as the new list, which the
-  briefings of later iterations show. It says what is wrong with the form of a list, and stores none then.
-- `.harness/bin/note "<text>"`: adds a special note to the last attempt of this iteration. See the rule below.
+  briefings of later sessions show. It says what is wrong with the form of a list, and stores none then.
+- `.harness/bin/note "<text>"`: adds a special note to the last attempt of this session. See the rule below.
 - `.harness/bin/handoff "<text>"`: the note for the next session. A second one replaces the first. Without one, the
   next session gets the closing message of this one.
 
@@ -142,21 +142,21 @@ and a kept test sets the count of evaluations in a row with no kept change to 0.
 
 
 PROJECTS = """\
-# Projects: one change over many iterations
+# Projects: one change over many sessions
 
-Open a project when the best next change is too large for one iteration: a direction from the list, or for example
+Open a project when the best next change is too large for one session: a direction from the list, or for example
 a restructured sampling loop, one kernel for a whole block, or another attention implementation. Opening it is your
-own decision, and nobody else will make it. Open it in this iteration and do its first step now. A first step can be
+own decision, and nobody else will make it. Open it in this session and do its first step now. A first step can be
 small: for example a scratch run that benchmarks the new piece against the one that it replaces, with the numbers
-stored by `checkpoint`. A project has up to {steps} iterations, and it may be slower than the best on the way.
+stored by `checkpoint`. A project has up to {steps} sessions, and it may be slower than the best on the way.
 
 The rules:
 
-- `.harness/bin/project "<name>" "<plan>"`: opens a project. This iteration is its step 1. The plan says what you
+- `.harness/bin/project "<name>" "<plan>"`: opens a project. This session is its step 1. The plan says what you
   will build and in which steps. One project is open at a time: a new project closes the open one. When the project
   follows a direction of the list, run `.harness/bin/direction <number>` before it, so that the list shows the
   project.
-- Each later iteration is the next step. It starts with the files that the last step ended with in this folder,
+- Each later session is the next step. It starts with the files that the last step ended with in this folder,
   not committed.
 - `.harness/bin/checkpoint <kind> ... "<what this step did>"`: stores the files of a step. It runs the quick stage
   on the kinds that you name, as a test does, and stores the files when every {output} is correct by the rules above.
@@ -167,7 +167,7 @@ The rules:
   project: its commit is the current best, and the project goes on from it.
 - A step with no correct checkpoint, and with no full test whose {output}s are correct, is a failed step. After
   {misses} failed steps in a row, or after {steps} steps, the project is closed.
-- `.harness/bin/end-project "<why>"`: ends the open project now. The rest of the session is an ordinary iteration.
+- `.harness/bin/end-project "<why>"`: ends the open project now. The rest of this session is no step of a project.
 - A project that ends with no kept test counts as one evaluation with no kept change, however many steps it took."""
 SCRATCH = """\
 # Scratch runs
@@ -206,8 +206,8 @@ only `test` can keep a change. What a script has:
   earlier one saved there.
 - Files that the script writes to `$SCRATCH_OUT` come back to `.harness/scratch/<run>/`, at most 20 files and 1 MB
   in all. Its output, up to 4 MB of each stream, is in `.harness/scratch/<run>.stdout` and `.stderr`.
-- A script has {seconds} s, after which it is stopped, and no network. Each run uses the GPU budget, and an
-  iteration may have any number of runs. A script that fails gives you its error and does not end the iteration."""
+- A script has {seconds} s, after which it is stopped, and no network. Each run uses the GPU budget, and a
+  session may have any number of runs. A script that fails gives you its error and does not end the session."""
 
 
 WARM = """\
@@ -228,12 +228,12 @@ what a script keeps. A warm script has what a script above has, and:
   layout, is not the source it was made with.
 - A held value whose arrays or tensors a script changed in place is dropped at the end of the script, and the
   answer says so.
-- Between two scripts, every process of the session is stopped. A warm script has no network.
-- A test, a checkpoint or a script without `--warm` sets the session aside, to free the GPU: where the machine has
-  NVIDIA's `cuda-checkpoint`, the session's GPU memory waits in host memory and the session stays warm, and else
-  the session ends. A warm script that reaches its time limit, ends the process or breaks its CUDA setup ends it
-  too. The next warm script then starts a new session, from a snapshot of the session after its first script
-  where the machine has CRIU, and its answer says so."""
+- Between two scripts, every process of the warm session is stopped. A warm script has no network.
+- A test, a checkpoint or a script without `--warm` sets the warm session aside, to free the GPU: where the machine
+  has NVIDIA's `cuda-checkpoint`, its GPU memory waits in host memory and it stays warm, and else it ends. A warm
+  script that reaches its time limit, ends the process or breaks its CUDA setup ends it too. The next warm script
+  then starts a new warm session, from a snapshot of the warm session after its first script where the machine has
+  CRIU, and its answer says so."""
 
 
 CORRECT = """\
@@ -336,7 +336,7 @@ def fact_card(gpu: str) -> str:
 
 def standing(state: dict) -> str:
     caps = state["caps"]
-    lines = [f"- Iteration {state['sessions'] + 1}. Evaluations in a row with no kept change: {state['streak']} "
+    lines = [f"- Session {state['sessions'] + 1}. Evaluations in a row with no kept change: {state['streak']} "
              f"of {caps['max_failures_in_a_row']}."]
     if state.get("baseline_s"):
         lines.append(f"- The code at the start of this campaign: about {state['baseline_s']:.3f} s per "
@@ -347,7 +347,7 @@ def standing(state: dict) -> str:
         lines.append("- No evaluation has run yet. The current best is the code at the start of this campaign.")
     lines.append(f"- GPU budget: ${state['gpu_dollars']:.2f} of ${caps['gpu_dollars']:.2f} used. The last GPU run "
                  f"cost ${state.get('run_dollars', 0) or 0:.2f}. The harness ends the campaign when the budget "
-                 "no longer pays for an iteration, so do not hold work back to save it.")
+                 "no longer pays for a session, so do not hold work back to save it.")
     used = state.get("seconds", 0.0)
     session = min(SESSION_S, max(0.0, caps["hours"] * 3600 - used) + GRACE_S)
     lines.append(f"- Time: {used / 3600:.1f} of the {caps['hours']:g} hours of the campaign used. This session ends "
@@ -438,19 +438,19 @@ STRATEGY = """\
 You make the inference code in this folder faster on {gpus}, without a change to the {output}s it makes.
 {again}
 
-This iteration is a strategy session. You write no code and run no test. You write a ranked list of directions for
-the next iterations, and the briefing of every later iteration shows it.
+This is a strategy session. You write no code and run no test. You write a ranked list of directions for the
+next sessions, and the briefing of every later session shows it.
 
 {alone}
 
 # Why this session
 
-{why} Small local edits are used up: the edits that fit in one iteration have been tried, and most of them did not
+{why} Small local edits are used up: the edits that fit in one session have been tried, and most of them did not
 gain clearly more than the noise of a test, which a kept change needs. {pattern}
 
 More edits of that size will not get past this. Look for larger changes that remove a large share of the time and
-may take several iterations: for example a restructured sampling loop, one kernel for a whole block, or another
-attention implementation. A project gives one such change up to {project_steps} iterations.
+may take several sessions: for example a restructured sampling loop, one kernel for a whole block, or another
+attention implementation. A project gives one such change up to {project_steps} sessions.
 
 # What to do
 
@@ -471,9 +471,9 @@ attention implementation. A project gives one such change up to {project_steps} 
    - Expected gain: a rough percent of the time per {output}.
    - Why not done yet: why the attempts so far did not already do it.
    - Risk: what could make it fail, for example wrong {output}s, no gain, or more work than planned.
-   - Iterations: how many iterations it likely needs.
+   - Sessions: how many sessions it likely needs.
 
-   Make each direction larger than the edit of one iteration. At least one direction must be one that no page of
+   Make each direction larger than the edit of one session. At least one direction must be one that no page of
    the knowledge base names.
 4. Run `.harness/bin/directions`. It checks the form of the list and stores it. Fix what it reports and run it
    again. Then stop.
@@ -484,9 +484,9 @@ attention implementation. A project gives one such change up to {project_steps} 
 - `.harness/bin/handoff "<text>"`: the note for the next session.
 - `.harness/bin/profile`: the profiles of the best, as on this page.
 - `.harness/bin/kb index | show <page> | search <words> | attempts [<sql>] | diff <attempt id> | test <test id>
-  | profile <test id> | strategy [<list>] | handoffs [<iteration>]`: the knowledge base. `kb test` shows the whole
+  | profile <test id> | strategy [<list>] | handoffs [<session>]`: the knowledge base. `kb test` shows the whole
   answer of an earlier test, `kb strategy` the lists of earlier strategy sessions, and `kb handoffs` the handoffs
-  of earlier iterations.
+  of earlier sessions.
 - `.harness/bin/git`: use it where you would use `git`.
 - The other commands, such as `test`, do not run in a strategy session.
 

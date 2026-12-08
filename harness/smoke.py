@@ -1,8 +1,8 @@
-"""One iteration of a campaign on the fake target with the real agent, to check that Claude Code can run the commands.
+"""One session of a campaign on the fake target with the real agent, to check that Claude Code can run the commands.
 
 The tests use a scripted stand-in for the agent, so a change that stops Claude Code from running a shell command
 passes them. This check uses no GPU and needs a Claude login. It passes when the session ended with no error and the
-iteration has a recorded verdict.
+session has a recorded verdict.
 """
 
 import json
@@ -41,7 +41,7 @@ def prepare(store_uri: str) -> None:
 
 
 def verdict(store, campaign_id: str) -> tuple[bool, str, dict]:
-    """Whether the iteration worked, why not, and the session's report."""
+    """Whether the session worked, why not, and the session's report."""
     key = f"campaigns/{campaign_id}/sessions/001.json"
     if not store.exists(key):
         return False, "the campaign saved no session", {}
@@ -51,7 +51,7 @@ def verdict(store, campaign_id: str) -> tuple[bool, str, dict]:
     if session.get("is_error"):
         return False, "the session ended with an error", session
     if not found:
-        return False, "the iteration has no recorded verdict", session
+        return False, "the session has no recorded verdict", session
     return True, f"the session ran a test, verdict {found[0]['verdict']}", session
 
 

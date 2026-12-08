@@ -8,7 +8,7 @@
   kb test <test id>        the whole answer of one past test or checkpoint
   kb profile <test id>     the profiles of the two arms of one past test, side by side
   kb strategy [<list>]     the lists of directions that the strategy sessions of this campaign wrote
-  kb handoffs [<iteration>] the handoffs of this campaign, newest first, or the one of an iteration
+  kb handoffs [<session>]  the handoffs of this campaign, newest first, or the one of a session
 """
 
 import json

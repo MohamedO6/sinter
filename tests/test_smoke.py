@@ -29,7 +29,7 @@ def test_a_session_with_an_error_fails(tmp_path, monkeypatch):
 
 def test_a_session_with_no_test_fails(tmp_path):
     ok, text = smoke.run("laptop", str(tmp_path / "store"), arguments=[sys.executable, "-c", "print('{}')"])
-    assert not ok and text.startswith("FAIL: the iteration has no recorded verdict")
+    assert not ok and text.startswith("FAIL: the session has no recorded verdict")
 
 
 def test_the_store_of_a_sandbox_is_in_the_bucket_of_the_store(monkeypatch):

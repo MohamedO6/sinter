@@ -39,7 +39,7 @@ def write_scripts() -> str:
             "for name, text in scripts.items():\n    pathlib.Path('scratch', name).write_text(text)\n")
 
 
-def test_scratch_runs_return_their_output_and_the_iteration_goes_on(campaign, tmp_path, priced, monkeypatch, capsys):
+def test_scratch_runs_return_their_output_and_the_session_goes_on(campaign, tmp_path, priced, monkeypatch, capsys):
     hidden = campaign.store.root / "targets" / "fake" / "kinds" / "hidden.json"
     monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "key-4471")
     report = scripted(campaign, tmp_path, write_scripts() + "\n".join([
@@ -65,7 +65,7 @@ def test_scratch_runs_return_their_output_and_the_iteration_goes_on(campaign, tm
     if os.geteuid() == 0:  # only then does the script run as another user
         assert "\n65533 []" in report["spy"]
         assert f"cannot read {hidden} PermissionError" in report["spy"]
-    assert report["third"].startswith("Exit code 0.")  # an iteration has no cap on scratch runs
+    assert report["third"].startswith("Exit code 0.")  # a session has no cap on scratch runs
     assert "Verdict: kept." in report["tested"] and report["after"].startswith("Exit code 0.")  # the session goes on
 
     (record,) = attempts(campaign.store, "fake")
@@ -83,7 +83,7 @@ def test_scratch_runs_return_their_output_and_the_iteration_goes_on(campaign, tm
     assert "TESTS    0 quick only" in text and "1 ran all kinds" in text  # scratch runs are no tests
     main(["status", "--campaign", "fake-1", "--store", str(campaign.store.root)])
     assert f"scratch runs: 7, ${state['scratch_dollars']:.2f} of the GPU cost" in capsys.readouterr().out
-    campaign.session(arguments=[sys.executable, "-c", "print('{}')"])  # the next iteration starts with none
+    campaign.session(arguments=[sys.executable, "-c", "print('{}')"])  # the next session starts with none
     assert not (campaign.workspace / ".harness" / "scratch").exists()
 
 
@@ -126,14 +126,14 @@ def test_a_warm_script_finds_what_the_warm_script_before_it_set_up(campaign, tmp
     (campaign.workspace / "scratch" / "change.py").write_text(
         "import numpy as np\nfrom harness.gpu import bench\nbench.keep('w', lambda: np.zeros(2))[0] = 1.0\n")
     changed, _ = campaign.answer({"command": "scratch", "arguments": ["--warm", "scratch/change.py"]})
-    assert "which the session dropped: w." in changed and campaign.state["scratch_runs"] == 4
+    assert "which the warm session dropped: w." in changed and campaign.state["scratch_runs"] == 4
     campaign.backup()
     lines = campaign_report.text(campaign_report.load(campaign.store, "fake-1")).split("\n\n")[4].splitlines()
     assert lines[0].startswith("SCRATCH  4 runs") and len(lines) == 5
     assert lines[1].startswith("         1 cold, median ") and lines[1].endswith(" s in the script")
     assert lines[2].startswith("         3 warm, median ")
-    assert lines[3].startswith("            2 in a running session, median ")
-    assert lines[4].startswith("            1 started a session (1 new, 0 restored), median ")
+    assert lines[3].startswith("            2 in a running warm session, median ")
+    assert lines[4].startswith("            1 started a warm session (1 new, 0 restored), median ")
 
 
 def test_a_warm_script_needs_a_gpu_machine(campaign, monkeypatch):

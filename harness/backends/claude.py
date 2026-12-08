@@ -49,7 +49,7 @@ def settings(workspace: Path) -> dict:
 def command(prompt: str, settings_file: Path, model: str | None, max_dollars: float, session: str | None = None,
             resume: bool = False, effort: str | None = None) -> list[str]:
     """``session`` names the session, a UUID. With ``resume``, the prompt is a new message in that session. The session
-    has no limit on its turns: ``max_dollars`` and the campaign's deadline for the iteration bound it."""
+    has no limit on its turns: ``max_dollars`` and the campaign's deadline for the session bound it."""
     named = (["--resume", session] if resume else ["--session-id", session]) if session else []
     arguments = ["claude", "-p", prompt, *named, "--restricted", "--tools", TOOLS,
                  # With the environment scrub on, Claude Code ignores the permission mode and runs only the tools

@@ -229,7 +229,7 @@ def stored_state(args, campaign_id: str) -> dict:
 
 def evidence(state: dict, store) -> str:
     """The kept changes of a campaign up to its last save, with the measurement of each."""
-    lines = [f"campaign {state['id']}: {state['sessions']} iterations, {state['kept']} kept, "
+    lines = [f"campaign {state['id']}: {state['sessions']} sessions, {state['kept']} kept, "
              f"GPU ${state['gpu_dollars']:.2f}, agent ${state['agent_dollars']:.2f}"]
     for record in sorted(attempts(store, state["target"]), key=lambda record: record["created"]):
         if record["campaign"] == state["id"] and record["verdict"] == "kept" and report.saved(state, None, record):
@@ -251,7 +251,7 @@ def status(args) -> None:
     newer = [record for record in mine if not report.saved(state, None, record)]
     count = lambda records: report.named(Counter(record["verdict"] for record in records), report.VERDICTS)
     counts = count([record for record in mine if record not in newer])
-    if newer:  # the iteration in progress, which the saved state does not count yet
+    if newer:  # the session in progress, which the saved state does not count yet
         counts += f"; after the last save: {count(newer)}"
     print(f"{'stopped: ' + state['stopped'] if state['stopped'] else 'not stopped'}; saved {state['saved']}")
     if pending_stop(store, state):
@@ -530,14 +530,14 @@ def main(argv: list[str] | None = None) -> None:
     sub.add_argument("--message", help="your own instructions to the agent, shown in every briefing; with --folder "
                                        "or --resume, it replaces the message of the campaign")
     sub.add_argument("--model", help="the model of the agent; the default is AGENT_MODEL in harness/config.py")
-    sub.add_argument("--max-sessions", type=int, help="stop after this many iterations, with no final measurement")
+    sub.add_argument("--max-sessions", type=int, help="stop after this many sessions, with no final measurement")
     command("status", status, "the state, the attempts and the cost of a campaign", ("store",)).add_argument(
         "--campaign", metavar="ID", required=True)
     sub = command("report", report_command, "what happened in a campaign: outcomes, times, costs and tests",
                   ("store",))
     sub.add_argument("--campaign", metavar="ID", required=True)
     sub.add_argument("--compare", metavar="ID", help="a second campaign, to compare the final bests")
-    sub = command("smoke", smoke_command, "one iteration on the fake target with the real agent: PASS or FAIL",
+    sub = command("smoke", smoke_command, "one session on the fake target with the real agent: PASS or FAIL",
                   ("store", "yes"))
     sub.add_argument("--host", choices=list(hosts.HOSTS), default="laptop", help="where the loop and the agent run")
     sub.add_argument("--model", help="the model of the agent; the default is AGENT_MODEL in harness/config.py")
