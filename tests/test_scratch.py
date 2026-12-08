@@ -6,7 +6,7 @@ import pytest
 
 from harness.adapter import starting_code
 from harness.config import GPU_DOLLARS_PER_SECOND
-from harness.gpu.processes import SCRATCH_USER, running
+from harness.gpu.processes import SCRATCH_NAME, SCRATCH_USER, running
 from harness.gpu.scratch import FILE_BYTES, LOG_BYTES, run
 from harness.runners import LocalRunner
 
@@ -86,6 +86,20 @@ def test_the_local_runner_runs_a_script_and_prices_its_time(tmp_path, monkeypatc
     result, paid = runner.scratch({"target": "fake", "campaign": "c1", "code": str(code), "script": "try.py",
                                    "arguments": [], "seconds": 30})
     assert result["stdout"] == "hello\n" and paid.dollars == pytest.approx(2 * paid.seconds) and paid.seconds > 0
+
+
+@pytest.mark.skipif(os.geteuid() != 0, reason="only a harness that runs as root runs the script as a user of its own")
+def test_a_script_whose_user_has_no_account_finds_a_user_name(tmp_path):
+    code = shutil.copytree(starting_code("fake"), tmp_path / "code")
+    (code / "name.py").write_text("import getpass, os\n"
+                                  "print(os.environ['USER'], os.environ['LOGNAME'], getpass.getuser())\n")
+    runner = LocalRunner(str(tmp_path / "store"), homes=tmp_path / "homes")
+    request = {"target": "fake", "campaign": "c1", "code": str(code), "script": "name.py", "arguments": [],
+               "seconds": 30}
+    for warm in (False, True):
+        made, _ = runner.scratch(request | {"warm": warm})
+        assert made["stdout"] == f"{SCRATCH_NAME} {SCRATCH_NAME} {SCRATCH_NAME}\n", made["stderr"]
+    runner.close()
 
 
 def test_the_compile_caches_of_the_kernel_tools_are_in_the_home_folder(tmp_path):

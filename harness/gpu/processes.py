@@ -8,6 +8,7 @@ import time
 from pathlib import Path
 
 SCRATCH_USER = 65533  # no account: the code of an arm runs as nobody (65534), and this user cannot reach its processes
+SCRATCH_NAME = "scratch"  # the name of SCRATCH_USER in the variables of its processes, which a library reads
 ROUNDS = 100  # of signals, each after a short wait, while new processes of the user appear
 
 
