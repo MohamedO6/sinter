@@ -126,7 +126,7 @@ def test_a_warm_script_finds_what_the_warm_script_before_it_set_up(campaign, tmp
     (campaign.workspace / "scratch" / "change.py").write_text(
         "import numpy as np\nfrom harness.gpu import bench\nbench.keep('w', lambda: np.zeros(2))[0] = 1.0\n")
     changed, _ = campaign.answer({"command": "scratch", "arguments": ["--warm", "scratch/change.py"]})
-    assert "which the warm session dropped: w." in changed and campaign.state["scratch_runs"] == 4
+    assert "so the warm session dropped them: w. This is expected" in changed and campaign.state["scratch_runs"] == 4
     campaign.backup()
     lines = campaign_report.text(campaign_report.load(campaign.store, "fake-1")).split("\n\n")[4].splitlines()
     assert lines[0].startswith("SCRATCH  4 runs") and len(lines) == 5
