@@ -73,7 +73,7 @@ def test_the_output_is_float_scores_and_the_chain_of_its_layers():
 
 
 def test_the_text_for_the_agent_has_no_words_of_an_image():
-    state = {"id": "c", "target": "fake_llm", "gpu": "cpu", "iterations": 0, "streak": 0, "gpu_dollars": 0.0,
+    state = {"id": "c", "target": "fake_llm", "gpu": "cpu", "sessions": 0, "streak": 0, "gpu_dollars": 0.0,
              "baseline_s": 0.1, "best_s": 0.1, "kept": 0,
              "caps": {"max_failures_in_a_row": 3, "gpu_dollars": 1.0, "hours": 1.0}}
     page = briefing(state, [], "", limits("fake_llm", "cpu")).split("# Knowledge base pages")[0]
@@ -87,7 +87,7 @@ def test_a_campaign_keeps_a_faster_change_and_passes_a_reordering_by_its_layers(
                                dict(CAPS))
     script = tmp_path / "agent.py"
     script.write_text(AGENT.format(edits=[FAST, REORDER], subject="compute each layer once, in two halves"))
-    made = campaign.iteration(arguments=[sys.executable, str(script)])
+    made = campaign.session(arguments=[sys.executable, str(script)])
     (record,) = attempts(campaign.store, "fake_llm")
     assert record["verdict"] == "kept", made["tested"]
     assert "outputs pass (0 by rule A, 3 by rule B)" in made["tested"] and "1x16x8" in made["tested"]
@@ -100,7 +100,7 @@ def test_a_campaign_rejects_a_model_with_fewer_layers(tmp_path):
                                dict(CAPS))
     script = tmp_path / "agent.py"
     script.write_text(AGENT.format(edits=[FAST, FEWER_LAYERS], subject="three layers are enough"))
-    made = campaign.iteration(arguments=[sys.executable, str(script)])
+    made = campaign.session(arguments=[sys.executable, str(script)])
     assert ("The test ended after the quick stage: an output differs from its original, and its single steps do not "
             "pass the checks.") in made["tested"]
     assert campaign.state["streak"] == 1 and campaign.state["best"] == campaign.state["base"]

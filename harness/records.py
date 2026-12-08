@@ -17,6 +17,18 @@ def new_id() -> str:
     return time.strftime("%Y%m%d-%H%M%S-") + secrets.token_hex(2)
 
 
+def load_state(text: str | bytes) -> dict:
+    """The state of a campaign from the text of its ``state.json``."""
+    state = json.loads(text)
+    # Reads the keys "iterations" and "iteration" as "sessions" and "session".
+    if "iterations" in state:
+        state["sessions"] = state.pop("iterations")
+    for entry in state.get("strategies", []) + state.get("handoffs", []) + state.get("projects", []):
+        if "iteration" in entry:
+            entry["session"] = entry.pop("iteration")
+    return state
+
+
 def record_spend(store, gpu: str, seconds: float, dollars: float, what: list[str]) -> None:
     stamp = time.strftime("%Y%m%d-%H%M%S", time.gmtime())
     entry = {"time": stamp, "gpu": gpu, "seconds": seconds, "dollars": dollars, "what": what}

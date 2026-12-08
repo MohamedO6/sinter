@@ -84,12 +84,12 @@ def test_a_campaign_on_another_host_is_put_in_the_store_and_continued_from_it(tm
     asked = at_a_terminal(monkeypatch, "y")  # the CPU sandbox is paid: the command asks once, the sandbox never
     common = ["--store", str(tmp_path / "store")]
     main(["campaign", "--host", "modal-cpu", "--target", "fake", *common, "--gpu-dollars", "1", "--agent-dollars", "2",
-          "--hours", "3", "--max-failures-in-a-row", "4", "--max-iterations", "0", "--message", "Try it."])
+          "--hours", "3", "--max-failures-in-a-row", "4", "--max-sessions", "0", "--message", "Try it."])
     (campaign_id, passed, hours, target), = started
     out = capsys.readouterr().out
     assert campaign_id.startswith("fake-") and hours == 3 and target == "fake"
     assert f"campaign {campaign_id} runs in the sandbox sb-1" in out and f"sinter stop --campaign {campaign_id}" in out
-    assert passed == ["--yes", *common, "--max-iterations", "0"] and not (tmp_path / "campaigns").exists()
+    assert passed == ["--yes", *common, "--max-sessions", "0"] and not (tmp_path / "campaigns").exists()
     ended = type("Ended", (), {"poll": lambda self: 137})()
     monkeypatch.setattr(hosts, "find", lambda campaign_id: ended)  # the sandbox ended before the campaign stopped
     main(["status", "--campaign", campaign_id, "--store", str(tmp_path / "store")])
@@ -101,13 +101,13 @@ def test_a_campaign_on_another_host_is_put_in_the_store_and_continued_from_it(tm
     assert asked == ["Continue? [y/N] "]
     main(["status", "--campaign", campaign_id, "--store", str(tmp_path / "store")])
     out = capsys.readouterr().out
-    assert "stopped: 0 iterations are done" in out and "caps: GPU $1.00, agent $2.00, 3 hours" in out
+    assert "stopped: 0 sessions are done" in out and "caps: GPU $1.00, agent $2.00, 3 hours" in out
     state = json.loads(LocalStore(tmp_path / "store").get(f"campaigns/{campaign_id}/state.json"))
     assert state["host"] == "modal-cpu" and state["message"] == "Try it."
 
     # A cap that a continued campaign is given replaces its own, also on the host.
     main(["campaign", "--host", "modal-cpu", "--resume", campaign_id, *common, "--gpu-dollars", "5", "--hours", "6",
-          "--max-iterations", "0"])
+          "--max-sessions", "0"])
     (_, passed, hours, _) = started[-1]
     assert hours == 6 and passed[-4:] == ["--gpu-dollars", "5.0", "--hours", "6.0"]
     main(["campaign", "--folder", str(tmp_path / "campaigns" / campaign_id), *passed])  # as on this machine
@@ -124,7 +124,7 @@ def test_stop_finish_ends_a_campaign_with_its_final_measurement_on_this_machine_
     monkeypatch.setattr(hosts, "stop", lambda campaign_id: pytest.fail("the sandbox was ended"))
     store = ["--store", str(tmp_path / "store")]
     caps = ["--gpu-dollars", "0", "--agent-dollars", "1", "--hours", "1", "--max-failures-in-a-row", "1"]
-    main(["campaign", "--target", "fake", *store, *caps, "--max-iterations", "0"])
+    main(["campaign", "--target", "fake", *store, *caps, "--max-sessions", "0"])
     (here,) = [path.name for path in (tmp_path / "campaigns").iterdir()]
     main(["stop", "--finish", "--campaign", here, *store])
     main(["status", "--campaign", here, *store])
@@ -134,10 +134,10 @@ def test_stop_finish_ends_a_campaign_with_its_final_measurement_on_this_machine_
     main(["status", "--campaign", here, *store])
     assert "A stop is requested" not in capsys.readouterr().out  # the loop acted on the request
     main(["campaign", "--folder", str(tmp_path / "campaigns" / here), *store, "--yes",
-          "--max-iterations", "0"])
-    assert "stopped: 0 iterations are done" in capsys.readouterr().out  # the request it acted on does not stop it
+          "--max-sessions", "0"])
+    assert "stopped: 0 sessions are done" in capsys.readouterr().out  # the request it acted on does not stop it
 
-    main(["campaign", "--host", "modal-cpu", "--target", "fake", *store, *caps, "--max-iterations", "0",
+    main(["campaign", "--host", "modal-cpu", "--target", "fake", *store, *caps, "--max-sessions", "0",
           "--yes"])
     (there, passed, _, _), = started
     monkeypatch.setattr(hosts, "find", lambda campaign_id: None)
@@ -146,8 +146,8 @@ def test_stop_finish_ends_a_campaign_with_its_final_measurement_on_this_machine_
     running = type("Running", (), {"poll": lambda self: None})()
     monkeypatch.setattr(hosts, "find", lambda campaign_id: running)
     main(["stop", "--finish", "--campaign", there, *store])
-    assert passed[-2:] == ["--max-iterations", "0"]
-    main(["campaign", "--resume", there, *passed[:-2]])  # what the host runs, with no iteration cap
+    assert passed[-2:] == ["--max-sessions", "0"]
+    main(["campaign", "--resume", there, *passed[:-2]])  # what the host runs, with no session cap
     assert "stopped: a stop is requested" in capsys.readouterr().out and finished == [here, there]
 
 
@@ -305,7 +305,7 @@ def test_the_modal_cpu_host_runs_a_gpu_target_on_modal_and_a_fake_target_in_itse
     monkeypatch.setitem(hosts.HOSTS, "modal-cpu", lambda *arguments: started.append(arguments) or "sb-1")
     caps = ["--gpu-dollars", "1", "--agent-dollars", "1", "--hours", "1", "--max-failures-in-a-row", "1"]
     store = ["--store", str(tmp_path / "store"), "--yes"]
-    main(["campaign", "--host", "modal-cpu", "--target", "fake", *store, *caps, "--max-iterations", "0"])
+    main(["campaign", "--host", "modal-cpu", "--target", "fake", *store, *caps, "--max-sessions", "0"])
     assert "--modal" not in started[-1][1]
     monkeypatch.setattr("harness.cli.new_campaign", lambda args, parent: pytest.fail("on_modal") if not
                         cli.on_modal(args) else SimpleNamespace(backup=lambda: None, state={
@@ -323,7 +323,7 @@ def test_on_this_machine_the_store_is_the_machines_folder_and_a_campaign_needs_n
     main(["originals", "--target", "fake"])
     assert machine.default_store().is_dir() and "6 originals" in capsys.readouterr().out
     caps = ["--agent-dollars", "1", "--hours", "1", "--max-failures-in-a-row", "1"]
-    main(["campaign", "--target", "fake", *caps, "--max-iterations", "0"])
+    main(["campaign", "--target", "fake", *caps, "--max-sessions", "0"])
     (campaign_id,) = [path.name for path in (tmp_path / "campaigns").iterdir()]
     main(["status", "--campaign", campaign_id])
     assert "caps: GPU $0.00, agent $1.00, 1 hours" in capsys.readouterr().out

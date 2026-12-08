@@ -1,7 +1,7 @@
-"""Strategy sessions: an iteration that writes no code, only a ranked list of directions for the next iterations.
+"""Strategy sessions: a session that writes no code, only a ranked list of directions for the next sessions.
 
 The agent writes the list to ``directions.md`` in the workspace. The campaign stores each list in the store at
-``campaigns/<id>/strategy/<n>.md``, and its state holds the number, the iteration and the titles of each list. An
+``campaigns/<id>/strategy/<n>.md``, and its state holds the number, the session and the titles of each list. An
 attempt that works on a direction names it as ``<list>.<direction>``, for example ``2.1``.
 """
 
@@ -9,7 +9,7 @@ import re
 from collections import Counter
 
 FILE = "directions.md"
-FIELDS = ("What", "Where the time is", "Expected gain", "Why not done yet", "Risk", "Iterations")
+FIELDS = ("What", "Where the time is", "Expected gain", "Why not done yet", "Risk", "Sessions")
 LIMITS = (2, 8)  # the fewest and the most directions in one list
 HEADING = re.compile(r"^## (\d+)\.\s+(.+?)\s*$", re.M)
 RECENT = 20  # the attempts that the pattern of a strategy session counts
@@ -46,9 +46,9 @@ def problems(text: str) -> list[str]:
     return found
 
 
-def entry(number: int, iteration: int, text: str) -> dict:
+def entry(number: int, session: int, text: str) -> dict:
     """What the state of the campaign holds of one list."""
-    return {"n": number, "iteration": iteration,
+    return {"n": number, "session": session,
             "directions": [{"n": direction["n"], "title": direction["title"]} for direction in parse(text)]}
 
 

@@ -29,7 +29,7 @@ def test_the_message_of_the_campaign_is_in_the_briefing():
     from harness.briefing import briefing
     from harness.compare import Limits
 
-    state = {"target": "fake", "gpu": "cpu", "iterations": 0, "streak": 0, "gpu_dollars": 0.0,
+    state = {"target": "fake", "gpu": "cpu", "sessions": 0, "streak": 0, "gpu_dollars": 0.0,
              "caps": {"max_failures_in_a_row": 3, "gpu_dollars": 1.0, "hours": 1.0}}
     assert "From the person" not in briefing(state, [], "", Limits(1.0, 2.0))
     page = briefing(state | {"message": "Try a CUDA graph first."}, [], "", Limits(1.0, 2.0))
@@ -45,7 +45,7 @@ def test_the_briefing_says_what_a_scratch_run_has():
     from harness.compare import Limits
     from harness.gpu import bench, held
 
-    state = {"target": "fake", "gpu": "L40S", "iterations": 0, "streak": 0, "gpu_dollars": 0.0,
+    state = {"target": "fake", "gpu": "L40S", "sessions": 0, "streak": 0, "gpu_dollars": 0.0,
              "caps": {"max_failures_in_a_row": 3, "gpu_dollars": 1.0, "hours": 1.0}}
     page = briefing(state, [], "", Limits(1.0, 2.0))
     assert "`.harness/bin/scratch <script.py> [arguments]`" in page and "# Scratch runs" in page
@@ -81,10 +81,10 @@ def test_the_briefing_says_that_nobody_answers_and_invites_a_project():
     from harness.briefing import ALONE, briefing, strategy_briefing
     from harness.compare import Limits
 
-    state = {"id": "c", "target": "fake", "gpu": "cpu", "iterations": 0, "streak": 0, "gpu_dollars": 0.0,
+    state = {"id": "c", "target": "fake", "gpu": "cpu", "sessions": 0, "streak": 0, "gpu_dollars": 0.0,
              "caps": {"max_failures_in_a_row": 3, "gpu_dollars": 1.0, "hours": 1.0}}
     page = briefing(state, [], "", Limits(1.0, 2.0))
-    assert page.index(ALONE) < page.index("# One iteration") < page.index("a step of a\nproject")
+    assert page.index(ALONE) < page.index("# One session") < page.index("a step of a project")
     assert page.index("Opening it is your\nown decision") < page.index("The rules:\n")
     assert "This session ends after at most 70 minutes" in page and "When a test has given a verdict" not in page
     assert "No person reads this session" in strategy_briefing(state, [], "", Limits(1.0, 2.0))
@@ -99,7 +99,7 @@ def test_the_briefing_says_that_a_test_times_more_while_its_gain_is_undecided():
     from harness.briefing import briefing
     from harness.compare import Limits
 
-    state = {"target": "fake", "gpu": "cpu", "iterations": 0, "streak": 0, "gpu_dollars": 0.0,
+    state = {"target": "fake", "gpu": "cpu", "sessions": 0, "streak": 0, "gpu_dollars": 0.0,
              "caps": {"max_failures_in_a_row": 3, "gpu_dollars": 1.0, "hours": 1.0}}
     page = " ".join(briefing(state, [], "", Limits(1.0, 2.0)).split())
     assert "While the gain is neither enough nor out of reach" in page and "z grows with each look (2.74, 3.08)" in page
@@ -110,7 +110,7 @@ def test_the_briefing_names_the_count_of_the_gpus_and_the_card_of_their_type():
     from harness.briefing import briefing
     from harness.compare import Limits
 
-    state = {"target": "fake", "gpu": "B200:8", "iterations": 0, "streak": 0, "gpu_dollars": 0.0,
+    state = {"target": "fake", "gpu": "B200:8", "sessions": 0, "streak": 0, "gpu_dollars": 0.0,
              "caps": {"max_failures_in_a_row": 3, "gpu_dollars": 1.0, "hours": 1.0}}
     page = briefing(state, [], "", Limits(1.0, 2.0))
     assert "faster on 8 B200 GPUs," in page and "runs one Python script on 8 B200 GPUs," in page
@@ -134,4 +134,4 @@ def test_the_briefing_shows_the_share_of_each_kind_of_the_workload():
     assert "'batched'" in table and "batch" in table and "60.0%" in table and "10.0%" in table
     assert table.count("33.3%") == 0 and kinds("fake").count("33.3%") == 3
     assert "workload batched" in report.head({"id": "c", "workload": "batched", "stopped": "", "saved": "now",
-                                              "iterations": 0, "seconds": 0, "gpu_dollars": 0, "agent_dollars": 0})[0]
+                                              "sessions": 0, "seconds": 0, "gpu_dollars": 0, "agent_dollars": 0})[0]

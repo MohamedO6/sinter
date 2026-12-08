@@ -9,8 +9,8 @@ from harness.cli import main
 from harness.records import attempts, write_attempt
 
 
-def iterations(campaign, tmp_path) -> dict:
-    """Four iterations: kept, rejected after the quick stage, ended at the quick stage, an edit with no verdict."""
+def sessions(campaign, tmp_path) -> dict:
+    """Four sessions: kept, rejected after the quick stage, ended at the quick stage, an edit with no verdict."""
     campaign.state["caps"]["max_failures_in_a_row"] = 10
     kept = scripted(campaign, tmp_path, f"edit({FAST[0]!r}, {FAST[1]!r})\n"
                     "out['tested'] = run('.harness/bin/test', '1', 'compute each row once')")
@@ -32,17 +32,17 @@ def section(text: str, name: str) -> list[str]:
 
 
 def test_the_report_of_a_campaign_that_is_running(campaign, tmp_path):
-    loaded = iterations(campaign, tmp_path)
+    loaded = sessions(campaign, tmp_path)
     text = report.text(loaded)
     assert text == report.text(report.load(campaign.store, "fake-1"))  # the same text for the same store
     lines = text.splitlines()
     assert lines[0] == "campaign fake-1     tests in one arm, against stored times of the best"
     assert lines[1].startswith("running; last saved ")
-    assert lines[1].endswith("4 iterations, 0.0 hours") and lines[2] == "cost: GPU $0.00, agent $0.00"
+    assert lines[1].endswith("4 sessions, 0.0 hours") and lines[2] == "cost: GPU $0.00, agent $0.00"
     assert section(text, "RESULT") == ["RESULT   1 kept, 1 rejected, 2 unfinished, 0 checkpoint, 0 error",
                                       "final: not measured yet"]
-    assert section(text, "ITERATION")[1].startswith("GPU runs ")
-    assert "the agent's time is what is left after the GPU runs" in section(text, "ITERATION")[1]
+    assert section(text, "SESSION")[1].startswith("GPU runs ")
+    assert "the agent's time is what is left after the GPU runs" in section(text, "SESSION")[1]
     assert section(text, "TESTS") == [
         "TESTS    0 quick only", "0 stored checkpoints of projects", "1 ended at the quick stage",
         "0 failed before the full stage", "1 stopped early in the full stage, after 2.0 of 3 kinds on average",
@@ -60,21 +60,21 @@ def test_the_report_of_a_campaign_that_is_running(campaign, tmp_path):
 
 def test_report_and_status_of_a_running_campaign_count_up_to_its_last_save(campaign, tmp_path, capsys):
     scripted(campaign, tmp_path, "pass")
-    campaign.backup = lambda: None  # the store keeps the state of the first iteration, and gets the runs of the second
+    campaign.backup = lambda: None  # the store keeps the state of the first session, and gets the runs of the second
     scripted(campaign, tmp_path, f"edit({FAST[0]!r}, {FAST[1]!r})\n"
              "out['tested'] = run('.harness/bin/test', '1', 'compute each row once')")
     main(["report", "--campaign", "fake-1", "--store", str(campaign.store.root)])
     text = capsys.readouterr().out
     (kept,) = [record for record in attempts(campaign.store, "fake") if record["verdict"] == "kept"]
-    assert text.splitlines()[1].endswith(" 1 iterations, 0.0 hours")
+    assert text.splitlines()[1].endswith(" 1 sessions, 0.0 hours")
     assert section(text, "NOT SAVED") == [
-        "NOT SAVED  iteration 2 is still running; the campaign saves at the end of each iteration",
+        "NOT SAVED  session 2 is still running; the campaign saves at the end of each session",
         "the other sections leave out its runs: 1 attempt", f"attempt {kept['id']}: kept"]
     assert section(text, "RESULT")[0] == "RESULT   0 kept, 0 rejected, 0 unfinished, 0 checkpoint, 0 error"
     assert section(text, "TESTS")[:3] == ["TESTS    0 quick only", "0 stored checkpoints of projects",
                                           "0 ended at the quick stage"]
     assert section(text, "KEPT") == ["KEPT     none"]
-    agent = int(section(text, "ITERATION")[1].split("agent ")[1].split(" s")[0])
+    agent = int(section(text, "SESSION")[1].split("agent ")[1].split(" s")[0])
     assert agent >= 0
 
     main(["status", "--campaign", "fake-1", "--store", str(campaign.store.root)])
@@ -83,7 +83,7 @@ def test_report_and_status_of_a_running_campaign_count_up_to_its_last_save(campa
     assert lines[1] == (f"attempts: 0 kept, 0 rejected, {none}; after the last save: 1 kept, 0 rejected, {none}; "
                         "evaluations in a row with no kept change: 1 of 2")
     assert lines[2] == "0 strategy sessions; 0 lists of directions; 0 projects: 0 kept, 0 closed, 0 open; 0 project steps"
-    assert lines[4].startswith("campaign fake-1: 1 iterations, 0 kept") and len(lines) == 5
+    assert lines[4].startswith("campaign fake-1: 1 sessions, 0 kept") and len(lines) == 5
 
 
 def test_the_report_of_a_finished_campaign_compares_with_another(campaign, tmp_path, capsys):
@@ -156,7 +156,7 @@ def test_the_report_counts_strategy_sessions_and_projects_apart(campaign, tmp_pa
     assert section(text, "RESULT")[0] == "RESULT   0 kept, 0 rejected, 1 unfinished, 2 checkpoint, 0 error"
     assert section(text, "TESTS")[:2] == ["TESTS    1 quick only", "2 stored checkpoints of projects"]
     assert section(text, "LONG") == [
-        "LONG     2 strategy sessions, in iterations 1, 2; 1 lists of directions, in iterations 1",
+        "LONG     2 strategy sessions, in sessions 1, 2; 1 lists of directions, in sessions 1",
         "2 projects: 0 kept, 1 closed, 1 open; 3 project steps; "
         "open: 'again', 1 steps done", "'rows': closed after 2 steps, 1 scratch runs ($0.00), project 'again' replaced it",
         "'again': open after 1 steps, 0 scratch runs ($0.00)"]
@@ -164,15 +164,15 @@ def test_the_report_counts_strategy_sessions_and_projects_apart(campaign, tmp_pa
     main(["status", "--campaign", "fake-1", "--store", store])
     lines = capsys.readouterr().out.splitlines()
     assert lines[1].startswith("attempts: 0 kept, 0 rejected, 1 unfinished, 2 checkpoint, 0 error;")
-    assert lines[2].startswith("2 strategy sessions, in iterations 1, 2; 1 lists of directions, in iterations 1; 2 projects: 0 kept, 1 closed")
+    assert lines[2].startswith("2 strategy sessions, in sessions 1, 2; 1 lists of directions, in sessions 1; 2 projects: 0 kept, 1 closed")
 
 
 def test_report_and_status_read_the_records_of_an_older_campaign(campaign, tmp_path, capsys):
     """Older campaigns stored fields and verdicts that no campaign makes now."""
-    campaign.iteration(arguments=[sys.executable, "-c", "print('{}')"])
+    campaign.session(arguments=[sys.executable, "-c", "print('{}')"])
     state = json.loads(campaign.store.get("campaigns/fake-1/state.json"))
     del state["strategy_sessions"]
-    state["projects"] = [{"id": "p", "name": "old", "plan": "a plan", "direction": None, "iteration": 1, "step": 2,
+    state["projects"] = [{"id": "p", "name": "old", "plan": "a plan", "direction": None, "session": 1, "step": 2,
                           "misses": 1, "last": "o2", "status": "abandoned", "reason": "black images", "steps": []}]
     campaign.store.put("campaigns/fake-1/state.json", json.dumps(state).encode())
     old = {"target": "fake", "campaign": "fake-1", "created": "2026-01-01 00:00:00", "decision": {}, "reasons": [],
@@ -226,6 +226,6 @@ def test_the_scratch_section_splits_warm_scripts_by_how_their_session_started():
     assert report.scratch_lines(state, scripts) == [
         "SCRATCH  6 runs, 120 s of GPU, $0.50", "         2 cold, median 21.0 s, 20.0 s in the script",
         "         4 warm, median 8.5 s, 7.5 s in the script",
-        "            2 in a running session, median 4.0 s, 3.0 s in the script",
-        "            2 started a session (1 new, 1 restored), median 21.0 s, 20.0 s in the script"]
+        "            2 in a running warm session, median 4.0 s, 3.0 s in the script",
+        "            2 started a warm session (1 new, 1 restored), median 21.0 s, 20.0 s in the script"]
     assert report.scratch_lines(state, []) == ["SCRATCH  6 runs, 120 s of GPU, $0.50"]

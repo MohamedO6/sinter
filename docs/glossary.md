@@ -26,10 +26,9 @@
 | limits | The allowed difference from the originals, per GPU type, in `limits.json`: the tight limits, and for a target with single steps the step limits. |
 | single steps | A target's start, step and decode functions. They let a change that reorders float math pass by its steps (rule B) when its final output drifts. |
 | campaign | One run of the loop on a target, with caps on GPU dollars, agent dollars, hours and failures in a row. `sinter campaign` starts it. |
-| iteration | One turn of the campaign loop: one agent session. |
-| session | One headless Claude Code session. It may run many tests; a kept test becomes the new best. |
-| project | One large change over up to 15 iterations, opened with `project`. |
-| strategy session | An iteration that writes a ranked list of directions instead of code. It runs after five evaluations in a row with no kept change, and at the start of a campaign that starts from an earlier best. |
+| session | One turn of the campaign loop: one headless Claude Code session of up to 3 hours, in which the agent makes many edits, scratch runs and tests. A kept test becomes the new best. |
+| project | One large change over up to 15 sessions, opened with `project`. |
+| strategy session | A session that writes a ranked list of directions instead of code. It runs after five evaluations in a row with no kept change, and at the start of a campaign that starts from an earlier best. |
 | scratch run | `scratch <script.py>`: one agent script on the campaign's GPU, with no verdict and no attempt. |
 | warm session | The process of a campaign that runs its warm scripts (`scratch --warm`) one after another on a GPU machine, and keeps what they set up and the weights they read. |
 | store | Where results live: a folder or `s3://<bucket>/<prefix>`, named by `--store` or `HARNESS_STORE`. It holds hidden cases, originals, attempts and campaigns. |
