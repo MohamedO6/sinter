@@ -1,3 +1,5 @@
+import threading
+
 import pytest
 from harness import workspace
 
@@ -70,3 +72,18 @@ def test_patches_skip_a_change_that_the_code_has_already(tmp_path):
     with pytest.raises(RuntimeError, match="git am"):
         workspace.apply(other, patches)
     assert workspace.is_clean(other) and workspace.subject(other, "HEAD") == "nine"
+
+
+def test_a_harness_git_command_waits_for_another_that_holds_the_index_lock(tmp_path, monkeypatch):
+    folder = tmp_path / "workspace"
+    workspace.create(folder, "fake")
+    (folder / "new.py").write_text("")
+    lock = folder / ".git" / "index.lock"
+    lock.touch()
+    threading.Timer(0.3, lock.unlink).start()
+    workspace.git(folder, "add", "-A")
+    assert "new.py" in workspace.git(folder, "diff", "--cached", "--name-only")
+    lock.touch()
+    monkeypatch.setattr(workspace.time, "sleep", lambda seconds: None)
+    with pytest.raises(RuntimeError, match="index.lock"):
+        workspace.git(folder, "commit", "-q", "-m", "held")

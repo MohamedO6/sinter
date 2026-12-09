@@ -276,6 +276,14 @@ def test_a_local_run_that_reaches_its_time_limit_ends_with_every_process_it_star
     assert not status.exists() or "zombie" in status.read_text()  # a zombie waits only for its parent to reap it
 
 
+def test_a_cold_script_that_reaches_the_runners_time_limit_says_so(tmp_path):
+    (tmp_path / "slow.py").write_text("import time\ntime.sleep(60)\n")
+    runner = LocalRunner(str(tmp_path / "store"), timeout_s=2, homes=tmp_path / "homes")
+    result, _ = runner.scratch({"target": "fake", "campaign": "c1", "code": str(tmp_path), "script": "slow.py",
+                                "arguments": [], "seconds": 60})
+    assert "time limit of 2 s" in result["harness_error"]
+
+
 def test_one_gpu_run_at_a_time_holds_the_machines_gpus(monkeypatch):
     import threading
     from harness import machine

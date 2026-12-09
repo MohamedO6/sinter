@@ -150,9 +150,9 @@ def caption(prompt_tokens: int) -> int:
     return -(-(QUERY + prompt_tokens) // PAD) * PAD
 
 
-def draw(count_tokens, groups=GROUPS) -> list[Case]:
-    """A case of each kind in each of ``groups``, each in another style where the kind has enough. ``count_tokens``
-    gives the token count of each prompt."""
+def draw(count_tokens, groups=GROUPS, avoid: frozenset[str] = frozenset()) -> list[Case]:
+    """A case of each kind in each of ``groups``, each in another style where the kind has enough, with no hidden
+    prompt among ``avoid``. ``count_tokens`` gives the token count of each prompt."""
     drawn = []
     for kind, width, height, tokens, styles, _ in KINDS:
         chosen = (secrets.SystemRandom().sample(styles, len(groups)) if len(styles) >= len(groups)
@@ -160,13 +160,14 @@ def draw(count_tokens, groups=GROUPS) -> list[Case]:
         drawn += [(group, kind, versions(style, width, height, tokens)) for group, style in zip(groups, chosen)]
     counts = iter(count_tokens([text for _, _, texts in drawn for text in texts]))
     sizes = {kind: (width, height, tokens) for kind, width, height, tokens, _, _ in KINDS}
+    fits = [(group, [text for text in texts if caption(next(counts)) == sizes[kind][2]])
+            for group, kind, texts in drawn]
     cases = []
-    for group, kind, texts in drawn:
+    for (group, kind, _), prompt in zip(drawn, command.choose(fits, avoid)):
         width, height, tokens = sizes[kind]
-        fits = [text for text in texts if caption(next(counts)) == tokens]
-        if not fits:
-            raise SystemExit(f"No prompt of kind {kind} has {tokens} caption tokens. Run it again.")
-        cases.append(Case(f"{group[0]}{int(kind):02d}", secrets.choice(fits), secrets.randbelow(2**32), group, kind,
+        if prompt is None:
+            raise SystemExit(f"No new prompt of kind {kind} has {tokens} caption tokens. Run it again.")
+        cases.append(Case(f"{group[0]}{int(kind):02d}", prompt, secrets.randbelow(2**32), group, kind,
                           {"width": width, "height": height}))
     return cases
 
@@ -196,8 +197,8 @@ def image_tokens(width: int, height: int) -> int:
 
 
 def main(argv: list[str] | None = None) -> None:
-    command.main(TARGET, lambda groups, modal: draw(lambda prompts: count_tokens(prompts, modal), groups), table(),
-                 argv, modal="a sandbox counts the tokens of the prompts")
+    command.main(TARGET, lambda groups, modal, avoid: draw(lambda prompts: count_tokens(prompts, modal), groups, avoid),
+                 table(), argv, modal="a sandbox counts the tokens of the prompts")
 
 
 if __name__ == "__main__":

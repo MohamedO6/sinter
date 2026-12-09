@@ -294,6 +294,9 @@ class LocalRunner:
             try:
                 return json.loads(lines[-1])
             except (IndexError, ValueError):
+                if timed_out:
+                    return {"harness_error": f"the script reached the runner's time limit of {self.timeout_s} s "
+                                             f"and was stopped: {printed[-2000:]}"}
                 return {"harness_error": f"the script runner printed no result: {printed[-2000:]}"}
 
     def practice(self, request: dict, folder: Path) -> dict:

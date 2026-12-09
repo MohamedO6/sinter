@@ -8,6 +8,7 @@ missing or with `--new-practice`. So each store gets its own hidden cases, of th
 
 import argparse
 import json
+import secrets
 
 from harness.adapter import TARGETS
 from harness.cases import GROUPS, Case, dumps, loads
@@ -20,12 +21,13 @@ from harness.store import open_store
 
 def main(target: str, draw, table: str, argv: list[str] | None = None, again: bool = False,
          modal: str | None = None, workloads: bool = False) -> None:
-    """``draw(groups)`` draws a case of each kind in each of ``groups``, and with ``workloads``,
-    ``draw(groups, workload)`` those of a workload, which the command then takes as ``--workload``. ``table`` is the
-    table of the kinds, for README.md. ``again`` offers the command that draws new hidden cases in place of those in
-    the store. ``modal`` says what ``draw`` runs in the target's Python: ``draw`` then also gets ``modal``, true when
-    it runs that in a paid Modal CPU sandbox, with ``--modal``, and false on this machine. The command asks before a
-    paid sandbox, unless given ``--yes``."""
+    """``draw(groups, avoid=prompts)`` draws a case of each kind in each of ``groups``, with no hidden prompt among
+    ``prompts``, those of the practice cases the command keeps; ``choose`` picks such prompts. With ``workloads``,
+    ``draw(groups, workload, avoid=prompts)`` draws those of a workload, which the command then takes as
+    ``--workload``. ``table`` is the table of the kinds, for README.md. ``again`` offers the command that draws new
+    hidden cases in place of those in the store. ``modal`` says what ``draw`` runs in the target's Python: ``draw``
+    then also gets ``modal``, true when it runs that in a paid Modal CPU sandbox, with ``--modal``, and false on this
+    machine. The command asks before a paid sandbox, unless given ``--yes``."""
     parser = argparse.ArgumentParser(prog=f"python -m targets.{target}.make_cases")
     commands = ["table", "again"] if again else ["table"]
     parser.add_argument("command", nargs="?", choices=commands,
@@ -56,7 +58,9 @@ def main(target: str, draw, table: str, argv: list[str] | None = None, again: bo
     practice = loads(path.read_text()) if keep else []
     if on_modal:
         confirm(None, args.yes, modal)
-    groups, given = ("hidden",) if keep else GROUPS, {"modal": on_modal} if modal else {}
+    groups = ("hidden",) if keep else GROUPS
+    given = {"avoid": frozenset(case.prompt for case in practice if case.prompt)}
+    given |= {"modal": on_modal} if modal else {}
     cases = practice + (draw(groups, workload, **given) if workloads else draw(groups, **given))
     check(cases)
     if not keep:
@@ -77,3 +81,13 @@ def check(cases: list[Case]) -> None:
     if {case.prompt for case in cases if case.group == "practice" and case.prompt} & \
             {case.prompt for case in cases if case.group == "hidden"}:
         raise SystemExit("A hidden prompt is a practice prompt. Run it again.")
+
+
+def choose(drawn: list[tuple[str, list[str]]], avoid: frozenset[str] = frozenset()) -> list[str | None]:
+    """A prompt at random for each ``(group, prompts)`` of ``drawn``, or ``None`` where none is left. A hidden prompt is
+    never one of ``avoid`` or a practice prompt chosen here, so ``check`` passes without a second draw."""
+    chosen = [secrets.choice(prompts) if group == "practice" and prompts else None for group, prompts in drawn]
+    avoid = avoid | {prompt for prompt in chosen if prompt}
+    return [prompt if group == "practice" else
+            secrets.choice(left) if (left := [text for text in prompts if text not in avoid]) else None
+            for (group, prompts), prompt in zip(drawn, chosen)]

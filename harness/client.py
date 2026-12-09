@@ -30,7 +30,7 @@ def show_notice() -> None:
 
 while not answer.exists():
     show_notice()
-    time.sleep(0.5)
+    time.sleep(0.05)
 show_notice()
 reply = json.loads(answer.read_text())
 print(reply["text"])
