@@ -127,16 +127,18 @@ def unreadable_message(path: str) -> str:
 
 
 class Arm:
-    def __init__(self, name: str, target: str, code: Path, workdir: Path, option: str = ""):
+    def __init__(self, name: str, target: str, code: Path, workdir: Path, option: str = "", home: Path | None = None):
+        """A worker of ``code``. In a test each arm has its own home and cache folders, so that no compile cache is
+        shared between arms; a scratch script gives its own ``home``, so that the caches last between its loads."""
         self.name, self.status, self.error = name, "ok", None
         self.ended = False  # the worker ended during the single-step checks, which fails no output
         self.out = workdir / name
         (self.out / "home").mkdir(parents=True)
+        home = home or self.out / "home"
         self.log_path = workdir / f"{name}.log"
         env = {key: value for key, value in os.environ.items() if not key.startswith(SECRET_PREFIXES)}
-        # Each arm has its own home and cache folders, so that no compile cache is shared between arms.
-        env |= {"PYTHONPATH": str(HARNESS_ROOT), "HOME": str(self.out / "home"), "TMPDIR": str(self.out / "home")}
-        env |= tool_env(self.out / "home")
+        env |= {"PYTHONPATH": str(HARNESS_ROOT), "HOME": str(home), "TMPDIR": str(self.out / "home")}
+        env |= tool_env(home)
         self.reply_fd, write_fd = os.pipe()
         command = [sys.executable, "-m", "harness.gpu.worker", "--target", target, "--option", option, "--code",
                    str(code), "--reply-fd", str(write_fd)]
@@ -161,7 +163,7 @@ class Arm:
         try:
             self.process.stdin.write(json.dumps(message).encode() + b"\n")
             self.process.stdin.flush()
-        except (BrokenPipeError, OSError):
+        except (OSError, ValueError):  # ValueError: the arm was stopped
             return self.fail("crash", "the process exited")
         deadline = time.monotonic() + timeout
         while b"\n" not in self.pending:
@@ -184,9 +186,17 @@ class Arm:
         return None
 
     def stop(self) -> None:
+        """Ends the worker and closes the pipes to it. A second call does nothing more."""
         if self.process.poll() is None:
             self.process.kill()
         self.process.wait()
+        try:
+            self.process.stdin.close()
+        except OSError:  # a write that the worker never read
+            pass
+        if self.reply_fd is not None:
+            os.close(self.reply_fd)
+            self.reply_fd = None
 
     def log_size(self) -> int:
         return self.log_path.stat().st_size

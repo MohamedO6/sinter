@@ -1,4 +1,5 @@
 import json
+import os
 from dataclasses import asdict
 
 import numpy as np
@@ -72,6 +73,13 @@ def test_chosen_kinds_run_alone_and_a_practice_case_can_repeat(store, tmp_path):
     (tmp_path / "second").mkdir()
     made = result(store, tmp_path / "second", arms=arms, kinds=["3"], passes=2)
     assert [run["case"] for run in made["arms"]["candidate"]["runs"]] == ["p3", "hid3", "hid3"]
+
+
+def test_a_job_leaves_no_file_of_its_arms_open(store, tmp_path):
+    before = set(os.listdir("/proc/self/fd"))
+    broken = edited(tmp_path, "broken", "STEPS = 8", "STEPS = 8\nraise RuntimeError('broken on purpose')")
+    result(store, tmp_path, arms={"best": str(starting_code("fake")), "candidate": str(broken)})
+    assert set(os.listdir("/proc/self/fd")) <= before
 
 
 def test_a_failed_arm_does_not_stop_the_other_arms(store, tmp_path):

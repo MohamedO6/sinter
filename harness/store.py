@@ -2,6 +2,7 @@
 
 import io
 import os
+import secrets
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -11,6 +12,7 @@ STORE_ENV = "HARNESS_STORE"  # "s3://<bucket>/<prefix>" or a local path
 # PART bytes, PART_THREADS at a time.
 PART = 8 << 20
 PART_THREADS = 32
+PARTIAL = ".partial"  # the suffix of a local file that is being written
 
 
 class LocalStore:
@@ -25,7 +27,13 @@ class LocalStore:
             self.root.mkdir(mode=0o700, parents=True, exist_ok=True)  # several threads can put at once
         path = self.root / key
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(data)
+        # Written under another name and renamed, so that a reader sees the old file or the new one, never a part.
+        partial = path.with_name(f"{path.name}.{secrets.token_hex(4)}{PARTIAL}")
+        try:
+            partial.write_bytes(data)
+            partial.replace(path)
+        finally:
+            partial.unlink(missing_ok=True)
 
     def get(self, key: str) -> bytes:
         return (self.root / key).read_bytes()
@@ -35,7 +43,8 @@ class LocalStore:
 
     def keys(self, prefix: str) -> list[str]:
         base = self.root / prefix
-        return sorted(str(path.relative_to(self.root)) for path in base.rglob("*") if path.is_file())
+        return sorted(str(path.relative_to(self.root)) for path in base.rglob("*")
+                      if path.is_file() and path.suffix != PARTIAL)
 
 
 class S3Store:
