@@ -13,11 +13,12 @@ def target(tmp_path, monkeypatch):
     folder.mkdir(parents=True)
     runtime = {"python": "3.12", "pip": ["torch==2.11.0", "numpy==2.3.5"], "extra_index_url": "https://example/cu130",
                "kernel_tools": {"apt": ["g++"], "pip": ["ninja==1.13.2"], "cuda": "cu13",
-                                "commands": ["git clone x /opt/cutlass"]}}
+                                "commands": ["git clone x /opt/cutlass", "wget repos/{distro}/keyring.deb"]}}
     (folder / "runtime.json").write_text(json.dumps(runtime))
     monkeypatch.setattr(install, "TARGETS", tmp_path / "targets")
     monkeypatch.setenv(machine.DATA_ENV, str(tmp_path / "data"))
     monkeypatch.setattr(install, "uv", lambda: "uv")
+    monkeypatch.setattr(install, "distro", lambda: "ubuntu2204")
     return "gpu"
 
 
@@ -38,12 +39,22 @@ def test_setup_runs_the_system_part_as_root_and_a_failure_there_is_a_warning(tar
     monkeypatch.setattr(install.os, "geteuid", lambda: 0)
     assert install.gpu_python(target) is None
     install.install(target)
-    assert ran[-2].startswith("apt-get update && apt-get install -y --no-install-recommends g++")
+    assert ran[-3].startswith("apt-get update && apt-get install -y --no-install-recommends g++")
+    assert ran[-1] == "wget repos/ubuntu2204/keyring.deb"
     assert "WARNING: not done: git clone x /opt/cutlass" in capsys.readouterr().out
     assert install.gpu_python(target) == install.env_folder(target) / "bin" / "python"
     ran.clear()
     install.install(target)  # once it is there, nothing runs again
     assert ran == []
+
+
+@pytest.mark.parametrize("release, name", [
+    ('PRETTY_NAME="Ubuntu 22.04.5 LTS"\nNAME="Ubuntu"\nVERSION_ID="22.04"\nID=ubuntu\nID_LIKE=debian\n', "ubuntu2204"),
+    ('NAME="Ubuntu"\nVERSION_ID="24.04"\nID=ubuntu\n', "ubuntu2404"),
+    ('PRETTY_NAME="Debian GNU/Linux 12 (bookworm)"\nVERSION_ID="12"\nID=debian\n', "debian12")])
+def test_the_system_is_named_as_nvidias_package_repositories_name_it(tmp_path, release, name):
+    (tmp_path / "os-release").write_text(release)
+    assert install.distro(tmp_path / "os-release") == name
 
 
 def test_setup_leaves_the_system_alone_when_not_root(target, monkeypatch, capsys):

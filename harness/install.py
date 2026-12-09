@@ -5,7 +5,8 @@ The GPU Python is a virtual environment of the runtime's Python version in the m
 (``harness.machine.python_env``), with the pinned packages and the kernel tools next to them. The CUDA toolkit of the
 pip wheels is its ``cuda`` folder, which ``harness.gpu.arm.tool_env`` puts on the path. The system packages and the
 commands of the kernel tools change the machine itself, so they run only as root, and a failure of one is a warning:
-the harness runs without them, and only the agent's tools miss them.
+the harness runs without them, and only the agent's tools miss them. They are for this machine's system, which
+``/etc/os-release`` names (``distro``).
 """
 
 import json
@@ -16,7 +17,7 @@ from pathlib import Path
 
 from harness import machine
 from harness.adapter import TARGETS, load_target
-from harness.runners import DOWNLOAD, tool_commands
+from harness.runners import DOWNLOAD, for_distro, tool_commands
 
 READY = ".ready"  # written last, when the GPU Python is complete
 
@@ -58,11 +59,18 @@ def python_commands(settings: dict, folder: Path) -> list[str]:
     return made
 
 
+def distro(release: Path = Path("/etc/os-release")) -> str:
+    """This machine's system as NVIDIA's package repositories name it: its ID and its version without dots, such as
+    debian12, ubuntu2204 or ubuntu2404."""
+    fields = dict(line.split("=", 1) for line in release.read_text().splitlines() if "=" in line)
+    return "".join(fields.get(key, "").strip().strip('"').replace(".", "") for key in ("ID", "VERSION_ID"))
+
+
 def system_commands(settings: dict) -> list[str]:
-    """The system packages and the commands of the kernel tools."""
+    """The system packages and the commands of the kernel tools, for this machine's system."""
     tools = settings.get("kernel_tools") or {}
     apt = [f"apt-get update && apt-get install -y --no-install-recommends {' '.join(tools['apt'])}"] if tools.get("apt") else []
-    return apt + tools.get("commands", [])
+    return apt + for_distro(tools.get("commands", []), distro())
 
 
 def shell(command: str, folder: Path) -> int:
