@@ -161,7 +161,7 @@ class Arm:
         try:
             self.process.stdin.write(json.dumps(message).encode() + b"\n")
             self.process.stdin.flush()
-        except (BrokenPipeError, OSError):
+        except (OSError, ValueError):  # ValueError: the arm was stopped
             return self.fail("crash", "the process exited")
         deadline = time.monotonic() + timeout
         while b"\n" not in self.pending:
@@ -184,9 +184,17 @@ class Arm:
         return None
 
     def stop(self) -> None:
+        """Ends the worker and closes the pipes to it. A second call does nothing more."""
         if self.process.poll() is None:
             self.process.kill()
         self.process.wait()
+        try:
+            self.process.stdin.close()
+        except OSError:  # a write that the worker never read
+            pass
+        if self.reply_fd is not None:
+            os.close(self.reply_fd)
+            self.reply_fd = None
 
     def log_size(self) -> int:
         return self.log_path.stat().st_size
