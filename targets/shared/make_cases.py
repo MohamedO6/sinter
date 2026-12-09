@@ -37,4 +37,4 @@ def table(kinds: list[Kind]) -> str:
 
 
 def main(target: str, kinds: list[Kind], argv: list[str] | None = None) -> None:
-    command.main(target, lambda groups: draw(kinds, groups), table(kinds), argv, again=True)
+    command.main(target, lambda groups, avoid: draw(kinds, groups), table(kinds), argv, again=True)  # no prompts
