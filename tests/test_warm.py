@@ -141,15 +141,17 @@ def test_a_session_whose_gpu_state_moves_to_host_memory_stays_warm(scripts, monk
 
 
 def test_a_session_that_ends_starts_again_from_its_snapshot_or_anew(scripts, monkeypatch):
-    dumped = []
+    dumped, restored = [], []
     monkeypatch.setattr(snapshot, "dump", lambda pid, folder: dumped.append(pid) or True)
-    monkeypatch.setattr(snapshot, "restore", lambda folder: None)  # a snapshot that does not start
+    monkeypatch.setattr(snapshot, "restore", lambda folder: restored.append(folder))  # a snapshot that does not start
     first = scripts.run("print(1)\n")
     scripts.run("print(2)\n")
-    assert dumped == [scripts.session.process.pid] and scripts.session.saved  # after the first script only
+    saved = scripts.session.saved
+    assert dumped == [scripts.session.process.pid] and saved is not None  # after the first script only
+    assert saved or not ROOT  # without root, the session stops its process group and lists no process
     scripts.run("import os\nos._exit(1)\n")
     after = scripts.run("print(3)\n")
-    assert first["new"] and after["new"] and not after["restored"] and after["stdout"] == "3\n"
+    assert first["new"] and after["new"] and not after["restored"] and after["stdout"] == "3\n" and len(restored) == 1
 
 
 def test_a_restored_process_is_seen_to_end_though_it_is_no_child(tmp_path):
