@@ -64,10 +64,13 @@ def nvidia_smi(tmp_path, monkeypatch):
     def install(name: str = "NVIDIA H200", count: int = 1) -> None:
         folder = tmp_path / "smi"
         folder.mkdir(exist_ok=True)
+        row = f"595.45.04, {name}, 143771 MiB, 700.00 W"
         script = folder / "nvidia-smi"
         script.write_text(f"""#!/bin/sh
 case "$1" in
   --query-gpu=name) for i in $(seq {count}); do echo '{name}'; done ;;
+  --query-gpu=driver_version,name,memory.total,power.limit) for i in $(seq {count}); do echo '{row}'; done ;;
+  "") echo '| NVIDIA-SMI 595.45.04      Driver Version: 595.45.04      CUDA Version: 13.2     |' ;;
   *) exit 6 ;;
 esac
 """)

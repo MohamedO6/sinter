@@ -138,6 +138,25 @@ def gpu_name(query=None) -> str | None:
     return name if len(found) == 1 else f"{name}:{len(found)}"
 
 
+def smi(*arguments: str) -> str:
+    return subprocess.run(["nvidia-smi", *arguments], capture_output=True, text=True, check=True).stdout
+
+
 def nvidia_smi() -> str:
-    return subprocess.run(["nvidia-smi", "--query-gpu=name", "--format=csv,noheader"], capture_output=True, text=True,
-                          check=True).stdout
+    return smi("--query-gpu=name", "--format=csv,noheader")
+
+
+def host(cpuinfo: Path = Path("/proc/cpuinfo")) -> dict:
+    """What a GPU run's timings depend on besides its code: the driver and the CUDA version that it supports, the
+    name, memory and power limit of each GPU that the run sees, and the CPU model."""
+    rows = [line for line in smi("--query-gpu=driver_version,name,memory.total,power.limit", "--format=csv,noheader")
+            .splitlines() if line.strip()]
+    rows = [[part.strip() for part in row.split(",")] for row in visible(rows, os.environ.get("CUDA_VISIBLE_DEVICES"))]
+    cuda = re.search(r"CUDA Version\s*:\s*([\d.]+)", smi())
+    try:
+        cpu = re.search(r"^model name\s*:\s*(.+)$", cpuinfo.read_text(), re.MULTILINE)
+    except OSError:
+        cpu = None
+    return {"driver": rows[0][0] if rows else None, "cuda": cuda and cuda.group(1),
+            "gpus": [{"name": name, "memory": memory, "power_limit": power} for _, name, memory, power in rows],
+            "cpu": cpu and cpu.group(1).strip()}
