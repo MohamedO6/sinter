@@ -1,3 +1,4 @@
+import json
 import os
 import shutil
 import subprocess
@@ -165,3 +166,40 @@ def test_a_restored_process_is_seen_to_end_though_it_is_no_child(tmp_path):
 
 def test_a_session_keeps_the_timings_of_triton_autotune(scripts):
     assert scripts.run("import os\nprint(os.environ['TRITON_CACHE_AUTOTUNING'])\n")["stdout"] == "1\n"
+
+
+# A harness that runs a warm script, which starts a sleeper in a session of its own, and then waits to be killed.
+KILLED_HARNESS = """import json, shutil, sys, time
+from pathlib import Path
+from harness.adapter import starting_code
+from harness.runners import LocalRunner
+work = Path(sys.argv[1])
+code = shutil.copytree(starting_code("fake"), work / "code")
+(code / "try.py").write_text("import subprocess\\n"
+                             "print(subprocess.Popen(['sleep', '600'], start_new_session=True).pid)\\n")
+runner = LocalRunner(str(work / "store"), homes=work / "homes")
+result, _ = runner.scratch({"target": "fake", "campaign": "c1", "code": str(code), "script": "try.py",
+                            "arguments": [], "seconds": 60, "warm": True})
+session = runner.sessions["c1"]
+print(json.dumps({"folder": str(session.folder), "session": session.process.pid, "sleeper": int(result["stdout"])}),
+      flush=True)
+time.sleep(600)
+"""
+
+
+@pytest.mark.skipif(not ROOT, reason="only as root does a warm session run as a user of its own")
+def test_a_runner_ends_the_warm_sessions_of_a_harness_that_was_killed(tmp_path):
+    from harness.runners import LocalRunner
+
+    harness = subprocess.Popen([sys.executable, "-c", KILLED_HARNESS, str(tmp_path)], stdout=subprocess.PIPE,
+                               env=os.environ | {"PYTHONPATH": str(HARNESS_ROOT)})
+    try:
+        left = json.loads(harness.stdout.readline())
+    finally:
+        harness.kill()
+        harness.wait()
+    folder, pids = Path(left["folder"]), {left["session"], left["sleeper"]}
+    assert folder.name.startswith(f"sinter-warm-{harness.pid}-")
+    assert all(of_user(SCRATCH_USER).get(pid) == "T" for pid in pids)  # stopped, with what they hold
+    LocalRunner(str(tmp_path / "store"), homes=tmp_path / "homes")
+    assert not folder.exists() and all(of_user(SCRATCH_USER).get(pid, "Z") == "Z" for pid in pids)

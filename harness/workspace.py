@@ -7,6 +7,7 @@ The folder ``.harness`` inside it holds the agent's commands, ``scratch`` the ag
 import shutil
 import subprocess
 import tempfile
+import time
 from pathlib import Path
 
 from harness import strategy
@@ -20,7 +21,13 @@ IDENTITY = ("-c", "user.name=harness", "-c", "user.email=harness@localhost", "-c
 
 
 def git(folder: Path, *arguments: str) -> str:
-    done = subprocess.run(["git", *IDENTITY, *arguments], cwd=folder, capture_output=True, text=True)
+    """Runs git in ``folder``. While another git command, such as the agent's, holds the index lock, it tries again
+    for a few seconds."""
+    for wait in (0.1, 0.2, 0.4, 0.8, 1.6, None):
+        done = subprocess.run(["git", *IDENTITY, *arguments], cwd=folder, capture_output=True, text=True)
+        if wait is None or not done.returncode or "index.lock" not in done.stderr:
+            break
+        time.sleep(wait)
     if done.returncode:
         raise RuntimeError(f"git {' '.join(arguments)}: {done.stderr.strip()}")
     return done.stdout

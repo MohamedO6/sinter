@@ -12,8 +12,9 @@ test, with the limits of a test, against the stored originals of the practice ca
 
 ``load`` loads one version of the code as the worker of a test does: in this process, so that a script can replace
 a function of the code before or after the load, or with ``worker=True`` in a worker process of its own, as an arm of
-a test runs. A load in this process imports the code of its folder anew: a version that an earlier load made keeps
-its own modules, and an import by name after the load finds the modules of the last version loaded.
+a test runs, with the script's home folder and compile caches. A load in this process imports the code of its folder
+anew: a version that an earlier load made keeps its own modules, and an import by name after the load finds the modules
+of the last version loaded.
 
 ``keep`` holds a value for the rest of the process, which in a warm session is the scripts that follow, such as the
 current best loaded or weights in another layout (``harness.gpu.held``).
@@ -104,7 +105,8 @@ def load(folder: str | Path = ".", worker: bool = False, name: str | None = None
     if not worker:
         drop_modules(LOADED)
         LOADED.extend(str(path) for path in load_target(target(), option()).import_paths(code))
-    arm = Arm(name, target(), code, WORK, option()) if worker else InProcess(name, code)
+    home = Path(os.environ["HOME"]) if os.environ.get("HOME") else None  # the script's, where its caches last
+    arm = Arm(name, target(), code, WORK, option(), home) if worker else InProcess(name, code)
     loaded = arm.request({"op": "load"}, DEFAULTS["load_timeout_s"])
     if ahead:
         ahead.shutdown()

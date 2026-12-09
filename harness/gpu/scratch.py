@@ -2,11 +2,11 @@
 load by the harness, no case, no comparison.
 
 The script runs under the same rules as the code under test in an arm (``harness.gpu.arm``): without the harness's
-secrets, and as an unprivileged user of its own when the harness runs as root (``harness.gpu.processes``), whose
-processes all end with the script. Its working folder is a copy of the workspace,
-and the import paths of the target's code (``Target.import_paths``) and the harness are importable. Its whole
-output comes back, up to ``LOG_BYTES`` of each stream, and so do the files that it writes to ``$SCRATCH_OUT``, within
-limits. ``$WEIGHTS_DIR`` names the weights, where the box has them.
+secrets, and as root as an unprivileged user of its own (``harness.gpu.processes``), whose processes all end with the
+script, in a network that has only the loopback where the machine allows one (``offline``). Its working folder is
+a copy of the workspace, and the import paths of the target's code (``Target.import_paths``) and the harness are
+importable. Its whole output comes back, up to ``LOG_BYTES`` of each stream, and so do the files that it writes to
+``$SCRATCH_OUT``, within limits. ``$WEIGHTS_DIR`` names the weights, where the box has them.
 
 The request is a JSON file:
 
@@ -36,7 +36,7 @@ import time
 from pathlib import Path
 
 from harness.adapter import load_target
-from harness.gpu.arm import HARNESS_ROOT, SECRET_PREFIXES, tool_env
+from harness.gpu.arm import HARNESS_ROOT, SECRET_PREFIXES, isolated, offline, tool_env
 from harness.gpu.processes import SCRATCH_NAME, SCRATCH_USER, end_running
 
 STDOUT_CHARS = 8000  # the tail of stdout that comes back
@@ -106,17 +106,18 @@ def run(request: dict) -> dict:
             folder.mkdir(exist_ok=True)
         paths = [str(path) for path in load_target(request["target"]).import_paths(code)] + [str(HARNESS_ROOT)]
         env = environment(request, paths, home, out) | tool_env(home)
-        identity = {}
+        command, identity = [sys.executable, str(code / request["script"]), *request["arguments"]], {}
         if os.geteuid() == 0:  # as root, the script runs as a user that cannot read the harness's files
             for folder in (out, home):
                 own(folder, SCRATCH_USER)
             identity = {"user": SCRATCH_USER, "group": SCRATCH_USER, "extra_groups": []}
+            if isolated():  # and cannot reach the network
+                command = offline(command)
         stdout, stderr = work / "stdout", work / "stderr"
         start, timed_out = time.monotonic(), False
         with stdout.open("wb") as printed, stderr.open("wb") as errors:
-            process = subprocess.Popen([sys.executable, str(code / request["script"]), *request["arguments"]],
-                                       cwd=code, env=env, stdin=subprocess.DEVNULL, stdout=printed, stderr=errors,
-                                       start_new_session=True, **identity)
+            process = subprocess.Popen(command, cwd=code, env=env, stdin=subprocess.DEVNULL, stdout=printed,
+                                       stderr=errors, start_new_session=True, **identity)
             try:
                 exit_code = process.wait(timeout=request["seconds"])
             except subprocess.TimeoutExpired:

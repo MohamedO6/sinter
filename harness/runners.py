@@ -33,7 +33,7 @@ from harness.config import AWS_KEYS, MODAL_APP, ROOT, WEIGHTS_VOLUME, dollars_pe
 from harness.gpu import scratch
 from harness.gpu.arm import unreadable, unreadable_message
 from harness.gpu.processes import SCRATCH_USER
-from harness.gpu.warm import WarmSession
+from harness.gpu.warm import WarmSession, end_abandoned, new_folder
 from harness.records import record_spend
 from harness.store import open_store
 
@@ -167,8 +167,9 @@ def gpu_image(target: str):
 class LocalRunner:
     """Runs on this machine. For a target with a runtime.json, a run uses the target's GPU Python (``sinter setup``),
     the weights in the machine's folder and every GPU of the machine, whose type is the GPU name of the run. The
-    GPUs of the machine cost nothing that the harness counts. One GPU run at a time holds the GPUs, so that no run
-    times while another uses them. A target without a runtime runs on the CPU, in the harness's own Python.
+    GPUs of the machine cost nothing that the harness counts. One run at a time holds the GPUs, so that no run
+    times while another uses them; on a CPU too, since a run ends every process of the user of its arms. A target
+    without a runtime runs on the CPU, in the harness's own Python.
 
     Like a Modal sandbox, a run gets a copy of the harness and of the code of its arms, in a folder that the user of
     the code under test can read, wherever the repository is.
@@ -185,6 +186,7 @@ class LocalRunner:
         self.homes = homes or machine.scratch_homes()  # one home folder for each campaign
         self.sessions: dict[str, WarmSession] = {}  # the warm session of each campaign
         atexit.register(self.close)
+        end_abandoned()  # those of a harness that was killed, which hold GPU memory
         self.interpreter, self.gpu, self.weights = Path(sys.executable), "cpu", None
         if target and (TARGETS / target / "runtime.json").exists():
             from harness.install import gpu_python
@@ -243,7 +245,7 @@ class LocalRunner:
             return printed.read().decode(errors="replace"), timed_out
 
     def run(self, jobs: list[dict], turn: machine.Turn = machine.Turn()) -> Run:
-        with machine.hold_gpus(self.weights is not None, turn), tempfile.TemporaryDirectory() as folder:
+        with machine.hold_gpus(turn=turn), tempfile.TemporaryDirectory() as folder:
             self.set_aside()
             start, folder = time.time(), Path(folder)
             copies = self.stage(folder, jobs[0]["target"], [arm for job in jobs for arm in job["arms"].values()])
@@ -303,6 +305,9 @@ class LocalRunner:
             try:
                 return json.loads(lines[-1])
             except (IndexError, ValueError):
+                if timed_out:
+                    return {"harness_error": f"the script reached the runner's time limit of {self.timeout_s} s "
+                                             f"and was stopped: {printed[-2000:]}"}
                 return {"harness_error": f"the script runner printed no result: {printed[-2000:]}"}
 
     def practice(self, request: dict, folder: Path) -> dict:
@@ -318,7 +323,7 @@ class LocalRunner:
         a session holds from an earlier script can still import from them."""
         session = self.sessions.get(request["campaign"])
         if session is None:
-            folder = Path(tempfile.mkdtemp(prefix="sinter-warm-"))
+            folder = new_folder()
             folder.chmod(0o755)
             self.stage(folder, request["target"], [])
             given = {key: value for key, value in request.items() if key != "best"} | self.practice(request, folder)

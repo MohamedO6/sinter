@@ -12,7 +12,7 @@ On your own computer, in a clone with a Modal token (`modal token new`) and the 
 
 It prints the ssh command and the command that stops the machine. The key is the first `~/.ssh/*.pub`, or `--key`. `/root/sinter.env` on the machine holds the store's keys from your `.env`, the Claude login from the Modal secret `claude-code`, `HARNESS_DATA=/data` and `HARNESS_AGENT_USER=ubuntu`.
 
-You log in as root: Modal sets the "no new privileges" flag, so sudo cannot work there. The harness runs the agent as the user `ubuntu` and the code under test as `nobody`.
+You log in as root: Modal sets the "no new privileges" flag, so sudo cannot work there. The harness runs the agent as the user `ubuntu` and the code under test as user 65532.
 
 ## Set up
 

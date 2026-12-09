@@ -7,7 +7,7 @@ import signal
 import time
 from pathlib import Path
 
-SCRATCH_USER = 65533  # no account: the code of an arm runs as nobody (65534), and this user cannot reach its processes
+SCRATCH_USER = 65533  # no account: the code of an arm runs as another user, whose processes this user cannot reach
 SCRATCH_NAME = "scratch"  # the name of SCRATCH_USER in the variables of its processes, which a library reads
 ROUNDS = 100  # of signals, each after a short wait, while new processes of the user appear
 
@@ -26,6 +26,28 @@ def of_user(user: int) -> dict[int, str]:
         if int(fields["Uid"].split()[0]) == user:
             found[int(entry)] = fields["State"].split()[0]
     return found
+
+
+def naming(user: int, folder: Path) -> set[int]:
+    """The processes of ``user`` that work in ``folder`` or whose variables name it, as those that a process
+    started there inherit."""
+    found, name = set(), str(folder).encode()
+    for pid in of_user(user):
+        try:
+            if Path(f"/proc/{pid}/cwd").readlink().is_relative_to(folder) or name in Path(
+                    f"/proc/{pid}/environ").read_bytes():
+                found.add(pid)
+        except OSError:  # it ended
+            pass
+    return found
+
+
+def alive(pid: int) -> bool:
+    """Whether process ``pid`` runs or is stopped, and has not ended."""
+    try:
+        return Path(f"/proc/{pid}/stat").read_text().rpartition(")")[2].split()[0] not in ("Z", "X")
+    except OSError:
+        return False
 
 
 def running(user: int) -> set[int]:
@@ -51,6 +73,15 @@ def stop_all(user: int) -> set[int]:
         stopped |= left
         time.sleep(0.01)
     return stopped
+
+
+def end_all(user: int) -> None:
+    """Ends every process of ``user``, also those that are stopped and those that start while it does."""
+    for _ in range(ROUNDS):
+        if not (left := {pid for pid, state in of_user(user).items() if state not in ("Z", "X")}):
+            return
+        send(left, signal.SIGKILL)
+        time.sleep(0.01)
 
 
 def end_running(user: int) -> None:
