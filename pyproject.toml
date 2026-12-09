@@ -24,3 +24,4 @@ include = ["harness*", "targets*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+tmp_path_retention_count = 1  # the temporary folders of the last session only
