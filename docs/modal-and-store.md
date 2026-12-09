@@ -19,7 +19,7 @@ On a machine with NVIDIA GPUs, everything runs on the machine: `sinter setup --t
 - `scratch/<campaign id>`: the home folder of the scratch runs of a campaign, with their compile caches. The campaign removes it when it ends.
 - `gpu.lock`: a GPU run holds it while it runs, so that no run times while another uses the GPUs. A test or a scratch run of the agent waits for it.
 
-Each run gets a copy of the harness and of the code of its arms in a temporary folder, so the repository can be in a home folder. A target without a GPU Python, such as the fake target, runs in the harness's own Python, which the user `nobody` must reach: on Ubuntu, whose home folders let no other user in, `chmod o+x ~`. Run the commands with sudo: the code under test then runs as the user `nobody`, in a network of its own, and the agent as the user that ran sudo (see [Security](security.md)).
+Each run gets a copy of the harness and of the code of its arms in a temporary folder, so the repository can be in a home folder. A target without a GPU Python, such as the fake target, runs in the harness's own Python, which user 65532, the user of the code under test, must reach: on Ubuntu, whose home folders let no other user in, `chmod o+x ~`. Run the commands with sudo: the code under test then runs as user 65532, in a network of its own, and the agent as the user that ran sudo (see [Security](security.md)).
 
 ## What a campaign saves
 
@@ -27,10 +27,10 @@ After every session a campaign saves its state, its commits and the logs of its 
 
 ## The agent's workspace
 
-The agent works in the `workspace/` folder of the campaign. Its briefing is also the file `.harness/briefing.md` there, so the agent can read it again, for example after Claude Code has compacted the session. The agent reads the web with its search and fetch tools, and its shell runs in the Claude Code sandbox: it reads and writes only the workspace and reaches only the hosts in `SHELL_DOMAINS` in `harness/agent.py`. The code under test runs without the harness's keys and as an unprivileged user. On Modal it cannot reach the network, in a test or a scratch run; on this machine as root, a test's code cannot either, where the machine allows a network of its own.
+The agent works in the `workspace/` folder of the campaign. Its briefing is also the file `.harness/briefing.md` there, so the agent can read it again, for example after Claude Code has compacted the session. The agent reads the web with its search and fetch tools, and its shell runs in the Claude Code sandbox: it reads and writes only the workspace and reaches only the hosts in `SHELL_DOMAINS` in `harness/agent.py`. The code under test runs without the harness's keys and as an unprivileged user. On Modal it cannot reach the network, in a test or a scratch run; on this machine as root, a test's code and a script cannot either, where the machine allows a network of its own.
 
 - On this machine, a campaign folder is in `/var/tmp/inference-campaigns/` on Linux and `/Users/Shared/inference-campaigns/` on macOS, or in the folder that `HARNESS_CAMPAIGNS` names.
-- As root, the harness runs the code under test as the user `nobody`, so the target's GPU Python must be in a folder that `nobody` can read, as the machine's folder is.
+- As root, the harness runs the code under test as user 65532, so the target's GPU Python must be in a folder that every user can read, as the machine's folder is.
 - The CPU sandbox runs the image of the target's GPU box, without the GPU, so the agent reads the source of its packages and runs its `python`, `nvcc` and `g++` there. The harness runs in a Python of its own, in `/opt/harness-python`, so its packages change none of the image. A target with no GPU box, such as the fake target, gets a plain Python image.
 - In the CPU sandbox, the harness runs as root and holds the keys. The agent runs as the user `agent`, which owns only the workspace: it cannot write the harness's files or read the harness's environment. Its Claude Code login is the Modal secret `claude-code`. Make it with `claude setup-token`, then `modal secret create claude-code CLAUDE_CODE_OAUTH_TOKEN=<the token>`.
 
