@@ -1,11 +1,12 @@
 """The make_cases.py of each real target, with a store in a folder and the tokens counted here, never on Modal."""
 
+import secrets
 import shutil
 
 import pytest
 
 from harness.adapter import TARGETS
-from harness.cases import loads
+from harness.cases import GROUPS, loads
 from harness.runners import ModalRunner
 from harness.store import LocalStore
 from targets.ergo import make_cases as ergo
@@ -65,6 +66,22 @@ def test_an_image_model_asks_before_it_starts_the_paid_sandbox(store, main, monk
     monkeypatch.setattr("builtins.input", lambda question: "y")
     main(["--modal"])
     assert "Paid Modal run on a CPU" in capsys.readouterr().out and store.keys("targets")
+
+
+@pytest.mark.parametrize("module, query", [(flux, 0), (ming, ming.QUERY)])
+def test_an_image_model_draws_no_hidden_prompt_that_is_a_practice_prompt(monkeypatch, module, query):
+    """Each kind has two prompts that fit, the same for both groups, and the draw picks the first it may."""
+    monkeypatch.setattr(module, "versions", lambda *args: [f"{args[-1]} a", f"{args[-1]} b"])
+    monkeypatch.setattr(secrets, "choice", lambda options: options[0])
+    count = lambda prompts: [int(prompt.split()[0]) - query for prompt in prompts]
+    cases = module.draw(count, GROUPS)
+    command.check(cases)
+    assert {case.prompt[-1] for case in cases if case.group == "practice"} == {"a"}
+    assert {case.prompt[-1] for case in cases if case.group == "hidden"} == {"b"}
+    practice = frozenset(case.prompt for case in cases if case.group == "practice")
+    assert {case.prompt[-1] for case in module.draw(count, ("hidden",), avoid=practice)} == {"b"}
+    with pytest.raises(SystemExit, match="No new prompt"):
+        module.draw(count, ("hidden",), avoid=practice | {prompt[:-1] + "b" for prompt in practice})
 
 
 def test_on_this_machine_the_tokens_are_counted_in_the_targets_gpu_python_with_its_weights(monkeypatch, tmp_path):
