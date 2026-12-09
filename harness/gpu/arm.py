@@ -187,7 +187,7 @@ class Arm:
 
     def request(self, message: dict, timeout: float) -> dict | None:
         """The worker's answer, or None when the arm has failed. A failed arm is stopped and stays failed."""
-        if self.status != Status.OK:
+        if self.status != Status.OK or self.reply_fd is None:
             return None
         try:
             self.process.stdin.write(json.dumps(message).encode() + b"\n")
