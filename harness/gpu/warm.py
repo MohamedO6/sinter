@@ -3,6 +3,9 @@ script at a time, and stops every process of the session between scripts, so tha
 GPU run does. A script that runs too long, a process that ends and a CUDA setup that fails end the session; the next
 script starts a new one.
 
+A session's folder names the process of its harness (``new_folder``), so that a harness that starts ends the
+sessions of a harness that was killed, which hold GPU memory (``end_abandoned``).
+
 As root, the session runs as ``SCRATCH_USER``, in a network of its own where the machine allows one, as the code of
 an arm does (``harness.gpu.arm``), and between scripts every process of that user is stopped. Without root, the
 process group of the session is.
@@ -14,15 +17,39 @@ session, from which a session that ended starts again.
 
 import json
 import os
+import re
 import select
+import shutil
 import signal
 import subprocess
+import tempfile
 import time
 from pathlib import Path
 
 from harness.gpu import snapshot
 from harness.gpu.arm import isolated, offline
-from harness.gpu.processes import SCRATCH_USER, end_running, send, stop_all
+from harness.gpu.processes import ROUNDS, SCRATCH_USER, alive, end_running, naming, send, stop_all
+
+FOLDER = re.compile(r"sinter-warm-(?P<harness>\d+)-.+")  # the name of a session's folder in the temporary folder
+
+
+def new_folder() -> Path:
+    """A new folder for a session of this process, in the temporary folder."""
+    return Path(tempfile.mkdtemp(prefix=f"sinter-warm-{os.getpid()}-"))
+
+
+def end_abandoned() -> None:
+    """Ends the sessions whose harness has ended, and removes their folders. A session's processes are those of
+    its user (``SCRATCH_USER`` as root) that work in its folder or whose variables name it."""
+    user = SCRATCH_USER if os.geteuid() == 0 else os.getuid()
+    for folder in Path(tempfile.gettempdir()).glob("sinter-warm-*"):
+        if (match := FOLDER.fullmatch(folder.name)) and not alive(int(match["harness"])):
+            for _ in range(ROUNDS):
+                if not (left := naming(user, folder)):
+                    break
+                send(left, signal.SIGKILL)
+                time.sleep(0.01)
+            shutil.rmtree(folder, ignore_errors=True)
 
 
 class WarmSession:

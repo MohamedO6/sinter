@@ -28,6 +28,28 @@ def of_user(user: int) -> dict[int, str]:
     return found
 
 
+def naming(user: int, folder: Path) -> set[int]:
+    """The processes of ``user`` that work in ``folder`` or whose variables name it, as those that a process
+    started there inherit."""
+    found, name = set(), str(folder).encode()
+    for pid in of_user(user):
+        try:
+            if Path(f"/proc/{pid}/cwd").readlink().is_relative_to(folder) or name in Path(
+                    f"/proc/{pid}/environ").read_bytes():
+                found.add(pid)
+        except OSError:  # it ended
+            pass
+    return found
+
+
+def alive(pid: int) -> bool:
+    """Whether process ``pid`` runs or is stopped, and has not ended."""
+    try:
+        return Path(f"/proc/{pid}/stat").read_text().rpartition(")")[2].split()[0] not in ("Z", "X")
+    except OSError:
+        return False
+
+
 def running(user: int) -> set[int]:
     """The processes of ``user`` that are neither stopped nor ended."""
     return {pid for pid, state in of_user(user).items() if state not in ("T", "t", "Z", "X")}

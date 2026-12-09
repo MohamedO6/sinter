@@ -33,7 +33,7 @@ from harness.config import AWS_KEYS, MODAL_APP, ROOT, WEIGHTS_VOLUME, dollars_pe
 from harness.gpu import scratch
 from harness.gpu.arm import unreadable, unreadable_message
 from harness.gpu.processes import SCRATCH_USER
-from harness.gpu.warm import WarmSession
+from harness.gpu.warm import WarmSession, end_abandoned, new_folder
 from harness.records import record_spend
 from harness.store import open_store
 
@@ -175,6 +175,7 @@ class LocalRunner:
         self.homes = homes or machine.scratch_homes()  # one home folder for each campaign
         self.sessions: dict[str, WarmSession] = {}  # the warm session of each campaign
         atexit.register(self.close)
+        end_abandoned()  # those of a harness that was killed, which hold GPU memory
         self.interpreter, self.gpu, self.weights = Path(sys.executable), "cpu", None
         if target and (TARGETS / target / "runtime.json").exists():
             from harness.install import gpu_python
@@ -308,7 +309,7 @@ class LocalRunner:
         a session holds from an earlier script can still import from them."""
         session = self.sessions.get(request["campaign"])
         if session is None:
-            folder = Path(tempfile.mkdtemp(prefix="sinter-warm-"))
+            folder = new_folder()
             folder.chmod(0o755)
             self.stage(folder, request["target"], [])
             given = {key: value for key, value in request.items() if key != "best"} | self.practice(request, folder)
