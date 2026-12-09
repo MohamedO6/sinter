@@ -15,11 +15,15 @@ HIDDEN = loads((TARGETS / "fake" / "cases" / "hidden.json").read_text())
 
 @pytest.hookimpl(tryfirst=True)
 def pytest_configure(config):
-    """Each worktree keeps the temporary folders of its tests in a folder of its own. In pytest's shared default
-    folder, a session removes old folders, also those of a session that runs in another worktree."""
-    if config.option.basetemp is None:
-        worktree = hashlib.sha256(str(config.rootpath).encode()).hexdigest()[:8]
-        config.option.basetemp = str(Path(tempfile.gettempdir()) / f"sinter-tests-{worktree}")
+    """Each worktree keeps the temporary folders of its tests in a folder of its own, where each session has a
+    numbered folder that no other session removes while it runs. In pytest's shared default folder, a session removes
+    old folders, also those of a session that runs in another worktree."""
+    worktree = hashlib.sha256(str(config.rootpath).encode()).hexdigest()[:8]
+    root = Path(tempfile.gettempdir()) / f"sinter-tests-{worktree}"
+    root.mkdir(exist_ok=True)
+    if os.geteuid() == 0:
+        root.chmod(0o755)  # see reachable_tmp_path
+    os.environ.setdefault("PYTEST_DEBUG_TEMPROOT", str(root))
 
 
 FAST = ("        for _ in range(4):  # the same row, computed four times\n    ", "        if True:\n    ")

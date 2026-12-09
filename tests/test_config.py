@@ -1,3 +1,4 @@
+import hashlib
 import re
 from pathlib import Path
 
@@ -34,7 +35,10 @@ def test_the_store_is_harness_store_with_a_folder_made_absolute_or_else_the_buck
     assert store_uri() == "s3://b/harness"
 
 
-def test_the_temporary_folders_of_the_tests_are_in_a_folder_of_this_worktree(tmp_path, pytestconfig):
-    """pytest removes old folders in its shared default folder, also those of a session in another worktree."""
+def test_the_temporary_folders_of_the_tests_are_in_a_folder_of_this_worktree_and_session(tmp_path, pytestconfig):
+    """pytest removes old folders in its shared default folder, also those of a session in another worktree. A given
+    --basetemp is emptied when a session starts, also while another session uses it."""
     given = any(arg.startswith("--basetemp") for arg in pytestconfig.invocation_params.args)
-    assert given or "pytest-of-" not in str(tmp_path)
+    worktree = hashlib.sha256(str(pytestconfig.rootpath).encode()).hexdigest()[:8]
+    session = tmp_path.parent  # a numbered folder of this session, locked while it runs
+    assert given or (session.parent.parent.name == f"sinter-tests-{worktree}" and session.name.startswith("pytest-"))
