@@ -17,6 +17,17 @@ UNPRIVILEGED = 65534  # the "nobody" user and group
 CUDA_BIN = Path("/usr/local/cuda/bin")  # nvcc, cuobjdump and nvdisasm, where the image has the kernel tools
 
 
+def machine_root() -> bool:
+    """Whether this process is root with every user id of the machine. Root of a user namespace that maps one user,
+    as in a warm session (``offline``), cannot give files to another user."""
+    if os.geteuid() != 0:
+        return False
+    try:
+        return Path("/proc/self/uid_map").read_text().split()[:3] == ["0", "0", "4294967295"]
+    except OSError:
+        return True
+
+
 def cuda_home() -> Path:
     """The CUDA toolkit of the kernel tools: the ``cuda`` folder of a GPU Python that ``sinter setup`` made, or
     ``/usr/local/cuda`` of the image."""
@@ -130,7 +141,7 @@ class Arm:
         command = [sys.executable, "-m", "harness.gpu.worker", "--target", target, "--option", option, "--code",
                    str(code), "--reply-fd", str(write_fd)]
         identity = {}
-        if os.geteuid() == 0:  # as root, the code under test runs as a user that cannot read the evaluator's files
+        if machine_root():  # as root, the code under test runs as a user that cannot read the evaluator's files
             for folder in (self.out, self.out / "home"):
                 os.chown(folder, UNPRIVILEGED, UNPRIVILEGED)
             identity = {"user": UNPRIVILEGED, "group": UNPRIVILEGED, "extra_groups": []}

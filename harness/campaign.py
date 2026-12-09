@@ -958,13 +958,11 @@ class Campaign:
         """Runs one script of the workspace on the GPU: no evaluation, no attempt. Its GPU time is paid."""
         if ended := self.ending():
             return ended
-        warm = arguments[:1] == ["--warm"]
-        arguments = arguments[warm:]
+        cold = arguments[:1] == ["--cold"]
+        arguments = arguments[cold:]
+        warm = self.runner.warm and not cold  # on Modal each script has a sandbox of its own
         if not arguments:
-            return "Name a script: .harness/bin/scratch [--warm] <script.py> [arguments].", 1
-        if warm and not self.runner.warm:
-            return ("This campaign runs on Modal, where each script has a sandbox of its own. A warm session needs a "
-                    "GPU machine. Run the script without --warm."), 1
+            return "Name a script: .harness/bin/scratch [--cold] <script.py> [arguments].", 1
         with scratch() as work:
             code = workspace.snapshot(self.workspace, Path(work) / "code").resolve()
             scripts = self.workspace / workspace.SCRATCH

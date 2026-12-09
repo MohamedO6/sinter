@@ -49,7 +49,7 @@ def test_scratch_runs_return_their_output_and_the_session_goes_on(campaign, tmp_
         "out['log'] = pathlib.Path('.harness/scratch/1.stdout').read_text()",
         "out['broken'] = run('.harness/bin/scratch', 'scratch/broken.py')",
         "out['slow'] = run('.harness/bin/scratch', 'scratch/slow.py')",
-        f"out['spy'] = run('.harness/bin/scratch', 'scratch/spy.py', {str(hidden)!r}, 'fakemodel.py')",
+        f"out['spy'] = run('.harness/bin/scratch', '--cold', 'scratch/spy.py', {str(hidden)!r}, 'fakemodel.py')",
         "out['probe2'] = run('.harness/bin/scratch', 'scratch/probe.py')",
         "out['third'] = run('.harness/bin/scratch', 'scratch/probe.py')",
         f"edit({FAST[0]!r}, {FAST[1]!r})",
@@ -118,14 +118,14 @@ def test_a_warm_script_finds_what_the_warm_script_before_it_set_up(campaign, tmp
     (campaign.workspace / "scratch" / "read.py").write_text(
         "import os, pathlib, harness.gpu.bench as bench\n"
         "print(getattr(bench, 'SEEN', None), pathlib.Path('..', 'best').resolve() == pathlib.Path(os.environ['BEST_CODE']))\n")
-    first, code = campaign.answer({"command": "scratch", "arguments": ["--warm", "scratch/keep.py"]})
+    first, code = campaign.answer({"command": "scratch", "arguments": ["scratch/keep.py"]})
     assert code == 0 and "The warm session started for this script" in first
-    second, _ = campaign.answer({"command": "scratch", "arguments": ["--warm", "scratch/read.py"]})
-    cold, _ = campaign.answer({"command": "scratch", "arguments": ["scratch/read.py"]})
+    second, _ = campaign.answer({"command": "scratch", "arguments": ["scratch/read.py"]})
+    cold, _ = campaign.answer({"command": "scratch", "arguments": ["--cold", "scratch/read.py"]})
     assert "7 True" in second and "started" not in second and "None True" in cold
     (campaign.workspace / "scratch" / "change.py").write_text(
         "import numpy as np\nfrom harness.gpu import bench\nbench.keep('w', lambda: np.zeros(2))[0] = 1.0\n")
-    changed, _ = campaign.answer({"command": "scratch", "arguments": ["--warm", "scratch/change.py"]})
+    changed, _ = campaign.answer({"command": "scratch", "arguments": ["scratch/change.py"]})
     assert "so the warm session dropped them: w. This is expected" in changed and campaign.state["scratch_runs"] == 4
     campaign.backup()
     lines = campaign_report.text(campaign_report.load(campaign.store, "fake-1")).split("\n\n")[4].splitlines()
@@ -136,10 +136,12 @@ def test_a_warm_script_finds_what_the_warm_script_before_it_set_up(campaign, tmp
     assert lines[4].startswith("            1 started a warm session (1 new, 0 restored), median ")
 
 
-def test_a_warm_script_needs_a_gpu_machine(campaign, monkeypatch):
+def test_a_script_runs_cold_where_the_runner_has_no_warm_session(campaign, monkeypatch):
     monkeypatch.setattr(type(campaign.runner), "warm", False)
-    text, code = campaign.answer({"command": "scratch", "arguments": ["--warm", "scratch/read.py"]})
-    assert code == 1 and "Run the script without --warm" in text
+    (campaign.workspace / "scratch").mkdir()
+    (campaign.workspace / "scratch" / "probe.py").write_text("print('ran')\n")
+    text, code = campaign.answer({"command": "scratch", "arguments": ["scratch/probe.py"]})
+    assert code == 0 and "ran" in text and "warm session" not in text
 
 
 def test_a_scratch_run_that_waits_for_the_gpu_says_at_once_what_runs_there(campaign, monkeypatch):

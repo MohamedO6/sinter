@@ -1,4 +1,6 @@
+import os
 import subprocess
+import sys
 
 import pytest
 
@@ -35,3 +37,14 @@ def test_a_machine_without_nvidia_smi_has_no_gpu(monkeypatch):
         raise subprocess.CalledProcessError(9, "nvidia-smi")
 
     assert machine.gpu_name(missing) is None and machine.gpu_name(failing) is None
+
+
+@pytest.mark.skipif(os.geteuid() != 0, reason="needs root")
+def test_root_of_a_user_namespace_is_not_root_of_the_machine():
+    from harness.gpu.arm import isolated, machine_root, offline
+
+    if not isolated():
+        pytest.skip("this machine allows no user namespaces")
+    inside = subprocess.run(offline([sys.executable, "-c", "from harness.gpu.arm import machine_root; print(machine_root())"]),
+                            capture_output=True, text=True, check=True).stdout.split()[-1]
+    assert machine_root() and inside == "False"
