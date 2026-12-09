@@ -104,7 +104,8 @@ from harness.adapter import TARGETS, Target, load_target
 from harness.workload import DEFAULT, cases_folder, practice_cases
 from harness.cases import Case, loads
 from harness.compare import Limits, within
-from harness.gpu.arm import UNPRIVILEGED, Arm
+from harness.gpu.arm import UNPRIVILEGED, Arm, machine_root
+from harness.gpu.processes import end_all
 from harness.store import open_store
 from harness.checks import rule_b
 from harness.verdict import Rule, early_stop, judge, outcomes, paired, pool, with_shares, with_stored
@@ -1006,6 +1007,8 @@ def run_job(job: dict, workdir: Path) -> None:
         result["cases"] = [{"id": c.id, "group": c.group, "kind": c.kind} | c.params for c in cases]
     except BaseException:  # a harness failure is recorded too, so that the caller never waits for a missing file
         result["harness_error"] = traceback.format_exc()
+    if machine_root():  # a process that the code under test left behind, also one that left its process group
+        end_all(UNPRIVILEGED)
     read_weights()
     result["seconds"] = time.time() - started
     result["harness_seconds"] = dict(SPENT)

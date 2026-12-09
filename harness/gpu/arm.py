@@ -11,7 +11,10 @@ from pathlib import Path
 
 HARNESS_ROOT = Path(__file__).resolve().parent.parent.parent
 SECRET_PREFIXES = ("AWS_", "MODAL_", "HF_", "BENCH_", "HARNESS_")  # never passed to the code under test
-UNPRIVILEGED = 65534  # the "nobody" user and group
+# As root, the user and group of the code under test: no account, and nothing else runs as it, so that every process
+# that an evaluation leaves behind ends with it (``harness.gpu.evaluate``).
+UNPRIVILEGED = 65532
+UNPRIVILEGED_NAME = "arm"  # its name in the variables of its processes, which a library reads
 
 
 CUDA_BIN = Path("/usr/local/cuda/bin")  # nvcc, cuobjdump and nvdisasm, where the image has the kernel tools
@@ -92,11 +95,11 @@ def isolation_warning(python: str = sys.executable) -> str | None:
     root allows, or None. The user of the code under test must be able to run ``python`` (``unreadable``)."""
     if os.geteuid() != 0:
         return ("WARNING: the harness does not run as root, so the code under test runs as your user, with the "
-                "network and the files that your user has. Run sinter as root (sudo) to run it as the user nobody "
-                "without the network.")
+                "network and the files that your user has. Run sinter as root (sudo) to run it as an unprivileged "
+                "user without the network.")
     if not isolated(python):
         return ("WARNING: this machine does not allow new user and network namespaces, as in most containers. The "
-                "code under test runs as the user nobody but keeps the network, and the sandbox of Claude Code may "
+                "code under test runs as an unprivileged user but keeps the network, and the sandbox of Claude Code may "
                 "not confine the agent's shell. On Ubuntu 23.10 and later, sysctl "
                 "kernel.apparmor_restrict_unprivileged_userns=0 allows them.")
     return None
@@ -122,7 +125,7 @@ def unreadable_message(path: str) -> str:
     on Ubuntu lets no other user through it."""
     closed = [str(folder) for folder in reversed(Path(path).absolute().parents) if not folder.stat().st_mode & 0o001]
     fix = f"Let every user through: chmod o+x {' '.join(closed)}" if closed else "Make it readable by every user"
-    return (f"As root, the code under test runs as the user nobody, which cannot read {path}. {fix}, or run the "
+    return (f"As root, the code under test runs as user {UNPRIVILEGED}, which cannot read {path}. {fix}, or run the "
             "harness as another user.")
 
 
@@ -145,6 +148,7 @@ class Arm:
             for folder in (self.out, self.out / "home"):
                 os.chown(folder, UNPRIVILEGED, UNPRIVILEGED)
             identity = {"user": UNPRIVILEGED, "group": UNPRIVILEGED, "extra_groups": []}
+            env |= {"USER": UNPRIVILEGED_NAME, "LOGNAME": UNPRIVILEGED_NAME}  # for getpass.getuser() and the like
             if isolated():  # and cannot reach the network, which the evaluator uses with the store's keys
                 command = offline(command)
         with open(self.log_path, "wb") as log:

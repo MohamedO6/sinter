@@ -14,7 +14,7 @@ On an L40S, tests, calibration, `submit` and the final measurement run in the de
 
 ## Launch
 
-The AMI is the AWS Deep Learning Base OSS Nvidia Driver GPU AMI on Ubuntu 22.04: it has the NVIDIA driver, and Ubuntu 22.04 lets the user `nobody` have a network of its own (Ubuntu 23.10 and later need `sysctl kernel.apparmor_restrict_unprivileged_userns=0` for that). The target's packages are CUDA 13 wheels, which need driver 580 or newer.
+The AMI is the AWS Deep Learning Base OSS Nvidia Driver GPU AMI on Ubuntu 22.04: it has the NVIDIA driver, and Ubuntu 22.04 lets an unprivileged user have a network of its own (Ubuntu 23.10 and later need `sysctl kernel.apparmor_restrict_unprivileged_userns=0` for that). The target's packages are CUDA 13 wheels, which need driver 580 or newer.
 
 ```
 REGION=us-east-1
@@ -38,7 +38,7 @@ nvidia-smi                                                 # the GPUs, and drive
 sudo apt-get update && sudo apt-get install -y bubblewrap socat   # Claude Code's sandbox
 curl -LsSf https://astral.sh/uv/install.sh | sh && . ~/.local/bin/env
 git clone https://github.com/lucasliao0403/sinter && cd sinter && uv sync
-chmod o+x ~                                                # the user nobody runs .venv's Python
+chmod o+x ~                                                # the user of the code under test runs .venv's Python
 curl -fsSL https://claude.ai/install.sh | bash && claude   # log in once, then /exit
 echo "HF_TOKEN=<token>" >> .env && chmod 600 .env          # the FLUX weights are gated
 tmux new -s sinter
@@ -47,7 +47,7 @@ sudo .venv/bin/python -m targets.flux3_klein.make_cases
 sudo .venv/bin/sinter originals --target flux3_klein
 ```
 
-Ubuntu makes a home folder that other users cannot enter (mode 750). The fake target of `sinter smoke` runs as the user `nobody` in the harness's own Python, in `.venv`, so `chmod o+x ~` lets every user through the home folder; `sinter setup` warns when they cannot. It lets them read only the files that every user may read, so `.env`, which holds keys, is for its owner only.
+Ubuntu makes a home folder that other users cannot enter (mode 750). The fake target of `sinter smoke` runs as user 65532 in the harness's own Python, in `.venv`, so `chmod o+x ~` lets every user through the home folder; `sinter setup` warns when they cannot. It lets them read only the files that every user may read, so `.env`, which holds keys, is for its owner only.
 
 `claude` prints a link to log in with when the machine has no browser. In place of the login, `claude setup-token` makes a token for `CLAUDE_CODE_OAUTH_TOKEN` in `.env`.
 
@@ -59,7 +59,7 @@ The store is `/var/tmp/sinter/store`. To use a store on S3 instead, such as one 
 2. `sinter setup` ends with the GPU Python and the weights. Its warnings name the commands of the kernel tools that failed on Ubuntu (Nsight Compute and CUTLASS come from Debian commands in `runtime.json`): note which.
 3. `sinter originals` says `from NVIDIA L40S`, and its originals are under `originals/flux3_klein/L40S/`.
 4. `limits.json` has no L40S limits. `sudo .venv/bin/sinter calibrate --target flux3_klein --write` makes them; do not commit them.
-5. While `sudo .venv/bin/sinter submit --target flux3_klein --candidate targets/flux3_klein/code` runs, in a second window: `ps -o user,pid,cmd -C python` shows each arm as `nobody`, and `sudo readlink /proc/<arm pid>/ns/net` differs from `readlink /proc/self/ns/net`. The verdict is `rejected`: the starting code is not faster than itself.
+5. While `sudo .venv/bin/sinter submit --target flux3_klein --candidate targets/flux3_klein/code` runs, in a second window: `ps -o user,pid,cmd -C python` shows each arm as user 65532, and `sudo readlink /proc/<arm pid>/ns/net` differs from `readlink /proc/self/ns/net`. The verdict is `rejected`: the starting code is not faster than itself.
 6. `sudo .venv/bin/sinter smoke` prints PASS. It runs the real agent on the fake target as your user, and spends up to $8 of Claude budget.
 7. `sudo .venv/bin/sinter campaign --target flux3_klein --agent-dollars 20 --hours 2 --max-failures-in-a-row 5` runs its first sessions; `sinter status` and `sinter report --campaign <id>` show tests with verdicts, and the agent's files belong to `ubuntu`.
 

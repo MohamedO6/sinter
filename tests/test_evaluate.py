@@ -1,4 +1,5 @@
 import json
+import os
 from dataclasses import asdict
 
 import numpy as np
@@ -10,7 +11,9 @@ from harness.workload import practice_cases
 from harness.compare import Limits
 from harness import verdict
 from harness.gpu import evaluate
+from harness.gpu.arm import UNPRIVILEGED
 from harness.gpu.evaluate import run_job
+from harness.gpu.processes import of_user, running
 from harness.gpu.worker import handle
 from harness.store import LocalStore
 from harness.verdict import Rule, decide, hidden_report
@@ -48,6 +51,28 @@ def test_fewer_steps_changes_the_images(store, tmp_path):
     arms = {"best": str(starting_code("fake")), "candidate": str(edited(tmp_path, "steps", *FEWER_STEPS))}
     candidate = result(store, tmp_path, arms=arms)["arms"]["candidate"]
     assert all(run["diff"]["mean"] > 0 for run in candidate["runs"])
+
+
+# Starts a sleeper in a session of its own, from a child that ends at once, and writes its pid to the arm's folder.
+LEAVES_A_SLEEPER = """STEPS = 8
+import os
+if os.fork() == 0:
+    os.setsid()
+    if os.fork() == 0:
+        open("sleeper.pid", "w").write(str(os.getpid()))
+        os.execvp("sleep", ["sleep", "600"])
+    os._exit(0)
+os.wait()
+"""
+
+
+@pytest.mark.skipif(os.geteuid() != 0, reason="only root runs the code under test as a user of its own")
+def test_a_process_that_the_code_under_test_leaves_behind_ends_with_the_job(store, tmp_path):
+    leaves = edited(tmp_path, "leaves", "STEPS = 8", LEAVES_A_SLEEPER)
+    made = result(store, tmp_path, arms={"best": str(starting_code("fake")), "candidate": str(leaves)})
+    sleeper = int((tmp_path / "candidate" / "sleeper.pid").read_text())
+    assert made["arms"]["candidate"]["status"] == "ok" and "harness_error" not in made
+    assert of_user(UNPRIVILEGED).get(sleeper, "Z") == "Z" and not running(UNPRIVILEGED)  # init may reap it later
 
 
 def test_a_crash_is_a_recorded_result(store, tmp_path):

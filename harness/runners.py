@@ -156,8 +156,9 @@ def gpu_image(target: str):
 class LocalRunner:
     """Runs on this machine. For a target with a runtime.json, a run uses the target's GPU Python (``sinter setup``),
     the weights in the machine's folder and every GPU of the machine, whose type is the GPU name of the run. The
-    GPUs of the machine cost nothing that the harness counts. One GPU run at a time holds the GPUs, so that no run
-    times while another uses them. A target without a runtime runs on the CPU, in the harness's own Python.
+    GPUs of the machine cost nothing that the harness counts. One run at a time holds the GPUs, so that no run
+    times while another uses them; on a CPU too, since a run ends every process of the user of its arms. A target
+    without a runtime runs on the CPU, in the harness's own Python.
 
     Like a Modal sandbox, a run gets a copy of the harness and of the code of its arms, in a folder that the user of
     the code under test can read, wherever the repository is.
@@ -232,7 +233,7 @@ class LocalRunner:
             return printed.read().decode(errors="replace"), timed_out
 
     def run(self, jobs: list[dict], turn: machine.Turn = machine.Turn()) -> Run:
-        with machine.hold_gpus(self.weights is not None, turn), tempfile.TemporaryDirectory() as folder:
+        with machine.hold_gpus(turn=turn), tempfile.TemporaryDirectory() as folder:
             self.set_aside()
             start, folder = time.time(), Path(folder)
             copies = self.stage(folder, jobs[0]["target"], [arm for job in jobs for arm in job["arms"].values()])

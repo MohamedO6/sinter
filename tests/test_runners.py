@@ -360,6 +360,8 @@ def test_as_root_an_arm_runs_in_a_network_of_its_own_that_has_only_the_loopback(
     try:
         assert arm.request({"op": "load"}, 60) is not None, arm.log_tail()
         assert os.readlink(f"/proc/{arm.process.pid}/ns/net") != os.readlink("/proc/self/ns/net")
+        environ = Path(f"/proc/{arm.process.pid}/environ").read_bytes().split(b"\0")
+        assert b"USER=arm" in environ and b"LOGNAME=arm" in environ  # a user with no account has its name there
     finally:
         arm.stop()
     probe = ("import socket; server = socket.create_server(('127.0.0.1', 0)); "

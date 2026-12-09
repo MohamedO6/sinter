@@ -2,7 +2,7 @@
 scratch homes, and the name of its GPUs.
 
 The folder is ``/var/tmp/sinter``, or the one that ``HARNESS_DATA`` names. As root, the code under test runs as the
-user ``nobody``, which must read the GPU Python and the weights, so the folder is outside the home folders.
+user 65532 (``harness.gpu.arm``), which must read the GPU Python and the weights, so the folder is outside the home folders.
 """
 
 import fcntl

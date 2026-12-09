@@ -7,7 +7,7 @@ import signal
 import time
 from pathlib import Path
 
-SCRATCH_USER = 65533  # no account: the code of an arm runs as nobody (65534), and this user cannot reach its processes
+SCRATCH_USER = 65533  # no account: the code of an arm runs as another user, whose processes this user cannot reach
 SCRATCH_NAME = "scratch"  # the name of SCRATCH_USER in the variables of its processes, which a library reads
 ROUNDS = 100  # of signals, each after a short wait, while new processes of the user appear
 
@@ -51,6 +51,15 @@ def stop_all(user: int) -> set[int]:
         stopped |= left
         time.sleep(0.01)
     return stopped
+
+
+def end_all(user: int) -> None:
+    """Ends every process of ``user``, also those that are stopped and those that start while it does."""
+    for _ in range(ROUNDS):
+        if not (left := {pid for pid, state in of_user(user).items() if state not in ("Z", "X")}):
+            return
+        send(left, signal.SIGKILL)
+        time.sleep(0.01)
 
 
 def end_running(user: int) -> None:
