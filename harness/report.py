@@ -176,17 +176,18 @@ def session_lines(state: dict, runs: list[dict]) -> list[str]:
 
 
 def test_lines(runs: list[dict]) -> list[str]:
-    """A checkpoint of a project is a quick stage; one that stored nothing counts as quick only."""
+    """A checkpoint of a project is a quick stage, and one that stored nothing failed."""
     tests = [run for run in runs if run["where"] != "profiles" and run["result"]]
     stored = {run["id"] for run in runs if (run["record"] or {}).get("verdict") == "checkpoint"}
     checkpoints = [run for run in tests if run["where"] == "checks" and run["id"] in stored]
-    quick_only = [run for run in tests if run["where"] == "checks" and run not in checkpoints]
+    unstored = [run for run in tests if run["where"] == "checks" and run not in checkpoints]
     unrecorded = [run for run in tests if run["where"] == "attempts" and run["record"] is None]
     at_quick = [run for run in unrecorded if stopped_of(run["result"]).get("stage") == "quick"]
     recorded = [run for run in tests if run["record"] is not None]
     early = [run for run in recorded if stopped_of(run["result"]).get("stage") == "full"]
     broken = [run for run in recorded if run not in early and failed(run["result"])]
-    lines = [f"TESTS    {len(quick_only)} quick only", f"         {len(checkpoints)} stored checkpoints of projects",
+    lines = [f"TESTS    {len(checkpoints)} stored checkpoints of projects",
+             f"         {len(unstored)} failed checkpoints",
              f"         {len(at_quick)} ended at the quick stage",
              f"         {len(unrecorded) - len(at_quick)} failed before the full stage"]
     if early:
