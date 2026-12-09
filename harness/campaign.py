@@ -1179,7 +1179,7 @@ class Campaign:
 
     # The loop.
 
-    def session(self, model: str | None = None, arguments: list[str] | None = None) -> dict:
+    def session(self, model: str | None = None, arguments: list[str] | None = None, effort: str | None = None) -> dict:
         """One session of the agent. Returns what the session reported."""
         workspace.reset(self.workspace, self.state["best"])
         self.records, self.kept, self.tests, self.chain, self.stepped, self.direction = [], False, 0, {}, False, None
@@ -1216,7 +1216,7 @@ class Campaign:
         # The session ends at the latest after SESSION_S, or GRACE_S after the time of the campaign is used.
         seconds = max(0.0, self.state["caps"]["hours"] * 3600 - self.seconds())
         session_id, deadline = str(uuid.uuid4()), time.time() + min(SESSION_S, seconds + GRACE_S)
-        self.watch(backend.start(self.workspace, page, log, model, max_dollars=left, arguments=arguments,
+        self.watch(backend.start(self.workspace, page, log, model, effort, max_dollars=left, arguments=arguments,
                                  session=session_id), deadline)
         results = backend.finish(log)
         report = results[-1]
@@ -1229,7 +1229,7 @@ class Campaign:
             # The session ended with nothing to show. It is resumed once, with the same caps, and its log gets both
             # results.
             left = self.state["caps"]["agent_dollars"] - self.state["agent_dollars"]
-            self.watch(backend.start(self.workspace, message, log, model, max_dollars=left, arguments=arguments,
+            self.watch(backend.start(self.workspace, message, log, model, effort, max_dollars=left, arguments=arguments,
                                      session=session_id, resume=True), deadline)
             again = backend.finish(log)
             first, report = report, (again[-1] if len(again) > len(results) else
@@ -1287,7 +1287,7 @@ class Campaign:
             return "" if listed else STRATEGY_NUDGE
         return "" if self.records or self.open_project() else NUDGE
 
-    def run(self, model: str | None = None, max_sessions: int | None = None) -> str:
+    def run(self, model: str | None = None, max_sessions: int | None = None, effort: str | None = None) -> str:
         """Runs sessions until a cap stops the campaign. Returns the reason."""
         done, self.state["stopped"], wait = 0, None, False
         while not (reason := self.stop_reason()):
@@ -1306,7 +1306,7 @@ class Campaign:
                 self.state["seconds"] += waited
                 wait = False
                 continue
-            report = self.session(model)
+            report = self.session(model, effort=effort)
             done += 1
             if report["unstarted"]:
                 error = (str(report["result"]).strip().splitlines() or ["no message"])[0].rstrip(".")

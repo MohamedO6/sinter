@@ -318,7 +318,7 @@ def test_a_stop_request_ends_the_session_as_the_time_limit_does_and_then_the_cam
     script.write_text(STOPPED)
     campaign.worked = True  # the ended session reports no cost, which is no failure to reach the model
     session = campaign.session
-    campaign.session = lambda model: session(model, arguments=[sys.executable, str(script), str(request)])
+    campaign.session = lambda model, effort=None: session(model, arguments=[sys.executable, str(script), str(request)])
     started = time.time()
     assert campaign.run() == STOPPING
     assert time.time() - started < 30 and campaign.state["sessions"] == 1
@@ -509,7 +509,7 @@ def test_a_campaign_stops_when_the_agent_cannot_start(campaign, monkeypatch):
     monkeypatch.setattr("harness.campaign.RETRY_S", 3600)  # the campaign must not wait for a model it cannot use
     session = campaign.session
     refused = [sys.executable, "-c", f"print({json.dumps(json.dumps(REFUSED))})"]
-    campaign.session = lambda model: session(model, arguments=refused)
+    campaign.session = lambda model, effort=None: session(model, arguments=refused)
     assert campaign.run("claude-fable-5-2[1m]") == (
         "the agent's first session failed before it reached model claude-fable-5-2[1m]: There's an issue with the selected model "
         "(claude-fable-5-2[1m]). It may not exist or you may not have access to it. Run --model to pick a different "
@@ -532,7 +532,7 @@ def test_the_wait_after_a_failed_session_comes_before_the_next_session(campaign,
     campaign.worked = True  # a session of this process reached the model, so the failure is worth a wait
     session = campaign.session
     failed = [sys.executable, "-c", "print('{\"is_error\": true, \"result\": \"usage limit reached\"}')"]
-    campaign.session = lambda model: session(model, arguments=failed)
+    campaign.session = lambda model, effort=None: session(model, arguments=failed)
     assert campaign.run(max_sessions=1) == "1 sessions are done" and 400 not in slept
     assert campaign.run(max_sessions=2) == "2 sessions are done" and [s for s in slept if s >= 200] == [400, 400, 200]
     assert campaign.state["seconds"] >= 1000  # the wait counts toward the time limit
@@ -895,6 +895,13 @@ def test_a_handoff_or_else_the_closing_message_reaches_the_next_briefings(campai
     page = (campaign.folder / "sessions" / "005.briefing.md").read_text()
     assert "This is a strategy session" in page and "## Session 4" in page
     assert "The session ended with no message." in page and "(1, 2, 3)" in page
+
+
+def test_a_campaign_passes_its_effort_to_the_agent(campaign, monkeypatch):
+    efforts, started = [], claude.start
+    monkeypatch.setattr(claude, "start", lambda *args, **kwargs: efforts.append(args[4]) or started(*args, **kwargs))
+    campaign.session(arguments=[sys.executable, "-c", "print('{}')"], effort="medium")
+    assert efforts and set(efforts) == {"medium"}  # the resumed session too
 
 
 def test_a_session_may_spend_what_is_left_of_the_agent_dollars(campaign, monkeypatch):
