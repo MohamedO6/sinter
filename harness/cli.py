@@ -360,7 +360,8 @@ def start_on_host(args) -> None:
             state = current.state
     passed = ["--yes"] + (["--modal"] if on_modal(args) else [])  # the person was asked here; the sandbox has no terminal
     caps = [(f"--{name.replace('_', '-')}", value) for name, value in given_caps(args).items()] if args.resume else []
-    for name, value in (("--store", store_of(args)), ("--model", args.model), ("--max-sessions", args.max_sessions),
+    for name, value in (("--store", store_of(args)), ("--model", args.model), ("--effort", args.effort),
+                        ("--max-sessions", args.max_sessions),
                         ("--message", args.message if args.resume else None), *caps):
         passed += [name, str(value)] if value is not None else []
     sandbox = hosts.HOSTS[args.host](state["id"], passed, state["caps"]["hours"], state["target"])
@@ -394,7 +395,7 @@ def campaign(args) -> None:
             current.state["two_arms"] = True
         current.save()
     print(f"campaign {current.state['id']} in {current.folder}", flush=True)
-    reason = current.run(args.model, args.max_sessions)
+    reason = current.run(args.model, args.max_sessions, args.effort)
     print(f"stopped: {reason}")
     if args.max_sessions is None:
         current.finish()
@@ -530,6 +531,8 @@ def main(argv: list[str] | None = None) -> None:
     sub.add_argument("--message", help="your own instructions to the agent, shown in every briefing; with --folder "
                                        "or --resume, it replaces the message of the campaign")
     sub.add_argument("--model", help="the model of the agent; the default is AGENT_MODEL in harness/config.py")
+    sub.add_argument("--effort", help="the effort of the agent, such as medium; the default is AGENT_EFFORT in "
+                                      "harness/config.py")
     sub.add_argument("--max-sessions", type=int, help="stop after this many sessions, with no final measurement")
     command("status", status, "the state, the attempts and the cost of a campaign", ("store",)).add_argument(
         "--campaign", metavar="ID", required=True)
