@@ -38,7 +38,9 @@ class WarmSession:
         self.files: list[int] = []
         self.suspended = False  # its GPU state is in host memory
         self.paused = False  # every process of the session is stopped, and in ``stopped``
-        self.saved: set[int] | None = None  # the processes in the snapshot, stopped as they were then
+        # The processes in the snapshot, stopped as they were then, or None without a snapshot. Without root none are
+        # listed: the process group of the session is stopped.
+        self.saved: set[int] | None = None
 
     def alive(self) -> bool:
         return self.process is not None and self.process.poll() is None
@@ -55,7 +57,7 @@ class WarmSession:
         # Open for reading and writing, so that neither end waits for the other to open.
         self.files = [os.open(path, os.O_RDWR) for path in fifos]
         self.pending = b""
-        if self.saved and (pid := snapshot.restore(self.folder / "snapshot")):
+        if self.saved is not None and (pid := snapshot.restore(self.folder / "snapshot")):
             self.process, self.stopped = snapshot.Restored(pid), set(self.saved)
             return True
         command = [str(self.interpreter), "-m", "harness.gpu.session", "--target", self.target, "--option",

@@ -1,6 +1,7 @@
 import json
 import shutil
 import sys
+import threading
 import time
 from dataclasses import replace
 from pathlib import Path
@@ -378,7 +379,18 @@ WHEN_COMMITTED = ("import time\n"
                   "    time.sleep(0.05)\n")
 
 
-def test_commands_run_while_a_test_runs_and_edits_do_not_change_it(campaign, tmp_path):
+def test_commands_run_while_a_test_runs_and_edits_do_not_change_it(campaign, tmp_path, monkeypatch):
+    # The run of the test ends once the agent has looked whether the test still runs.
+    looked, run = tmp_path / "looked", campaign.runner.run
+
+    def held(jobs, *arguments):
+        done = run(jobs, *arguments)
+        deadline = time.monotonic() + 600
+        while jobs[0].get("out", "").startswith("attempts/") and not looked.exists() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        return done
+
+    monkeypatch.setattr(campaign.runner, "run", held)
     report = scripted(campaign, tmp_path, f"edit({FAST[0]!r}, {FAST[1]!r})\n"
                       "test = subprocess.Popen(['.harness/bin/test', '1', 'compute each row once'], "
                       "stdout=subprocess.PIPE, text=True)\n"
@@ -386,6 +398,7 @@ def test_commands_run_while_a_test_runs_and_edits_do_not_change_it(campaign, tmp
                       f"edit({FAST[1]!r}, {WRONG!r} + {FAST[1]!r})\n"
                       "out['kb'] = run('.harness/bin/kb', 'attempts')\n"
                       "out['running'] = test.poll() is None\n"
+                      f"pathlib.Path({str(looked)!r}).touch()\n"
                       "out['tested'] = test.communicate()[0]\n"
                       "out['status'] = run('.harness/bin/git', 'status', '--porcelain')")
     assert report["running"] and "Verdict: kept." in report["tested"]  # kb answered before the test ended
@@ -397,7 +410,23 @@ def test_commands_run_while_a_test_runs_and_edits_do_not_change_it(campaign, tmp
     assert WRONG in report["source"] and "fakemodel.py" in report["status"]  # the edit stays, not committed
 
 
-def test_a_test_measures_against_the_best_at_its_start(campaign, tmp_path):
+def test_a_test_measures_against_the_best_at_its_start(campaign, tmp_path, monkeypatch):
+    # The run of the first test ends once the run of the second has started, so that the second starts before the
+    # first is kept.
+    tests, second, run = [], threading.Event(), campaign.runner.run
+
+    def in_order(jobs, *arguments):
+        if not jobs[0].get("out", "").startswith("attempts/"):
+            return run(jobs, *arguments)
+        tests.append(jobs[0]["out"])
+        if len(tests) > 1:
+            second.set()
+            return run(jobs, *arguments)
+        done = run(jobs, *arguments)
+        second.wait(timeout=600)
+        return done
+
+    monkeypatch.setattr(campaign.runner, "run", in_order)
     started = ("tests.append(subprocess.Popen(['.harness/bin/test', '1', {subject!r}], stdout=subprocess.PIPE, "
                "text=True))\n")
     report = scripted(campaign, tmp_path, f"edit({FAST[0]!r}, {FAST[1]!r})\ntests = []\n"
