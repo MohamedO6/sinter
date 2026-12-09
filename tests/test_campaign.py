@@ -731,6 +731,17 @@ def test_a_new_project_closes_the_open_one_as_one_failure(campaign, tmp_path):
     assert "step 2 of 15" in step(campaign, tmp_path, 2)["end"]
 
 
+def test_a_new_project_has_only_a_direction_that_its_session_named(campaign, tmp_path):
+    step(campaign, tmp_path, 1, f"pathlib.Path('directions.md').write_text({DIRECTIONS!r})\n"
+         "run('.harness/bin/directions')\nrun('.harness/bin/direction', '2')\nrun('.harness/bin/project', 'a', 'a plan')")
+    step(campaign, tmp_path, 2)  # a step works on the direction of its project
+    step(campaign, tmp_path, 1, "run('.harness/bin/project', 'b', 'another plan')")
+    step(campaign, tmp_path, 1, "run('.harness/bin/direction', '1')\nrun('.harness/bin/project', 'c', 'a third plan')")
+    assert [project["direction"] for project in campaign.state["projects"]] == ["1.2", None, "1.1"]
+    records = sorted(attempts(campaign.store, "fake"), key=lambda record: record["created_at"])
+    assert [record["direction"] for record in records] == ["1.2", "1.2", None, "1.1"]
+
+
 def test_a_rejected_full_test_with_correct_images_is_a_good_step(campaign, tmp_path):
     slow = f"edit({FAST_BUT_ONE_KIND_SLOW[0]!r}, {FAST_BUT_ONE_KIND_SLOW[1]!r})"
     first = scripted(campaign, tmp_path, f"run('.harness/bin/project', 'rows', 'a plan')\n{slow}\n"

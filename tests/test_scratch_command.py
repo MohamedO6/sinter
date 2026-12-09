@@ -80,7 +80,7 @@ def test_scratch_runs_return_their_output_and_the_session_goes_on(campaign, tmp_
     text = campaign_report.text(campaign_report.load(campaign.store, "fake-1"))
     assert f"SCRATCH  7 runs, {state['scratch_seconds']:.0f} s of GPU, ${state['scratch_dollars']:.2f}" in text
     assert f"scratch runs {state['scratch_seconds']:.0f} s" in text
-    assert "TESTS    0 quick only" in text and "1 ran all kinds" in text  # scratch runs are no tests
+    assert "TESTS    0 stored checkpoints" in text and "1 ran all kinds" in text  # scratch runs are no tests
     main(["status", "--campaign", "fake-1", "--store", str(campaign.store.root)])
     assert f"scratch runs: 7, ${state['scratch_dollars']:.2f} of the GPU cost" in capsys.readouterr().out
     campaign.session(arguments=[sys.executable, "-c", "print('{}')"])  # the next session starts with none

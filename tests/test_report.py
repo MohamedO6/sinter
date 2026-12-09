@@ -44,7 +44,7 @@ def test_the_report_of_a_campaign_that_is_running(campaign, tmp_path):
     assert section(text, "SESSION")[1].startswith("GPU runs ")
     assert "the agent's time is what is left after the GPU runs" in section(text, "SESSION")[1]
     assert section(text, "TESTS") == [
-        "TESTS    0 quick only", "0 stored checkpoints of projects", "1 ended at the quick stage",
+        "TESTS    0 stored checkpoints of projects", "0 failed checkpoints", "1 ended at the quick stage",
         "0 failed before the full stage", "1 stopped early in the full stage, after 2.0 of 3 kinds on average",
         "(1: an output differs from its original, and its single steps do not pass the checks)",
         "1 ran all kinds", "0 timed more while undecided", "0 pooled their runs with earlier tests of the same files"]
@@ -71,7 +71,7 @@ def test_report_and_status_of_a_running_campaign_count_up_to_its_last_save(campa
         "NOT SAVED  session 2 is still running; the campaign saves at the end of each session",
         "the other sections leave out its runs: 1 attempt", f"attempt {kept['id']}: kept"]
     assert section(text, "RESULT")[0] == "RESULT   0 kept, 0 rejected, 0 unfinished, 0 checkpoint, 0 error"
-    assert section(text, "TESTS")[:3] == ["TESTS    0 quick only", "0 stored checkpoints of projects",
+    assert section(text, "TESTS")[:3] == ["TESTS    0 stored checkpoints of projects", "0 failed checkpoints",
                                           "0 ended at the quick stage"]
     assert section(text, "KEPT") == ["KEPT     none"]
     agent = int(section(text, "SESSION")[1].split("agent ")[1].split(" s")[0])
@@ -154,7 +154,7 @@ def test_the_report_counts_strategy_sessions_and_projects_apart(campaign, tmp_pa
     main(["report", "--campaign", "fake-1", "--store", store])
     text = capsys.readouterr().out
     assert section(text, "RESULT")[0] == "RESULT   0 kept, 0 rejected, 1 unfinished, 2 checkpoint, 0 error"
-    assert section(text, "TESTS")[:2] == ["TESTS    1 quick only", "2 stored checkpoints of projects"]
+    assert section(text, "TESTS")[:2] == ["TESTS    2 stored checkpoints of projects", "1 failed checkpoints"]
     assert section(text, "LONG") == [
         "LONG     2 strategy sessions, in sessions 1, 2; 1 lists of directions, in sessions 1",
         "2 projects: 0 kept, 1 closed, 1 open; 3 project steps; "
