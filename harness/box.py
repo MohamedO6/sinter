@@ -5,11 +5,12 @@
 
 It starts one Modal sandbox with the GPU and prints the ssh command. You log in as root: Modal sets the "no new
 privileges" flag, so sudo cannot work there. The agent runs as the user ``ubuntu`` (``HARNESS_AGENT_USER``). The
-image has uv and Claude Code, and the weights volume of Modal mode is at ``/data/weights``, so ``sinter setup`` finds
-the weights there (``HARNESS_DATA=/data``). ``/root/sinter.env`` holds the store's keys, ``HARNESS_STORE`` and the
-Claude login of this machine's environment and of the Modal secret: copy it to ``.env`` in the clone. ``docs/modal-box.md`` has the
-steps. Modal ends a sandbox after 24 hours; the store keeps the campaign, and ``sinter campaign --resume`` continues
-it on a new box. The GPU is paid by the second until the sandbox ends.
+image has uv, Claude Code and ``cuda-checkpoint``, which keeps a warm session warm through a test. The weights volume
+of Modal mode is at ``/data/weights``, so ``sinter setup`` finds the weights there (``HARNESS_DATA=/data``).
+``/root/sinter.env`` holds the store's keys, ``HARNESS_STORE`` and the Claude login of this machine's environment and
+of the Modal secret: copy it to ``.env`` in the clone. ``docs/modal-box.md`` has the steps. Modal ends a sandbox after
+24 hours; the store keeps the campaign, and ``sinter campaign --resume`` continues it on a new box. The GPU is paid by
+the second until the sandbox ends.
 """
 
 import argparse
@@ -22,6 +23,9 @@ from harness.runners import modal_app
 
 PACKAGES = ("openssh-server", "sudo", "git", "curl", "tmux", "bubblewrap", "socat", "ca-certificates", "build-essential",
             "nodejs", "npm")
+# Moves a warm session's GPU state to host memory while another GPU run has the GPU (harness/gpu/snapshot.py).
+# CRIU is left out: Modal's sandbox lacks the capabilities that it needs (issue 162).
+CUDA_CHECKPOINT = "https://raw.githubusercontent.com/NVIDIA/cuda-checkpoint/main/bin/x86_64_Linux/cuda-checkpoint"
 PASSED = (*AWS_KEYS, "HARNESS_STORE", "BENCH_S3_BUCKET", MODAL_PREFIX)  # written to ~/sinter.env on the box
 USER = "ubuntu"  # the agent's user
 
@@ -44,7 +48,9 @@ def image():
     return (modal.Image.debian_slim(python_version="3.12").apt_install(*PACKAGES)
             .pip_install("uv")
             .run_commands(f"npm install -g @anthropic-ai/claude-code@{CLAUDE_CODE}",
-                          f"useradd --create-home --shell /bin/bash {USER}"))
+                          f"useradd --create-home --shell /bin/bash {USER}",
+                          f"curl -fsSL -o /usr/local/bin/cuda-checkpoint {CUDA_CHECKPOINT}",
+                          "chmod +x /usr/local/bin/cuda-checkpoint"))
 
 
 def start(gpu: str, hours: float, key: str):
