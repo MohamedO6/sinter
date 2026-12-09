@@ -1,4 +1,5 @@
 import io
+from pathlib import Path
 
 import pytest
 
@@ -20,6 +21,21 @@ def test_a_local_store_that_makes_its_folder_keeps_it_private(tmp_path):
     store = LocalStore(tmp_path / "store")
     store.put("a/b.json", b"{}")
     assert (tmp_path / "store").stat().st_mode & 0o777 == 0o700
+
+
+def test_a_reader_of_a_local_store_never_sees_part_of_a_file(tmp_path, monkeypatch):
+    store = LocalStore(tmp_path)
+    store.put("a/b", b"old")
+    seen, write = [], Path.write_bytes
+
+    def halfway(path, data):
+        write(path, data[:2])
+        seen.append((store.get("a/b"), store.keys("")))
+        return write(path, data)
+
+    monkeypatch.setattr(Path, "write_bytes", halfway)
+    store.put("a/b", b"new data")
+    assert seen == [(b"old", ["a/b"])] and store.get("a/b") == b"new data" and store.keys("") == ["a/b"]
 
 
 class FakeS3:
