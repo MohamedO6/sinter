@@ -1270,7 +1270,7 @@ class Campaign:
             if self.stop_requested():
                 deadline = min(deadline, self.stop_seen + GRACE_S)
             self.serve()
-            time.sleep(0.3)
+            time.sleep(0.05)
         if process.poll() is None:
             process.terminate()
             process.wait()
