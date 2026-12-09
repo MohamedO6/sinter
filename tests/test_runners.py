@@ -57,6 +57,7 @@ def test_every_package_of_a_gpu_image_but_boto3_is_pinned_and_the_kernel_tools_a
     for wanted in ("nvcc", "ninja", "nvidia-cutlass-dsl", "flash-attn-4", "quack-kernels"):
         assert wanted in names
     assert "g++" in tools["apt"]
+    assert not any("debian12" in command for command in tools["commands"])  # the system's own repository: {distro}
 
 
 class FakeBox:
