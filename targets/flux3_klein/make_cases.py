@@ -96,19 +96,20 @@ def versions(subject: int, tokens: int) -> list[str]:
     return [base] + [base + ". " + " ".join(sentences[:count]) for count in range(1, tokens // 8 + 1)]
 
 
-def draw(count_tokens, groups=GROUPS, workload: str = DEFAULT) -> list[Case]:
-    """A case of each kind of ``workload`` in each of ``groups``. ``count_tokens`` gives the token count of each
-    prompt."""
+def draw(count_tokens, groups=GROUPS, workload: str = DEFAULT, avoid: frozenset[str] = frozenset()) -> list[Case]:
+    """A case of each kind of ``workload`` in each of ``groups``, with no hidden prompt among ``avoid``.
+    ``count_tokens`` gives the token count of each prompt."""
     kinds = definition("flux3_klein", workload)["kinds"]
     drawn = [(group, kind, versions((index + (group == "hidden")) % 4, kind["text_tokens"]))
              for index, kind in enumerate(kinds) for group in groups]
     counts = iter(count_tokens([text for _, _, texts in drawn for text in texts]))
+    fits = [(group, [text for text in texts if -(-next(counts) // PAD) * PAD == kind["text_tokens"]])
+            for group, kind, texts in drawn]
     cases = []
-    for group, kind, texts in drawn:
-        fits = [text for text in texts if -(-next(counts) // PAD) * PAD == kind["text_tokens"]]
-        if not fits:
-            raise SystemExit(f"No prompt of kind {kind['kind']} has {kind['text_tokens']} tokens. Run it again.")
-        cases.append(Case(f"{group[0]}{int(kind['kind']):02d}", secrets.choice(fits), secrets.randbelow(2**32), group,
+    for (group, kind, _), prompt in zip(drawn, command.choose(fits, avoid)):
+        if prompt is None:
+            raise SystemExit(f"No new prompt of kind {kind['kind']} has {kind['text_tokens']} tokens. Run it again.")
+        cases.append(Case(f"{group[0]}{int(kind['kind']):02d}", prompt, secrets.randbelow(2**32), group,
                           kind["kind"], {name: kind[name] for name in ("width", "height", "batch") if name in kind}))
     return cases
 
@@ -130,9 +131,11 @@ def table(workload: str = DEFAULT) -> str:
 
 
 def main(argv: list[str] | None = None) -> None:
-    command.main("flux3_klein", lambda groups, workload, modal: draw(lambda prompts: count_tokens(prompts, modal),
-                                                                     groups, workload), table(), argv,
-                 modal="a sandbox counts the tokens of the prompts", workloads=True)
+    def drawn(groups, workload, modal, avoid):
+        return draw(lambda prompts: count_tokens(prompts, modal), groups, workload, avoid)
+
+    command.main("flux3_klein", drawn, table(), argv, modal="a sandbox counts the tokens of the prompts",
+                 workloads=True)
 
 
 if __name__ == "__main__":
