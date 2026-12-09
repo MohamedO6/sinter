@@ -167,7 +167,7 @@ class Campaign:
         self.chain = {}  # project and step, when this session is a step of a project
         self.stepped = False  # whether this session was a step of a project, which counts by the project's rules
         self.strategy = False  # whether this session is a strategy session
-        self.direction = None  # the direction of a list that this session works on, as "<list>.<direction>"
+        self.direction = None  # the direction that this session named with `direction`, as "<list>.<direction>"
         self.handoff = None  # the note that the agent left for the next session
         self.last_diff = None  # the change of the last attempt stored, or the change that a step started from
         self.scripts = 0  # the scratch runs of this session
@@ -514,13 +514,15 @@ class Campaign:
         """Stores one attempt of this session, with its change against ``parent``, by default the current best, and
         ``fields``."""
         parent = parent or self.state["best"]
+        # A step of a project works on the direction of the project, unless this session named another.
+        direction = self.direction or (self.chain and self.open_project() or {}).get("direction")
         record = {"id": attempt, "target": self.state["target"], "gpu": self.runner.gpu,
                   "campaign": self.state["id"], "created": time.strftime("%Y-%m-%d %H:%M:%S"),
                   "created_at": time.time(), "parent": parent, "commit": commit,
                   "hypothesis": hypothesis or workspace.subject(self.workspace, commit),
                   "verdict": verdict, "reasons": reasons, "decision": decision,
                   "seconds": run["seconds"], "dollars": run["dollars"], "special_note": None,
-                  "direction": self.direction, "workload": self.workload} | self.chain | fields
+                  "direction": direction, "workload": self.workload} | self.chain | fields
         self.last_diff = workspace.diff(self.workspace, parent, commit)
         write_attempt(self.store, record, self.last_diff)
         self.records.append(record)
@@ -676,7 +678,6 @@ class Campaign:
         if not project:
             return ""
         self.chain, self.stepped = {"project": project["id"], "step": project["step"] + 1}, True
-        self.direction = project.get("direction")
         if not project["last"]:
             return "No step of this project stored files. This step starts from the current best."
         last = json.loads(self.store.get(f"attempts/{self.state['target']}/{project['last']}/record.json"))
