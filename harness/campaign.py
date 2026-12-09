@@ -698,19 +698,12 @@ class Campaign:
             return 'A checkpoint is for a step of a project. Open one with .harness/bin/project "<name>" "<plan>".', 1
         if ended := self.ending():
             return ended
-        known = [case.kind for case in practice_cases(self.state["target"], self.workload)]
-        named = list(takewhile(lambda word: word == "all" or word in known or word.isdigit(), arguments))
-        what = " ".join(arguments[len(named):]).strip()
-        kinds = known if "all" in named else named or known[:1]
-        if unknown := [kind for kind in kinds if kind not in known]:
-            return f"No kind {', '.join(unknown)}. Name kinds from {known[0]} to {known[-1]}, or `all`.", 1
+        kinds, what, wrong = self.named_kinds(arguments)
+        if wrong:
+            return wrong, 1
         if not what:
             return 'Say what this step did: .harness/bin/checkpoint <kinds> "<one sentence>".', 1
-        workspace.drop_placeholders(self.workspace)
-        if not workspace.is_clean(self.workspace):
-            workspace.git(self.workspace, "add", "-A")
-            workspace.git(self.workspace, "-c", "user.name=agent", "commit", "-q", "-m", what)
-        commit = workspace.head(self.workspace)
+        commit = self.commit_files(what)
         if commit == self.state["best"]:
             if not self.scripts:
                 return ("Nothing to store. The files are the same as the current best. A step with no change of the "
@@ -821,15 +814,28 @@ class Campaign:
                 f"{project['misses']} of {PROJECT_MISSES}.{' A test of it was kept.' if project.get('kept') else ''}"
                 f"\n\nThe steps so far:\n{steps or 'none'}")
 
+    def named_kinds(self, arguments: list[str]) -> tuple[list[str], str, str]:
+        """The kinds that the first words name (the first kind when none), the other words, and what is wrong."""
+        known = [case.kind for case in practice_cases(self.state["target"], self.workload)]
+        named = list(takewhile(lambda word: word == "all" or word in known or word.isdigit(), arguments))
+        kinds = known if "all" in named else named or known[:1]
+        unknown = ", ".join(kind for kind in kinds if kind not in known)
+        return kinds, " ".join(arguments[len(named):]).strip(), unknown and (
+            f"No kind {unknown}. Name kinds from {known[0]} to {known[-1]}, or `all`.")
+
+    def commit_files(self, message: str) -> str | None:
+        """Commits the changes but the placeholders with ``message``. The head, or None for changes with no message."""
+        workspace.drop_placeholders(self.workspace)
+        if not (clean := workspace.is_clean(self.workspace)) and message:
+            workspace.git(self.workspace, "add", "-A")
+            workspace.git(self.workspace, "-c", "user.name=agent", "commit", "-q", "-m", message)
+        return workspace.head(self.workspace) if clean or message else None
+
     def keep_unfinished(self) -> None:
         """Stores the files that a session ends with as an attempt, when no attempt of it holds them. The next
         step of a project starts from them."""
-        workspace.drop_placeholders(self.workspace)
         tested = workspace.head(self.workspace)  # the commit of a test that gave no verdict has the hypothesis
-        if not workspace.is_clean(self.workspace):
-            workspace.git(self.workspace, "add", "-A")
-            workspace.git(self.workspace, "-c", "user.name=agent", "commit", "-q", "-m", "unfinished work")
-        commit = workspace.head(self.workspace)
+        commit = self.commit_files("unfinished work")
         # Files that the last attempt, or the attempt that a step started from, holds make no new attempt.
         if commit != self.state["best"] and workspace.diff(self.workspace, self.state["best"], commit) != self.last_diff:
             named = workspace.subject(self.workspace, tested) if tested != self.state["best"] else None
@@ -840,20 +846,11 @@ class Campaign:
         """The quick stage on the kinds that the agent names, then every kind."""
         if ended := self.ending():
             return ended
-        known = [case.kind for case in practice_cases(self.state["target"], self.workload)]
-        named = list(takewhile(lambda word: word == "all" or word in known or word.isdigit(), arguments))
-        hypothesis = " ".join(arguments[len(named):]).strip()
-        kinds = known if "all" in named else named or known[:1]
-        unknown = [kind for kind in kinds if kind not in known]
-        if unknown:
-            return f"No kind {', '.join(unknown)}. Name kinds from {known[0]} to {known[-1]}, or `all`.", 1
-        workspace.drop_placeholders(self.workspace)
-        if not workspace.is_clean(self.workspace):
-            if not hypothesis:
-                return 'Give your hypothesis: .harness/bin/test <kinds> "<one sentence>".', 1
-            workspace.git(self.workspace, "add", "-A")
-            workspace.git(self.workspace, "-c", "user.name=agent", "commit", "-q", "-m", hypothesis)
-        commit = workspace.head(self.workspace)
+        kinds, hypothesis, wrong = self.named_kinds(arguments)
+        if wrong:
+            return wrong, 1
+        if not (commit := self.commit_files(hypothesis)):
+            return 'Give your hypothesis: .harness/bin/test <kinds> "<one sentence>".', 1
         if commit == self.state["best"]:
             return "Nothing to test. The files are the same as the current best.", 1
         # The earlier tests of the same files against the same best: their runs pool with this test's, and their
