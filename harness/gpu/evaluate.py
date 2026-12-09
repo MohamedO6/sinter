@@ -9,6 +9,9 @@ A job is a JSON object, and the file holds one job or a list of jobs:
 
   mode             "originals", "evaluate", "profile" or "load"
   target           the name of the adapter
+  gpu              the GPUs that the job asked for, in Modal's form ("B200", "B200:8"), or "cpu", the default. A job on
+                   GPUs of another type or count stops at once. A job on GPUs records their host in "host" of the result
+                   (``harness.machine.host``)
   option           the options of the target (``harness.adapter.option_text``); none for the default run
   workload         the workload whose cases run (``harness.workload``); none for the default workload
   arms             {name: folder of that arm's inference code}; "originals", "profile" and "load" use one arm. An
@@ -100,7 +103,9 @@ from pathlib import Path
 
 import numpy as np
 
+from harness import machine
 from harness.adapter import TARGETS, Target, load_target
+from harness.config import gpu_type
 from harness.workload import DEFAULT, cases_folder, practice_cases
 from harness.cases import Case, loads
 from harness.compare import Limits, within
@@ -994,6 +999,13 @@ def profile_load(job: dict, store, workdir: Path) -> dict:
 MODES = {"originals": make_originals, "evaluate": evaluate, "profile": make_profile, "load": profile_load}
 
 
+def check_gpu(job: dict) -> None:
+    """Stops a job that runs on other GPUs than it asked for: their timings are not those of its GPU."""
+    found = machine.gpu_name()
+    if found is None or gpu_type(found) != gpu_type(job["gpu"]):
+        raise RuntimeError(f"The job asked for {job['gpu']} and runs on {found or 'no NVIDIA GPU'}.")
+
+
 def run_job(job: dict, workdir: Path) -> None:
     job = DEFAULTS | job
     store = open_store(job.get("store"))
@@ -1001,6 +1013,9 @@ def run_job(job: dict, workdir: Path) -> None:
     SPENT.clear()
     result = {"job": {key: value for key, value in job.items() if key != "store"}, "started": started}
     try:
+        if job.get("gpu", "cpu") != "cpu":
+            check_gpu(job)
+            result["host"] = machine.host()
         AHEAD.append(read_ahead(job))
         result["arms"] = MODES[job["mode"]](job, store, workdir)
         cases = load_cases(job, store)

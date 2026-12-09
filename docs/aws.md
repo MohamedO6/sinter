@@ -56,8 +56,8 @@ The store is `/var/tmp/sinter/store`. To use a store on S3 instead, such as one 
 ## Check step 1: one L40S
 
 1. No command prints a `WARNING` about isolation.
-2. `sinter setup` ends with the GPU Python and the weights. Its warnings name the commands of the kernel tools that failed on Ubuntu (Nsight Compute and CUTLASS come from Debian commands in `runtime.json`): note which.
-3. `sinter originals` says `from NVIDIA L40S`, and its originals are under `originals/flux3_klein/L40S/`.
+2. `sinter setup` ends with the GPU Python and the weights, and prints no `WARNING: not done`: Nsight Compute comes from NVIDIA's repository for this Ubuntu (`ubuntu2204` in the keyring's URL), and `ncu --version` and `ls /opt/cutlass/include` work.
+3. `sinter originals` says `from NVIDIA L40S`, and its originals are under `originals/flux3_klein/L40S/`. `sudo jq .host /var/tmp/sinter/store/originals-runs/flux3_klein/*/result.json` shows the driver (595), the CUDA version, the L40S with its memory and power limit, and the CPU model.
 4. `limits.json` has no L40S limits. `sudo .venv/bin/sinter calibrate --target flux3_klein --write` makes them; do not commit them.
 5. While `sudo .venv/bin/sinter submit --target flux3_klein --candidate targets/flux3_klein/code` runs, in a second window: `ps -o user,pid,cmd -C python` shows each arm as user 65532, and `sudo readlink /proc/<arm pid>/ns/net` differs from `readlink /proc/self/ns/net`. The verdict is `rejected`: the starting code is not faster than itself.
 6. `sudo .venv/bin/sinter smoke` prints PASS. It runs the real agent on the fake target as your user, and spends up to $8 of Claude budget.

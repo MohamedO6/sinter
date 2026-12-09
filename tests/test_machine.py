@@ -39,6 +39,18 @@ def test_a_machine_without_nvidia_smi_has_no_gpu(monkeypatch):
     assert machine.gpu_name(missing) is None and machine.gpu_name(failing) is None
 
 
+def test_the_host_of_a_gpu_run_names_its_driver_cuda_gpus_and_cpu(nvidia_smi, tmp_path, monkeypatch):
+    nvidia_smi("NVIDIA H200", 2)
+    cpuinfo = tmp_path / "cpuinfo"
+    cpuinfo.write_text("processor\t: 0\nmodel name\t: AMD EPYC 9654 96-Core Processor\n\n"
+                       "processor\t: 1\nmodel name\t: AMD EPYC 9654 96-Core Processor\n")
+    gpu = {"name": "NVIDIA H200", "memory": "143771 MiB", "power_limit": "700.00 W"}
+    assert machine.host(cpuinfo) == {"driver": "595.45.04", "cuda": "13.2", "gpus": [gpu, gpu],
+                                     "cpu": "AMD EPYC 9654 96-Core Processor"}
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "1")
+    assert machine.host(tmp_path / "none")["gpus"] == [gpu] and machine.host(tmp_path / "none")["cpu"] is None
+
+
 @pytest.mark.skipif(os.geteuid() != 0, reason="needs root")
 def test_root_of_a_user_namespace_is_not_root_of_the_machine():
     from harness.gpu.arm import isolated, machine_root, offline

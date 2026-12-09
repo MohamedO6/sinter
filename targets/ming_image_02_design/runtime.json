@@ -37,7 +37,7 @@
     ],
     "cuda": "cu13",
     "commands": [
-      "wget -q https://developer.download.nvidia.com/compute/cuda/repos/debian12/x86_64/cuda-keyring_1.1-1_all.deb -O /tmp/keyring.deb && dpkg -i /tmp/keyring.deb && rm /tmp/keyring.deb",
+      "wget -q https://developer.download.nvidia.com/compute/cuda/repos/{distro}/x86_64/cuda-keyring_1.1-1_all.deb -O /tmp/keyring.deb && dpkg -i /tmp/keyring.deb && rm /tmp/keyring.deb",
       "apt-get update && apt-get install -y --no-install-recommends nsight-compute-2026.4.0 && ln -s /opt/nvidia/nsight-compute/2026.4.0/ncu /usr/local/bin/ncu",
       "git clone -q --depth 1 --branch v4.8.1 https://github.com/NVIDIA/cutlass /opt/cutlass && rm -rf /opt/cutlass/.git"
     ]

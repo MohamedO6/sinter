@@ -41,9 +41,10 @@ def test_the_cuda_runtime_is_linked_whatever_its_major_version(tmp_path):
     assert (cuda / "lib64" / "libcudart.so").read_text() == "libcudart.so.12"
 
 
-def test_the_commands_of_the_kernel_tools_run_last():
-    commands = tool_commands({"pip": ["ninja==1.13.2"], "cuda": "cu13", "commands": ["apt-get install -y x"]})
-    assert commands[-1] == "apt-get install -y x"
+def test_the_commands_of_the_kernel_tools_run_last_for_the_debian_of_the_modal_image():
+    tools = {"pip": ["ninja==1.13.2"], "cuda": "cu13", "commands": ["apt-get install -y x", "wget repos/{distro}/k"]}
+    assert tool_commands(tools)[-2:] == ["apt-get install -y x", "wget repos/debian12/k"]
+    assert tool_commands(tools, distro="ubuntu2204")[-1] == "wget repos/ubuntu2204/k"
 
 
 @pytest.mark.parametrize("runtime", sorted(TARGETS.glob("*/runtime.json")), ids=lambda path: path.parent.name)
@@ -56,6 +57,7 @@ def test_every_package_of_a_gpu_image_but_boto3_is_pinned_and_the_kernel_tools_a
     for wanted in ("nvcc", "ninja", "nvidia-cutlass-dsl", "flash-attn-4", "quack-kernels"):
         assert wanted in names
     assert "g++" in tools["apt"]
+    assert not any("debian12" in command for command in tools["commands"])  # the system's own repository: {distro}
 
 
 class FakeBox:

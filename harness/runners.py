@@ -118,14 +118,25 @@ SAME_PACKAGES = ("import sys; before, after = (set(open(name).read().split()) fo
                  "sys.exit(f'the kernel tools changed {sorted(before - after)}' if before - after else 0)")
 
 
-def tool_commands(tools: dict, folder: str = "/opt", cuda_home: str = "/usr/local/cuda") -> list[str]:
+DISTRO = "debian12"  # the system of the Modal image (debian_slim), as NVIDIA's package repositories name it
+
+
+def for_distro(commands: list[str], distro: str) -> list[str]:
+    """The commands of the kernel tools for one system: ``{distro}`` becomes its name in NVIDIA's package
+    repositories, such as debian12 or ubuntu2204."""
+    return [command.replace("{distro}", distro) for command in commands]
+
+
+def tool_commands(tools: dict, folder: str = "/opt", cuda_home: str = "/usr/local/cuda",
+                  distro: str = DISTRO) -> list[str]:
     """The commands that install the kernel tools of a runtime next to its pinned packages, with the lists of
     packages in ``folder``.
 
     Every package that is installed already is a constraint, so pip installs only packages that are new. The CUDA
     toolkit of the pip wheels (``nvidia/<cuda>``, for example ``nvidia/cu13``) becomes ``cuda_home``, where
     ``torch.utils.cpp_extension`` looks for ``nvcc`` and the headers, and ``libcudart.so`` links to the CUDA runtime
-    that it holds, of any major version. The runtime's own ``commands`` run last, for tools that pip does not have.
+    that it holds, of any major version. The runtime's own ``commands`` run last, for tools that pip does not have,
+    for the system ``distro`` (``for_distro``).
     """
     packages = " ".join(shlex.quote(package) for package in tools["pip"])
     cuda = f"$(python -c 'import nvidia, os; print(os.path.join(nvidia.__path__[0], \"{tools['cuda']}\"))')"
@@ -138,7 +149,7 @@ def tool_commands(tools: dict, folder: str = "/opt", cuda_home: str = "/usr/loca
             f"ln -s {cuda} {home}",
             f"ln -s lib {home}/lib64 && "
             f"ln -s \"$(cd {home}/lib && ls libcudart.so.* | head -1)\" {home}/lib/libcudart.so",
-            *tools.get("commands", [])]
+            *for_distro(tools.get("commands", []), distro)]
 
 
 def gpu_image(target: str):

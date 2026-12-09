@@ -304,3 +304,23 @@ def test_a_job_in_one_arm_loads_only_the_candidate_and_compares_it_with_stored_t
     unchanged = result(store, tmp_path / "same", arms={"candidate": same}, **fields)
     assert decide(unchanged, limits)["verdict"] == "rejected"
     assert unchanged["arms"]["candidate"]["stopped"]["why"].endswith("out of reach")
+
+
+def test_a_job_on_another_gpu_than_it_asked_for_stops_at_once(store, tmp_path, nvidia_smi):
+    nvidia_smi("NVIDIA H200")
+    made = result(store, tmp_path, gpu="H100", arms={"candidate": str(starting_code("fake"))})
+    assert "asked for H100 and runs on H200" in made["harness_error"]
+    assert "arms" not in made and "host" not in made
+    made = result(store, tmp_path, gpu="H200:2", arms={"candidate": str(starting_code("fake"))})
+    assert "asked for H200:2 and runs on H200" in made["harness_error"]
+
+
+def test_a_job_on_its_gpu_records_the_host_and_a_cpu_job_records_none(store, tmp_path, nvidia_smi):
+    nvidia_smi("NVIDIA H200")
+    arms = {"original": str(starting_code("fake"))}
+    run_job(base_job(store, mode="originals", arms=arms, out="on-gpu", gpu="H200", groups=["practice"], repeats=1),
+            tmp_path / "on-gpu")
+    made = json.loads(store.get("on-gpu/result.json"))
+    assert "harness_error" not in made
+    assert made["host"]["driver"] == "595.45.04" and made["host"]["gpus"][0]["name"] == "NVIDIA H200"
+    assert "host" not in json.loads(store.get("originals-run/result.json"))  # the store's originals ran on the CPU

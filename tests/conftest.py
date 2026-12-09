@@ -59,6 +59,29 @@ def machine_folder(tmp_path_factory, monkeypatch):
 
 
 @pytest.fixture
+def nvidia_smi(tmp_path, monkeypatch):
+    """Puts a stand-in nvidia-smi first on the path, which prints a machine of ``count`` GPUs named ``name``."""
+    def install(name: str = "NVIDIA H200", count: int = 1) -> None:
+        folder = tmp_path / "smi"
+        folder.mkdir(exist_ok=True)
+        row = f"595.45.04, {name}, 143771 MiB, 700.00 W"
+        script = folder / "nvidia-smi"
+        script.write_text(f"""#!/bin/sh
+case "$1" in
+  --query-gpu=name) for i in $(seq {count}); do echo '{name}'; done ;;
+  --query-gpu=driver_version,name,memory.total,power.limit) for i in $(seq {count}); do echo '{row}'; done ;;
+  "") echo '| NVIDIA-SMI 595.45.04      Driver Version: 595.45.04      CUDA Version: 13.2     |' ;;
+  *) exit 6 ;;
+esac
+""")
+        script.chmod(0o755)
+        monkeypatch.setenv("PATH", f"{folder}{os.pathsep}{os.environ['PATH']}")
+        monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
+
+    return install
+
+
+@pytest.fixture
 def store(tmp_path) -> LocalStore:
     """A store that holds the hidden cases and the original images of the fake model."""
     store = LocalStore(tmp_path / "store")
