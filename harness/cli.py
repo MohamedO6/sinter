@@ -283,7 +283,7 @@ def report_command(args) -> None:
 def smoke_command(args) -> None:
     if args.host != "laptop":
         confirm(None, args.yes, "the loop and the agent run in it")
-    ok, text = smoke.run(args.host, args.store, args.model)
+    ok, text = smoke.run(args.host, args.store, args.model, projects=args.projects)
     print(text)
     raise SystemExit(0 if ok else 1)
 
@@ -541,6 +541,8 @@ def main(argv: list[str] | None = None) -> None:
                   ("store", "yes"))
     sub.add_argument("--host", choices=list(hosts.HOSTS), default="laptop", help="where the loop and the agent run")
     sub.add_argument("--model", help="the model of the agent; the default is AGENT_MODEL in harness/config.py")
+    sub.add_argument("--projects", action="store_true", help="a strategy session and then a step of a project that "
+                                                             "ends in a checkpoint, instead of one session")
     sub = command("stop", stop, "end the sandbox of a campaign", ("store",))
     sub.add_argument("--campaign", metavar="ID", required=True)
     sub.add_argument("--finish", action="store_true", help="end the session in progress as at the time limit, save, "

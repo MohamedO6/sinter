@@ -254,6 +254,14 @@ def test_smoke_in_a_modal_sandbox_asks_first(monkeypatch):
         main(["smoke", "--host", "modal-cpu"])
 
 
+def test_smoke_with_projects_asks_for_a_strategy_session_and_a_project_step(monkeypatch, capsys):
+    calls = []
+    monkeypatch.setattr("harness.smoke.run", lambda *arguments, **named: calls.append(named) or (True, "PASS"))
+    with pytest.raises(SystemExit, match="0"):
+        main(["smoke", "--projects"])
+    assert calls == [{"projects": True}] and capsys.readouterr().out == "PASS\n"
+
+
 def test_a_local_run_says_at_its_start_when_the_code_under_test_is_less_isolated(tmp_path, capsys, monkeypatch):
     monkeypatch.setattr("harness.cli.isolation_warning", lambda python: "WARNING: weaker")
     main(["originals", "--target", "fake", "--store", str(tmp_path / "store")])
