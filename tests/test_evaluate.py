@@ -272,3 +272,13 @@ def test_a_job_in_one_arm_loads_only_the_candidate_and_compares_it_with_stored_t
     unchanged = result(store, tmp_path / "same", arms={"candidate": same}, **fields)
     assert decide(unchanged, limits)["verdict"] == "rejected"
     assert unchanged["arms"]["candidate"]["stopped"]["why"].endswith("out of reach")
+
+
+def test_a_job_on_another_gpu_than_it_asked_for_stops_at_once(store, tmp_path, nvidia_smi):
+    nvidia_smi("NVIDIA H200")
+    made = result(store, tmp_path, gpu="H100", arms={"candidate": str(starting_code("fake"))})
+    assert "asked for H100 and runs on H200" in made["harness_error"]
+    assert "arms" not in made
+    made = result(store, tmp_path, gpu="H200:2", arms={"candidate": str(starting_code("fake"))})
+    assert "asked for H200:2 and runs on H200" in made["harness_error"]
+
