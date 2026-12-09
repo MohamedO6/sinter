@@ -13,7 +13,8 @@ from harness.config import GPU_DOLLARS_PER_SECOND
 from harness.records import attempts, spend
 
 SPY = '''import os, sys
-print(os.getuid(), sorted(key for key in os.environ if key.startswith(("AWS_", "HARNESS_"))))
+inside, outside = map(int, open("/proc/self/uid_map").read().split()[:2])  # the user on the machine, also offline
+print(os.getuid() - inside + outside, sorted(key for key in os.environ if key.startswith(("AWS_", "HARNESS_"))))
 for path in sys.argv[1:]:
     try:
         open(path).read()

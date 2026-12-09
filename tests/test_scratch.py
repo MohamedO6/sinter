@@ -6,6 +6,7 @@ import pytest
 
 from harness.adapter import starting_code
 from harness.config import GPU_DOLLARS_PER_SECOND
+from harness.gpu.arm import isolated
 from harness.gpu.processes import SCRATCH_NAME, SCRATCH_USER, running
 from harness.gpu.scratch import FILE_BYTES, LOG_BYTES, run
 from harness.runners import LocalRunner
@@ -62,11 +63,28 @@ def test_a_script_gets_no_secret(tmp_path, monkeypatch):
     assert made["exit_code"] == 0 and "4471" not in made["stdout"]
 
 
+MACHINE_UID = ("inside, outside = map(int, open('/proc/self/uid_map').read().split()[:2])\n"
+               "print(os.getuid() - inside + outside)\n")  # the user of the script on the machine, also offline
+
+
 @pytest.mark.skipif(os.geteuid() != 0, reason="only a harness that runs as root runs the script as another user")
 def test_a_script_cannot_read_the_files_of_the_harness(tmp_path, store):
     hidden = store.root / "hidden.json"
-    made = script_run(tmp_path, f"import os\nprint(os.getuid())\nopen({str(hidden)!r}).read()\n")
+    made = script_run(tmp_path, f"import os\n{MACHINE_UID}open({str(hidden)!r}).read()\n")
     assert made["stdout"] == "65533\n" and "PermissionError" in made["stderr"]
+
+
+@pytest.mark.skipif(not (os.geteuid() == 0 and isolated()), reason="only as root, where the machine allows it")
+def test_a_script_has_no_network(tmp_path):
+    made = script_run(tmp_path, "import socket\nsocket.create_connection(('1.1.1.1', 53), timeout=5)\n")
+    assert made["exit_code"] == 1 and "OSError" in made["stderr"] and "unreachable" in made["stderr"]
+
+
+@pytest.mark.skipif(not (os.geteuid() == 0 and isolated()), reason="only as root, where the machine allows it")
+def test_a_script_without_the_network_loads_code_in_a_worker(tmp_path):
+    made = script_run(tmp_path, "import os\nfrom harness.gpu import bench\n"
+                                "arm = bench.load(worker=True)\nprint(arm.status)\narm.stop()\n")
+    assert made["exit_code"] == 0 and made["stdout"] == "ok\n", made["stderr"]
 
 
 @pytest.mark.skipif(os.geteuid() != 0, reason="only a harness that runs as root runs the script as a user of its own")
