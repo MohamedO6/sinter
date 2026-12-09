@@ -183,7 +183,7 @@ only `test` can keep a change. What a script has:
   Its source is the file `.harness/bench.py`; it imports only inside a scratch run.
   - `bench.load(folder=".", worker=False)` loads one version of the code as a test does. It loads in the script's
     process, where the script can replace a function of the code, or with `worker=True` in a process of its own, as
-    an arm of a test runs, with a home folder of its own that does not last. Several versions can load in the
+    an arm of a test runs, with the script's home folder and compile caches. Several versions can load in the
     script's process: each load imports the code of its folder anew, and an import by name after it finds the
     modules of the last version loaded.
   - `bench.cases(kinds=None)`: the practice cases. `bench.warm(code, case)`: the short warm-up of a shape of the

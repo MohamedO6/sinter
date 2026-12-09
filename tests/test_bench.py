@@ -56,6 +56,21 @@ def test_two_versions_of_the_code_load_in_one_process(store, tmp_path):
     assert result["stdout"] == "True False 7\n", result["stderr"]  # an import after the loads finds the last one
 
 
+def test_a_worker_that_a_script_loads_has_the_scripts_home_where_its_compile_caches_last(store, tmp_path):
+    code = shutil.copytree(starting_code("fake"), tmp_path / "code")
+    (code / "home.py").write_text(
+        "from harness.gpu import bench\nworker = bench.load(worker=True)\n"
+        "variables = open(f'/proc/{worker.process.pid}/environ', 'rb').read().decode().split('\\0')\n"
+        "print(*(variable for variable in variables if variable.startswith('HOME=')))\n")
+    runner = LocalRunner(str(store.root), homes=tmp_path / "homes")
+    for warm in (False, True):
+        result, _ = runner.scratch({"target": "fake", "campaign": "c1", "code": str(code), "script": "home.py",
+                                    "arguments": [], "seconds": 60, "gpu": "cpu", "originals": "originals",
+                                    "warm": warm})
+        assert result["stdout"] == f"HOME={runner.home('c1')}\n", result["stderr"]
+    runner.close()
+
+
 def test_a_script_without_stored_originals_learns_why(store, tmp_path):
     code = shutil.copytree(starting_code("fake"), tmp_path / "code")
     (code / "check.py").write_text("from harness.gpu import bench\nbench.check(bench.load(), bench.cases()[0])\n")
