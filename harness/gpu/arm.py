@@ -99,8 +99,8 @@ def isolation_warning(python: str = sys.executable) -> str | None:
                 "user without the network.")
     if not isolated(python):
         return ("WARNING: this machine does not allow new user and network namespaces, as in most containers. The "
-                "code under test runs as an unprivileged user but keeps the network, and the sandbox of Claude Code may "
-                "not confine the agent's shell. On Ubuntu 23.10 and later, sysctl "
+                "code under test runs as an unprivileged user but keeps the network, and the sandbox of Claude Code "
+                "may not confine the agent's shell. On Ubuntu 23.10 and later, sysctl "
                 "kernel.apparmor_restrict_unprivileged_userns=0 allows them.")
     return None
 

@@ -3,10 +3,10 @@ load by the harness, no case, no comparison.
 
 The script runs under the same rules as the code under test in an arm (``harness.gpu.arm``): without the harness's
 secrets, and as root as an unprivileged user of its own (``harness.gpu.processes``), whose processes all end with the
-script, in a network that has only the loopback where the machine allows one (``offline``). Its working folder is a copy of the workspace,
-and the import paths of the target's code (``Target.import_paths``) and the harness are importable. Its whole
-output comes back, up to ``LOG_BYTES`` of each stream, and so do the files that it writes to ``$SCRATCH_OUT``, within
-limits. ``$WEIGHTS_DIR`` names the weights, where the box has them.
+script, in a network that has only the loopback where the machine allows one (``offline``). Its working folder is
+a copy of the workspace, and the import paths of the target's code (``Target.import_paths``) and the harness are
+importable. Its whole output comes back, up to ``LOG_BYTES`` of each stream, and so do the files that it writes to
+``$SCRATCH_OUT``, within limits. ``$WEIGHTS_DIR`` names the weights, where the box has them.
 
 The request is a JSON file:
 

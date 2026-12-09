@@ -1,8 +1,9 @@
 """The machine that runs a campaign in local mode: its folder for the GPU Python, the weights, the store and the
 scratch homes, and the name of its GPUs.
 
-The folder is ``/var/tmp/sinter``, or the one that ``HARNESS_DATA`` names. As root, the code under test runs as the
-user 65532 (``harness.gpu.arm``), which must read the GPU Python and the weights, so the folder is outside the home folders.
+The folder is ``/var/tmp/sinter``, or the one that ``HARNESS_DATA`` names. As root, the code under test runs as
+user 65532 (``harness.gpu.arm``), which must read the GPU Python and the weights, so the folder is outside the home
+folders.
 """
 
 import fcntl
