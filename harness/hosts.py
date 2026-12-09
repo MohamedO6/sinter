@@ -69,8 +69,8 @@ def modal_cpu(campaign_id: str, arguments: list[str], hours: float, target: str)
     import modal
 
     line = shlex.join([f"{VENV}/bin/python", "-m", "harness.cli", "campaign", "--resume", campaign_id, *arguments])
-    # The harness folder is closed to the agent's user. The group "nogroup" can read it: for a target with no GPU
-    # runtime, the code under test runs in this sandbox as user 65532.
+    # The harness folder is closed to the agent's user, and the group "nogroup" can read it. For a target with no GPU
+    # runtime, the code under test runs in this sandbox as user 65532, from a copy of the harness (LocalRunner.stage).
     steps = ["mkdir -m 750 /harness", "chgrp nogroup /harness", "until [ -f /ready ]; do sleep 0.5; done",
              "tar -xf /harness.tar -C /harness",
              "rm /harness.tar", "cd /harness", f"{line} 2>&1"]
