@@ -4,6 +4,7 @@ import os
 import re
 import runpy
 import sys
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -11,12 +12,20 @@ import pytest
 
 from conftest import FAST, HIDDEN, edited
 
-from harness import cli, hosts, machine
+from harness import cli, hosts, keys, machine
 from harness.adapter import TARGETS
 from harness.cases import dumps
 from harness.cli import main
 from harness.runners import ModalRunner
 from harness.store import LocalStore
+
+
+def starts(monkeypatch) -> list[tuple]:
+    """The arguments of each start of the Modal CPU host, which starts no sandbox."""
+    started = []
+    monkeypatch.setitem(hosts.HOSTS, "modal-cpu", replace(hosts.HOSTS["modal-cpu"],
+                                                          start=lambda *arguments: started.append(arguments) or "sb-1"))
+    return started
 
 
 class Terminal(io.StringIO):
@@ -77,8 +86,7 @@ def test_originals_and_submit_of_a_workload_run_its_cases_and_weigh_its_kinds(tm
 
 
 def test_a_campaign_on_another_host_is_put_in_the_store_and_continued_from_it(tmp_path, capsys, monkeypatch):
-    started = []
-    monkeypatch.setitem(hosts.HOSTS, "modal-cpu", lambda *arguments: started.append(arguments) or "sb-1")
+    started = starts(monkeypatch)
     monkeypatch.setattr("harness.cli.CAMPAIGNS", tmp_path / "campaigns")
     monkeypatch.setattr(hosts, "find", lambda campaign_id: None)
     asked = at_a_terminal(monkeypatch, "y")  # the CPU sandbox is paid: the command asks once, the sandbox never
@@ -102,23 +110,29 @@ def test_a_campaign_on_another_host_is_put_in_the_store_and_continued_from_it(tm
     main(["status", "--campaign", campaign_id, "--store", str(tmp_path / "store")])
     out = capsys.readouterr().out
     assert "stopped: 0 sessions are done" in out and "caps: GPU $1.00, agent $2.00, 3 hours" in out
-    state = json.loads(LocalStore(tmp_path / "store").get(f"campaigns/{campaign_id}/state.json"))
+    state = json.loads(LocalStore(tmp_path / "store").get(keys.state(campaign_id)))
     assert state["host"] == "modal-cpu" and state["message"] == "Try it."
 
-    # A cap that a continued campaign is given replaces its own, also on the host.
+    # A cap or a setting that a continued campaign is given replaces its own, also on the host.
+    for refused in (["--option", "a=b"], ["--workload", "rush"], ["--start-from", "campaign/x"]):
+        with pytest.raises(SystemExit, match="go only with a new campaign"):
+            main(["campaign", "--host", "modal-cpu", "--resume", campaign_id, *common, *refused])
     main(["campaign", "--host", "modal-cpu", "--resume", campaign_id, *common, "--gpu-dollars", "5", "--hours", "6",
-          "--max-sessions", "0"])
+          "--max-sessions", "0", "--two-arms", "--release-memory", "--effort", "low"])
     (_, passed, hours, _) = started[-1]
-    assert hours == 6 and passed[-4:] == ["--gpu-dollars", "5.0", "--hours", "6.0"]
-    main(["campaign", "--folder", str(tmp_path / "campaigns" / campaign_id), *passed])  # as on this machine
+    assert hours == 6 and passed == ["--yes", *common, "--max-sessions", "0"]
+    monkeypatch.setattr("harness.cli.CAMPAIGNS", tmp_path / "host")
+    main(["campaign", "--resume", campaign_id, *passed])  # what the host runs
     main(["status", "--campaign", campaign_id, "--store", str(tmp_path / "store")])
     assert "caps: GPU $5.00, agent $2.00, 6 hours" in capsys.readouterr().out
+    state = json.loads(LocalStore(tmp_path / "store").get(keys.state(campaign_id)))
+    assert state["two_arms"] and state["release_memory"] and state["effort"] == "low"
+    assert asked == ["Continue? [y/N] "] * 2  # the CPU sandbox of each start
 
 
 def test_stop_finish_ends_a_campaign_with_its_final_measurement_on_this_machine_and_on_a_host(tmp_path, capsys,
                                                                                                monkeypatch):
-    started, finished = [], []
-    monkeypatch.setitem(hosts.HOSTS, "modal-cpu", lambda *arguments: started.append(arguments) or "sb-1")
+    started, finished = starts(monkeypatch), []
     monkeypatch.setattr("harness.cli.CAMPAIGNS", tmp_path / "campaigns")
     monkeypatch.setattr("harness.cli.Campaign.finish", lambda self: finished.append(self.state["id"]))
     monkeypatch.setattr(hosts, "stop", lambda campaign_id: pytest.fail("the sandbox was ended"))
@@ -157,7 +171,7 @@ def test_calibrate_writes_the_step_limits_of_a_stored_run_and_keeps_the_pixel_li
     limits = tmp_path / "targets" / "fake" / "limits.json"
     limits.parent.mkdir(parents=True)
     limits.write_text(json.dumps({"cpu": {"mean": 0.01, "worst": 0.5}, "B200": {"mean": 1.0, "worst": 2.0}}))
-    monkeypatch.setattr("harness.cli.TARGETS", tmp_path / "targets")
+    monkeypatch.setattr("harness.evaluation.TARGETS", tmp_path / "targets")
     common = ["--target", "fake", "--store", str(store.root)]
     main(["originals", *common])
     main(["calibrate", *common, "--arms-per-job", "9"])
@@ -211,9 +225,9 @@ def test_a_paid_run_starts_on_yes_or_with_yes_and_stops_with_no_terminal(tmp_pat
     with pytest.raises(Started):
         main(command)
     monkeypatch.setattr("sys.stdin", io.StringIO())  # no terminal, as in a script
-    with pytest.raises(SystemExit, match=r"Paid Modal run on 1x H100 at \$3.95 per hour. No terminal to ask on: "
-                                         r"pass --yes to start it."):
+    with pytest.raises(SystemExit, match=r"Continue\? No terminal to ask on: pass --yes."):
         main(command)
+    assert capsys.readouterr().out.endswith("Paid Modal run on 1x H100 at $3.95 per hour.\n")
     with pytest.raises(Started):
         main([*command, "-y"])
     assert capsys.readouterr().out.endswith("Paid Modal run on 1x H100 at $3.95 per hour.\n")
@@ -230,8 +244,9 @@ def test_a_target_script_asks_before_its_paid_modal_run(script, arguments, capsy
     monkeypatch.setattr("sys.stdin", io.StringIO())
     command = [script, "--modal", "--gpu", "L40S", *arguments]
     monkeypatch.setattr("sys.argv", command)
-    with pytest.raises(SystemExit, match=r"1x L40S at \$1.95 per hour. No terminal to ask on: pass --yes"):
+    with pytest.raises(SystemExit, match=r"Continue\? No terminal to ask on: pass --yes"):
         runpy.run_path(str(TARGETS / script), run_name="__main__")
+    assert "1x L40S at $1.95 per hour." in capsys.readouterr().out
     monkeypatch.setattr("sys.argv", [*command, "--yes"])
     with pytest.raises(Started):
         runpy.run_path(str(TARGETS / script), run_name="__main__")
@@ -247,11 +262,12 @@ def test_each_command_shows_only_the_flags_it_reads(capsys):
     assert "--store" in out and "--gpu" not in out and "--modal" not in out
 
 
-def test_smoke_in_a_modal_sandbox_asks_first(monkeypatch):
+def test_smoke_in_a_modal_sandbox_asks_first(monkeypatch, capsys):
     monkeypatch.setattr("harness.smoke.run", lambda *arguments: pytest.fail("the smoke check started"))
     monkeypatch.setattr("sys.stdin", io.StringIO())
-    with pytest.raises(SystemExit, match="Paid Modal run on a CPU; the loop and the agent run in it. No terminal"):
+    with pytest.raises(SystemExit, match="Continue\\? No terminal to ask on"):
         main(["smoke", "--host", "modal-cpu"])
+    assert "Paid Modal run on a CPU; the loop and the agent run in it." in capsys.readouterr().out
 
 
 def test_smoke_with_projects_asks_for_a_strategy_session_and_a_project_step(monkeypatch, capsys):
@@ -309,8 +325,7 @@ def test_on_this_machine_a_gpu_target_needs_its_setup_and_its_gpus(tmp_path, mon
 
 
 def test_the_modal_cpu_host_runs_a_gpu_target_on_modal_and_a_fake_target_in_itself(tmp_path, monkeypatch):
-    started = []
-    monkeypatch.setitem(hosts.HOSTS, "modal-cpu", lambda *arguments: started.append(arguments) or "sb-1")
+    started = starts(monkeypatch)
     caps = ["--gpu-dollars", "1", "--agent-dollars", "1", "--hours", "1", "--max-failures-in-a-row", "1"]
     store = ["--store", str(tmp_path / "store"), "--yes"]
     main(["campaign", "--host", "modal-cpu", "--target", "fake", *store, *caps, "--max-sessions", "0"])
@@ -320,6 +335,13 @@ def test_the_modal_cpu_host_runs_a_gpu_target_on_modal_and_a_fake_target_in_itse
                             "id": "x", "caps": {"hours": 1}, "target": "flux3_klein"}))
     main(["campaign", "--host", "modal-cpu", "--target", "flux3_klein", *store, *caps])
     assert "--modal" in started[-1][1]
+    # A campaign that continues on the host is asked about once, for its GPU runs.
+    LocalStore(tmp_path / "store").put(keys.state("flux3_klein-1"), json.dumps(
+        {"id": "flux3_klein-1", "target": "flux3_klein", "gpu": "B200", "caps": {
+            "gpu_dollars": 1.0, "agent_dollars": 1.0, "hours": 1.0, "max_failures_in_a_row": 1}}).encode())
+    asked = at_a_terminal(monkeypatch, "y")
+    main(["campaign", "--host", "modal-cpu", "--resume", "flux3_klein-1", "--store", str(tmp_path / "store")])
+    assert asked == ["Continue? [y/N] "] and "--modal" in started[-1][1]
 
 
 def test_on_this_machine_the_store_is_the_machines_folder_and_a_campaign_needs_no_gpu_cap(tmp_path, monkeypatch,

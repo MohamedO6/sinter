@@ -4,6 +4,7 @@ import os
 import sys
 from pathlib import Path
 
+from harness.errors import HarnessError
 from harness.store import STORE_ENV
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -25,6 +26,7 @@ AGENT_MODEL = {"claude": "claude-fable-5-2[1m]"}  # [1m] is a context of 1M toke
 AGENT_EFFORT = {"claude": "high"}
 # How many times a practice case runs in the quick stage of a test, and the hidden case of each kind in each process
 # of the full stage. A GPU whose timings spread little needs fewer: HARNESS_QUICK_REPEATS and HARNESS_TIMED_PASSES.
+# A campaign keeps the numbers that it started with.
 QUICK_REPEATS = int(os.environ.get("HARNESS_QUICK_REPEATS") or 3)
 TIMED_PASSES = int(os.environ.get("HARNESS_TIMED_PASSES") or 3)
 ROUNDS = 3  # in one arm, how many fresh processes of each version the final measurement and submit time, in turns
@@ -52,6 +54,9 @@ def gpu_type(gpu: str) -> tuple[str, int]:
 
 def dollars_per_second(gpu: str) -> float:
     name, count = gpu_type(gpu)
+    if name not in GPU_DOLLARS_PER_SECOND:
+        raise HarnessError(f"The harness has no price for the GPU type {name}. It knows "
+                           f"{', '.join(GPU_DOLLARS_PER_SECOND)} (GPU_DOLLARS_PER_SECOND in harness/config.py).")
     return count * GPU_DOLLARS_PER_SECOND[name]
 
 
@@ -72,6 +77,6 @@ def store_uri(default: Path | None = None) -> str:
     uri = os.environ.get(STORE_ENV) or (f"s3://{os.environ['BENCH_S3_BUCKET']}/harness"
                                         if os.environ.get("BENCH_S3_BUCKET") else str(default or ""))
     if not uri:
-        raise SystemExit(f"No store is set. A run on Modal needs one on S3: pass --store s3://<bucket>/<prefix>, or "
-                         f"set {STORE_ENV}.")
+        raise HarnessError(f"No store is set. A run on Modal needs one on S3: pass --store s3://<bucket>/<prefix>, or "
+                           f"set {STORE_ENV}.")
     return uri if uri.startswith("s3://") else str(Path(uri).resolve())

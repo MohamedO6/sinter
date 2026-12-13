@@ -12,6 +12,7 @@ from pathlib import Path
 from harness import agent
 from harness.agent import SHELL_DOMAINS
 from harness.config import AGENT_EFFORT, AGENT_MODEL, CAMPAIGNS, ROOT
+from harness.errors import ERROR_TAIL
 from harness.machine import default_store
 
 NAME = "claude"
@@ -86,9 +87,8 @@ def start(workspace: Path, prompt: str, log: Path, model: str | None = None, eff
     return agent.launch(line, workspace, environment(), log, resume)
 
 
-def results_of(text: str) -> str:
-    """The result objects of a stream, one per line: one per run of the session. Text that has none, such as the
-    error of a Claude Code that did not start, stays as it is."""
+def results_of(text: str) -> list[dict]:
+    """The result objects of a stream: one per run of the session that gave one."""
     found = []
     for line in text.splitlines():
         try:
@@ -96,23 +96,20 @@ def results_of(text: str) -> str:
         except ValueError:
             continue
         if isinstance(event, dict) and event.get("type") == "result":
-            found.append(line)
-    return "\n".join(found) + "\n" if found else text
+            found.append(event)
+    return found
 
 
 def finish(log: Path) -> list[dict]:
-    """Writes the results of the transcript to ``log``, and returns them, oldest first."""
-    text = results_of(agent.transcript(log).read_text(errors="replace"))
-    log.write_text(text)
-    found = []
-    for line in text.splitlines():
-        try:
-            event = json.loads(line)
-        except ValueError:
-            continue
-        if isinstance(event, dict):
-            found.append(event)
-    return [result(event) for event in found] or [outcome_of(text)]
+    """Writes the results of the transcript to ``log``, and returns them, oldest first. A transcript with none, of a
+    session that was ended before its result or of a Claude Code that failed, gives one error result with the end of
+    the text in it that is no stream event."""
+    text = agent.transcript(log).read_text(errors="replace")
+    rest = "\n".join(line for line in text.splitlines() if not line.lstrip().startswith("{")).strip()
+    found = results_of(text) or [{"type": "result", "is_error": True,
+                                  "result": rest[-ERROR_TAIL:] or "The session ended before it gave a result."}]
+    log.write_text("".join(json.dumps(event) + "\n" for event in found))
+    return [result(event) for event in found]
 
 
 def outcome_of(text: str) -> dict:
@@ -124,7 +121,7 @@ def outcome_of(text: str) -> dict:
             continue
         if isinstance(found, dict):
             return result(found)
-    return {"is_error": True, "result": text[-2000:], "dollars": 0.0}
+    return {"is_error": True, "result": text[-ERROR_TAIL:], "dollars": 0.0}
 
 
 def result(event: dict) -> dict:

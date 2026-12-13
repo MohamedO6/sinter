@@ -15,15 +15,16 @@ from pathlib import Path
 
 import numpy as np
 
-from harness.adapter import Target, load_target
+from harness.adapter import Target, load_code, load_target
 from harness.cases import Case
+from harness.errors import entry
 from harness.gpu.stacks import sampled
 
 
 def handle(target: Target, code: Path, request: dict) -> dict:
     if request["op"] == "load":
         def load() -> None:
-            target.load(code)
+            load_code(target, code)
             target.sync()
 
         start = time.perf_counter()
@@ -81,6 +82,7 @@ STEP_OPS = {
 }
 
 
+@entry
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--target", required=True)

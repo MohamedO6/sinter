@@ -37,12 +37,12 @@ from pathlib import Path
 
 import numpy as np
 
-from harness import checks, workspace
+from harness import checks, keys, workspace
 from harness.adapter import TARGETS, Target, load_target, starting_code
 from harness.workload import DEFAULT, practice_cases
+from harness.errors import LOG_TAIL, HarnessError
 from harness.compare import MAX_DIFFERENCE, Limits, StepLimits, within
-from harness.evaluation import base_job, read_result
-from harness.gpu.evaluate import original_key
+from harness.evaluation import base_job, ran_result, read_result
 from harness.store import open_store
 from harness.verdict import Rule, arm_outcomes, decide, times_of
 
@@ -59,20 +59,21 @@ def candidates(target: str) -> list[dict]:
 def attempt_code(target: str, attempt: str, folder: Path, store) -> Path:
     """The code of a stored attempt: the commit it was built on, from the stored commits of its campaign, plus its
     change."""
-    prefix = f"attempts/{target}/{attempt}"
-    record = json.loads(store.get(f"{prefix}/record.json"))
+    out = keys.attempt(target, attempt)
+    record = json.loads(store.get(keys.record(out)))
     if not record.get("campaign"):
-        raise SystemExit(f"Attempt {attempt} belongs to no campaign, so the code it was built on is not stored.")
+        raise HarnessError(f"Attempt {attempt} belongs to no campaign, so the code it was built on is not stored.")
     with tempfile.TemporaryDirectory() as parent:
-        workspace.restore(Path(parent) / "workspace", store.get(f"campaigns/{record['campaign']}/workspace.bundle"))
+        workspace.restore(Path(parent) / "workspace", store.get(keys.bundle(record["campaign"])))
         workspace.export(Path(parent) / "workspace", record["parent"], folder)
-    if not workspace.apply_diff(folder, store.get(f"{prefix}/change.diff").decode()):
-        raise SystemExit(f"The change of attempt {attempt} does not apply to the commit it was built on.")
+    if not workspace.apply_diff(folder, store.get(keys.change(out)).decode()):
+        raise HarnessError(f"The change of attempt {attempt} does not apply to the commit it was built on.")
     return folder
 
 
-def build(target: str, entry: dict, workdir: Path, store, originals: str, workload: str = DEFAULT) -> Path:
-    """The folder of one candidate."""
+def build(target: str, entry: dict, workdir: Path, store, originals: str, workload: str = DEFAULT,
+          option: str = "") -> Path:
+    """The folder of one candidate, for the target with ``option``."""
     folder = workdir / entry["name"]
     if "attempt" in entry:
         return attempt_code(target, entry["attempt"], folder, store)
@@ -84,9 +85,9 @@ def build(target: str, entry: dict, workdir: Path, store, originals: str, worklo
         stored = folder / entry["stored_originals"]
         stored.mkdir(parents=True)
         for case in practice_cases(target, workload):
-            output = np.load(io.BytesIO(store.get(original_key(originals, case))))
+            output = np.load(io.BytesIO(store.get(keys.original(originals, case))))
             given = "|".join(map(str, [case.prompt, case.seed, *case.params.values()]))
-            suffix, data = load_target(target).output_file(output)
+            suffix, data = load_target(target, option).output_file(output)
             (stored / f"{hashlib.sha256(given.encode()).hexdigest()}.{suffix}").write_bytes(data)
     return folder
 
@@ -100,7 +101,8 @@ def from_attempts(attempts: list[str]) -> list[dict]:
     for given in attempts:
         group, _, attempt = given.partition(":")
         if group not in GROUPS or not attempt:
-            raise SystemExit(f"Give an attempt as <group>:<attempt id>, with a group from {', '.join(GROUPS)}: {given}")
+            raise HarnessError(f"Give an attempt as <group>:<attempt id>, with a group from {', '.join(GROUPS)}: "
+                               f"{given}")
         entries.append({"name": f"attempt-{attempt}", "group": group, "what": f"attempt {attempt}", "attempt": attempt})
     return entries
 
@@ -114,17 +116,17 @@ def run(target: str, runner, workdir: Path, run_id: str, arms_per_job: int = 2, 
     a sandbox of its own), ``SANDBOXES`` at a time. Returns each candidate with the raw result that holds its arm."""
     entries = [entry for entry in candidates(target) if not only or entry["name"] in only] + list(extra)
     job = base_job(target, runner.gpu, option, workload)
-    store = open_store(runner.store)
+    store, out = open_store(runner.store), keys.run("calibration", target, run_id)
     jobs = [] if two_arms else [job | {"mode": "evaluate", "arms": {"best": str(starting_code(target))},
-                                       "out": f"calibration/{target}/{run_id}/best", "save_images": []} | fields]
+                                       "out": f"{out}/best", "save_images": []} | fields]
     arms_per_job = arms_per_job if two_arms else 2
     for index in range(0, len(entries), arms_per_job - 1):
         group = entries[index:index + arms_per_job - 1]
         arms = {"best": str(starting_code(target))} if two_arms else {}
-        arms |= {entry["name"]: str(build(target, entry, workdir, store, job["originals"], workload))
+        arms |= {entry["name"]: str(build(target, entry, workdir, store, job["originals"], workload, option))
                  for entry in group}
         names = [entry["name"] for entry in group]
-        jobs.append(job | {"mode": "evaluate", "arms": arms, "out": f"calibration/{target}/{run_id}/{index}",
+        jobs.append(job | {"mode": "evaluate", "arms": arms, "out": f"{out}/{index}",
                            "save_images": names, "checks": {"arms": names, "steps": "all", "loop_cases": "all"}}
                     | fields)
     with ThreadPoolExecutor(SANDBOXES) as pool:
@@ -133,12 +135,9 @@ def run(target: str, runner, workdir: Path, run_id: str, arms_per_job: int = 2, 
           f"${sum(run.dollars for run in done):.2f}, run id {run_id}")
     results = []
     for job, ran in zip(jobs, done):
-        try:
-            result = read_result(runner.store, job["out"])
-        except Exception as error:
-            raise SystemExit(f"job {job['out']} wrote no result: {error!r}\n{ran.log[-3000:]}")
+        result = ran_result(runner.store, job["out"], ran.log, f"job {job['out']}")
         if "harness_error" in result:
-            raise SystemExit(result["harness_error"] + ran.log[-3000:])
+            raise HarnessError(result["harness_error"] + ran.log[-LOG_TAIL:])
         results += [(entry, result) for entry in entries if entry["name"] in job["arms"]]
     return with_baseline(results, [read_result(runner.store, job["out"]) for job in jobs[:1]])
 
@@ -157,7 +156,7 @@ def with_baseline(results: list[tuple[dict, dict]], found: list[dict]) -> list[t
 def read(target: str, store_uri: str, run_id: str, extra: list[dict] = ()) -> list[tuple[dict, dict]]:
     """The results of an earlier calibration run, so that a report needs no new GPU run."""
     store = open_store(store_uri)
-    found = [json.loads(store.get(key)) for key in store.keys(f"calibration/{target}/{run_id}/")
+    found = [json.loads(store.get(key)) for key in store.keys(keys.run("calibration", target, run_id) + "/")
              if key.endswith("/result.json")]
     return with_baseline([(entry, result) for entry in candidates(target) + list(extra) for result in found
                           if entry["name"] in result["arms"]], found)

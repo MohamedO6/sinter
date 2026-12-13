@@ -39,7 +39,8 @@ import time
 from pathlib import Path
 
 from harness.adapter import load_target
-from harness.gpu.arm import HARNESS_ROOT, SECRET_PREFIXES, isolated, offline, tool_env
+from harness.errors import entry
+from harness.gpu.arm import HARNESS_ROOT, confined, machine_root, public_env, tool_env
 from harness.gpu.place import latest, sync
 from harness.gpu.processes import SCRATCH_NAME, SCRATCH_USER, end_running
 
@@ -75,8 +76,8 @@ def environment(request: dict, paths: list[str], home: Path, out: Path) -> dict[
     """The variables of a script: those of this process without the secrets, and those that name what it has. As
     root, ``USER`` and ``LOGNAME`` name ``SCRATCH_USER``, which has no account, for the libraries that look up the
     user's name, such as ``getpass.getuser()``."""
-    env = {key: value for key, value in os.environ.items() if not key.startswith(SECRET_PREFIXES)}
-    env |= {"USER": SCRATCH_NAME, "LOGNAME": SCRATCH_NAME} if os.geteuid() == 0 else {}
+    env = public_env()
+    env |= {"USER": SCRATCH_NAME, "LOGNAME": SCRATCH_NAME} if machine_root() else {}
     env |= {"PYTHONPATH": os.pathsep.join(paths), "HOME": str(home), "TMPDIR": str(home),
             "SCRATCH_OUT": str(out), "PYTHONUNBUFFERED": "1", "PYTHONDONTWRITEBYTECODE": "1"}
     return env | {variable: request[field] for variable, field in NAMED.items() if request.get(field)}
@@ -121,19 +122,17 @@ def run(request: dict) -> dict:
         paths = [str(path) for path in load_target(request["target"]).import_paths(code)] + [str(HARNESS_ROOT)]
         env = environment(request, paths, home, out) | tool_env(home)
         command, identity = [sys.executable, str(code / request["script"]), *request["arguments"]], {}
-        if os.geteuid() == 0:  # as root, the script runs as a user that cannot read the harness's files
+        if machine_root():  # as root, the script runs as a user that cannot read the harness's files
             for folder in (out, home):
                 own(folder, SCRATCH_USER)
-            identity = {"user": SCRATCH_USER, "group": SCRATCH_USER, "extra_groups": []}
-            if isolated():  # and cannot reach the network
-                command = offline(command)
+            command, identity = confined(command, SCRATCH_USER)  # and cannot reach the network
         stdout, stderr = work / "stdout", work / "stderr"
         start, timed_out = time.monotonic(), False
         with stdout.open("wb") as printed, stderr.open("wb") as errors:
             process = subprocess.Popen(command, cwd=code, env=env, stdin=subprocess.DEVNULL, stdout=printed,
                                        stderr=errors, start_new_session=True, **identity)
             try:
-                exit_code = process.wait(timeout=request["seconds"])
+                process.wait(timeout=request["seconds"])
             except subprocess.TimeoutExpired:
                 timed_out = True
             # The script's own children end with it, also those that left its process group.
@@ -150,6 +149,7 @@ def run(request: dict) -> dict:
     return result
 
 
+@entry
 def main() -> None:
     """Prints the result as the last line, for a runner that reads it from the box."""
     print(json.dumps(run(json.loads(Path(sys.argv[1]).read_text()))))

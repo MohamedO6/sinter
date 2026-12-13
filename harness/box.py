@@ -1,6 +1,6 @@
 """A GPU machine on Modal that you log into with SSH, to run sinter in its default mode as on any GPU machine.
 
-  python -m harness.box [--gpu A100-80GB] [--hours 24] [--key ~/.ssh/id_ed25519.pub]
+  python -m harness.box [--gpu L40S] [--hours 24] [--key ~/.ssh/id_ed25519.pub]
   python -m harness.box --stop <sandbox id>
 
 It starts one Modal sandbox with the GPU and prints the ssh command. You log in as root: Modal sets the "no new
@@ -18,6 +18,7 @@ import os
 from pathlib import Path
 
 from harness.config import AWS_KEYS, MODAL_PREFIX, WEIGHTS_VOLUME, modal_name
+from harness.errors import entry
 from harness.hosts import CLAUDE_CODE, LOGIN_SECRET, MAX_SANDBOX_S
 from harness.runners import modal_app
 
@@ -81,9 +82,10 @@ def stop(sandbox_id: str) -> None:
     print(f"stopped {sandbox_id}")
 
 
+@entry
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    parser.add_argument("--gpu", default="A100-80GB")
+    parser.add_argument("--gpu", default="L40S")
     parser.add_argument("--hours", type=float, default=24)
     parser.add_argument("--key", type=Path, help="your public SSH key; the default is the first ~/.ssh/*.pub")
     parser.add_argument("--stop", metavar="SANDBOX_ID", help="end a box")

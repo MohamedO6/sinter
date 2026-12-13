@@ -1,6 +1,6 @@
 import re
 
-from harness import kb
+from harness import kb, keys
 from harness.records import write_attempt
 from harness.store import LocalStore
 
@@ -43,6 +43,10 @@ def test_attempts_can_be_listed_and_queried(tmp_path):
     assert kb.attempts(store, "fake", "select count(*) as n from attempts where verdict = 'kept'") == "n\n1"
     assert kb.attempts(store, "fake", "select id, rule_b_cases from attempts") == "id\trule_b_cases\na1\t3\na2\tNone"
     assert "The query failed" in kb.attempts(store, "fake", "select nothing from attempts")
+    for query in ("select * from read_text('/proc/self/environ')", f"copy attempts to '{tmp_path / 'out.csv'}'",
+                  "set enable_external_access = true"):
+        assert kb.attempts(store, "fake", query).startswith("The query failed")
+    assert not (tmp_path / "out.csv").exists()
     assert kb.diff(store, "fake", "a1") == "+compile\n" and "No attempt" in kb.diff(store, "fake", "../x")
 
 
@@ -68,7 +72,7 @@ def test_an_old_record_with_fields_that_no_attempt_has_now_is_listed(tmp_path):
 
 def test_the_answer_of_a_past_test_is_shown_again_and_an_older_test_shows_its_record(tmp_path):
     store = LocalStore(tmp_path)
-    store.put("checks/fake/q1/answer.txt", b"Test q1.\nkind 1 ...")
+    store.put(keys.answer(keys.run("checks", "fake", "q1")), b"Test q1.\nkind 1 ...")
     write_attempt(store, {"id": "old1", "target": "fake", "verdict": "rejected", "reasons": ["slower"],
                           "decision": {"speed": {"kinds": [{"kind": "2", "change": 0.03}]}}}, "")
     assert kb.answer(["test", "q1"], store, "fake") == "Test q1.\nkind 1 ..."

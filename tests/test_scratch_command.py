@@ -7,9 +7,10 @@ from conftest import FAST
 from test_campaign import campaign, scripted  # noqa: F401  (campaign is a fixture)
 
 from harness import report as campaign_report
-from harness import workspace
+from harness import keys, workspace
 from harness.cli import main
 from harness.config import GPU_DOLLARS_PER_SECOND
+from harness.errors import HarnessError
 from harness.records import attempts, spend
 
 SPY = '''import os, sys
@@ -70,12 +71,12 @@ def test_scratch_runs_return_their_output_and_the_session_goes_on(campaign, tmp_
     assert "Verdict: kept." in report["tested"] and report["after"].startswith("Exit code 0.")  # the session goes on
 
     (record,) = attempts(campaign.store, "fake")
-    assert "scratch" not in campaign.store.get(f"attempts/fake/{record['id']}/change.diff").decode()
+    assert "scratch" not in campaign.store.get(keys.change(keys.attempt("fake", record["id"]))).decode()
     state, spent = campaign.state, [entry for entry in spend(campaign.store) if entry["what"][0].startswith("scratch/")]
     assert state["scratch_runs"] == 7 and len(spent) == 7 and state["scratch_seconds"] >= 2
     assert state["scratch_dollars"] == pytest.approx(sum(entry["dollars"] for entry in spent))
     assert state["gpu_dollars"] == pytest.approx(state["scratch_dollars"])  # the evaluations here cost nothing
-    stored = [json.loads(campaign.store.get(key)) for key in campaign.store.keys("scratch/fake/")]
+    stored = [json.loads(campaign.store.get(key)) for key in campaign.store.keys(keys.run("scratch", "fake"))]
     assert sorted(entry["exit_code"] for entry in stored) == [-9, 0, 0, 0, 0, 0, 1]
     assert (campaign.workspace / ".harness" / "scratch" / "1" / "timings.txt").exists()
     text = campaign_report.text(campaign_report.load(campaign.store, "fake-1"))
@@ -94,7 +95,7 @@ def test_scratch_refuses_when_the_gpu_budget_is_used(campaign, tmp_path, priced)
     (campaign.workspace / "scratch" / "probe.py").write_text("print('ran')\n")
     text, code = campaign.answer({"command": "scratch", "arguments": ["scratch/probe.py"]})
     assert code == 1 and text.startswith("The GPU budget is used, so the campaign is ending")
-    assert campaign.store.keys("spend/") == []
+    assert campaign.store.keys(keys.SPEND) == []
 
 
 def test_the_scripts_folder_is_ignored_by_git(campaign):
@@ -149,7 +150,7 @@ def test_a_scratch_run_that_waits_for_the_gpu_says_at_once_what_runs_there(campa
     import threading
     import time
     from harness import machine
-    from harness.campaign import wait_text
+    from harness.texts import wait_text
 
     monkeypatch.setenv(machine.DATA_ENV, str(campaign.folder / "data"))
     (campaign.workspace / "scratch").mkdir()
@@ -158,7 +159,7 @@ def test_a_scratch_run_that_waits_for_the_gpu_says_at_once_what_runs_there(campa
     request = campaign.workspace / ".harness" / "requests" / "r1.json"
     request.write_text(json.dumps({"command": "scratch", "arguments": ["scratch/probe.py"]}))
     with machine.hold_gpus(turn=machine.Turn("test 1a2b", 600.0)):
-        waiter = threading.Thread(target=campaign.reply, args=(request,))
+        waiter = threading.Thread(target=campaign.server.reply, args=(request,))
         waiter.start()
         while not (answers / "r1.notice").exists():
             time.sleep(0.05)
@@ -179,9 +180,26 @@ def test_a_scratch_run_that_waits_for_the_gpu_says_at_once_what_runs_there(campa
 
 
 def test_the_expected_time_of_a_test_is_the_median_of_the_tests_of_its_campaign(campaign):
-    campaign.earlier = [{"verdict": "kept", "seconds": 100.0}, {"verdict": "rejected", "seconds": 300.0},
-                        {"verdict": "checkpoint", "seconds": 40.0}, {"verdict": "unfinished", "seconds": 0.0}]
-    campaign.records = [{"verdict": "rejected", "seconds": 250.0}]
+    campaign.current.earlier = [{"verdict": "kept", "seconds": 100.0}, {"verdict": "rejected", "seconds": 300.0},
+                                {"verdict": "checkpoint", "seconds": 40.0}, {"verdict": "unfinished", "seconds": 0.0}]
+    campaign.current.records = [{"verdict": "rejected", "seconds": 250.0}]
     assert campaign.turn("test 1", ("kept", "rejected")).expected_s == 250.0
     assert campaign.turn("checkpoint 2", ("checkpoint",)).expected_s == 40.0
     assert campaign.turn("scratch run 1").expected_s is None
+
+
+@pytest.mark.parametrize("error", [HarnessError, SystemExit])
+def test_a_command_gets_an_answer_when_the_harness_exits(campaign, monkeypatch, error):
+    def stop(self, paths):
+        raise error("The user of the code under test cannot read scratch/probe.py.")
+
+    monkeypatch.setattr(type(campaign.runner), "check_readable", stop)
+    (campaign.workspace / "scratch").mkdir()
+    (campaign.workspace / "scratch" / "probe.py").write_text("print('ran')\n")
+    request = campaign.workspace / ".harness" / "requests" / "r1.json"
+    request.write_text(json.dumps({"command": "scratch", "arguments": ["scratch/probe.py"]}))
+    campaign.server.reply(request)
+    answer = json.loads((campaign.workspace / ".harness" / "answers" / "r1.json").read_text())
+    assert answer["code"] == 1 and answer["text"].endswith(
+        "The harness failed: The user of the code under test cannot read scratch/probe.py.")
+    assert not request.exists()

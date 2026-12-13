@@ -1,6 +1,6 @@
 from test_campaign import DIRECTIONS
 
-from harness import kb, strategy
+from harness import kb, keys, strategy
 from harness.store import LocalStore
 
 
@@ -12,15 +12,17 @@ def test_a_list_of_directions_is_checked_for_its_form():
     assert strategy.problems(DIRECTIONS.replace("## 2.", "## 3.")) == ["Number the directions 1, 2, 3 and so on, in order."]
 
 
-def record(verdict: str, gain: float | None = None, reasons=(), direction: str | None = None, n: int = 0) -> dict:
-    speed = {} if gain is None else {"speed": {"improvement": gain}}
+def record(verdict: str, gain: float | None = None, reasons=(), direction: str | None = None, n: int = 0,
+           correct: dict | None = None) -> dict:
+    decision = ({} if gain is None else {"speed": {"improvement": gain}}) | ({"correct": correct} if correct else {})
     return {"id": f"a{n}", "created": f"2026-01-01 00:00:{n:02d}", "verdict": verdict, "reasons": list(reasons),
-            "decision": speed, "direction": direction}
+            "decision": decision, "direction": direction}
 
 
 def test_the_pattern_counts_how_recent_attempts_ended():
     records = [record("rejected", 0.004, n=1), record("rejected", -0.006, n=2), record("unfinished", n=3),
-               record("rejected", 0.02, ["an output of a hidden case differs from its original"], n=4),
+               record("rejected", 0.02, ["an output of a hidden case differs from its original"], n=4,
+                      correct={"practice": True, "hidden": False}),
                record("rejected", -0.05, n=5)]
     records[0]["decision"]["speed"]["needed"] = 0.005  # the bar of its own test; the others have none
     text = strategy.pattern(records, 0.01)
@@ -43,7 +45,7 @@ def test_kb_shows_the_lists_of_a_campaign(tmp_path):
     store = LocalStore(tmp_path)
     assert "No strategy session" in kb.answer(["strategy"], store, "fake", "c1")
     for number in (1, 2, 10):
-        store.put(strategy.key("c1", number), f"list {number}".encode())
+        store.put(keys.strategy("c1", number), f"list {number}".encode())
     assert kb.answer(["strategy", "2"], store, "fake", "c1") == "list 2"
     assert "No list 3" in kb.answer(["strategy", "3"], store, "fake", "c1")
     assert kb.answer(["strategy"], store, "fake", "c1").index("# List 2") < kb.answer(["strategy"], store, "fake",

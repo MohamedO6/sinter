@@ -1,10 +1,10 @@
-from harness.briefing import INSTRUCTIONS, SCRATCH, machine, packages
+from harness.briefing import INSTRUCTIONS, SCRATCH, STRATEGY, WEB, kernel_tools, machine, packages
 
 
 def test_the_briefing_names_the_pinned_packages():
     assert "torch==" in packages("flux3_klein")
     assert packages("fake") == "not listed"
-    assert "{packages}" in INSTRUCTIONS and "{hosts}" in INSTRUCTIONS
+    assert "{packages}" in INSTRUCTIONS and "{web}" in INSTRUCTIONS and "{web}" in STRATEGY and "{hosts}" in WEB
 
 
 def test_the_briefing_says_what_this_machine_has_of_the_gpu_box():
@@ -30,6 +30,7 @@ def test_the_message_of_the_campaign_is_in_the_briefing():
     from harness.compare import Limits
 
     state = {"target": "fake", "gpu": "cpu", "sessions": 0, "streak": 0, "gpu_dollars": 0.0,
+             "quick_repeats": 3, "timed_passes": 3,
              "caps": {"max_failures_in_a_row": 3, "gpu_dollars": 1.0, "hours": 1.0}}
     assert "From the person" not in briefing(state, [], "", Limits(1.0, 2.0))
     page = briefing(state | {"message": "Try a CUDA graph first."}, [], "", Limits(1.0, 2.0))
@@ -51,6 +52,7 @@ def test_the_briefing_says_what_a_scratch_run_has():
     from harness.gpu import bench, held
 
     state = {"target": "fake", "gpu": "L40S", "sessions": 0, "streak": 0, "gpu_dollars": 0.0,
+             "quick_repeats": 3, "timed_passes": 3,
              "caps": {"max_failures_in_a_row": 3, "gpu_dollars": 1.0, "hours": 1.0}}
     page = briefing(state, [], "", Limits(1.0, 2.0))
     assert "`.harness/bin/scratch <script.py> [arguments]`" in page and "# Scratch runs" in page
@@ -88,17 +90,21 @@ def test_the_briefing_says_that_nobody_answers_and_invites_a_project():
     from harness.compare import Limits
 
     state = {"id": "c", "target": "fake", "gpu": "cpu", "sessions": 0, "streak": 0, "gpu_dollars": 0.0,
+             "quick_repeats": 3, "timed_passes": 3,
              "caps": {"max_failures_in_a_row": 3, "gpu_dollars": 1.0, "hours": 1.0}}
-    page = briefing(state, [], "", Limits(1.0, 2.0))
+    page = briefing(state, [], "", Limits(1.0, 2.0), session_s=70 * 60)  # the session's time, as the campaign has it
     assert page.index(ALONE) < page.index("# One session") < page.index("a step of a project")
     assert page.index("Opening it is your\nown decision") < page.index("The rules:\n")
     assert "This session ends after at most 70 minutes" in page and "When a test has given a verdict" not in page
-    assert "No person reads this session" in strategy_briefing(state, [], "", Limits(1.0, 2.0))
+    strategy = strategy_briefing(state, [], "", Limits(1.0, 2.0), session_s=20 * 60)
+    assert "No person reads this session" in strategy and "This session ends after at most 20 minutes" in strategy
 
 
 def test_the_briefing_names_the_kernel_tools():
     assert "nvidia-cutlass-dsl" in packages("flux3_klein") and "flash-attn-4" in packages("flux3_klein")
-    assert "kb show kernels/tools.md" in SCRATCH
+    said = " ".join(kernel_tools("flux3_klein").split())
+    assert "`flash-attn-4`" in said and "kb show kernels/tools.md" in said and "Blackwell" not in said
+    assert kernel_tools("fake") == "" and "{tools}" in SCRATCH  # a target without kernel tools gets no such rule
 
 
 def test_the_briefing_says_that_a_test_times_more_while_its_gain_is_undecided():
@@ -106,10 +112,13 @@ def test_the_briefing_says_that_a_test_times_more_while_its_gain_is_undecided():
     from harness.compare import Limits
 
     state = {"target": "fake", "gpu": "cpu", "sessions": 0, "streak": 0, "gpu_dollars": 0.0,
+             "quick_repeats": 3, "timed_passes": 3,
              "caps": {"max_failures_in_a_row": 3, "gpu_dollars": 1.0, "hours": 1.0}}
     page = " ".join(briefing(state, [], "", Limits(1.0, 2.0)).split())
     assert "While the gain is neither enough nor out of reach" in page and "z grows with each look (2.74, 3.08)" in page
     assert "against the same best as earlier tests of this campaign pools their runs with its own" in page
+    page = " ".join(briefing(state | {"quick_repeats": 2, "timed_passes": 1}, [], "", Limits(1.0, 2.0)).split())
+    assert "you name, 2 times" in page and "A test looks at the gain after 1 runs of every kind" in page
 
 
 def test_the_briefing_names_the_count_of_the_gpus_and_the_card_of_their_type():
@@ -117,6 +126,7 @@ def test_the_briefing_names_the_count_of_the_gpus_and_the_card_of_their_type():
     from harness.compare import Limits
 
     state = {"target": "fake", "gpu": "B200:8", "sessions": 0, "streak": 0, "gpu_dollars": 0.0,
+             "quick_repeats": 3, "timed_passes": 3,
              "caps": {"max_failures_in_a_row": 3, "gpu_dollars": 1.0, "hours": 1.0}}
     page = briefing(state, [], "", Limits(1.0, 2.0))
     assert "faster on 8 B200 GPUs," in page and "runs one Python script on 8 B200 GPUs," in page
@@ -148,6 +158,7 @@ def test_the_briefing_says_whether_gpu_runs_take_turns():
     from harness.compare import Limits
 
     state = {"target": "fake", "gpu": "H100", "sessions": 0, "streak": 0, "gpu_dollars": 0.0,
+             "quick_repeats": 3, "timed_passes": 3,
              "caps": {"max_failures_in_a_row": 3, "gpu_dollars": 1.0, "hours": 1.0}}
     own = " ".join(briefing(state, [], "", Limits(1.0, 2.0)).split())
     assert "also while another one runs, and each GPU run has one H100 GPU of its own." in own

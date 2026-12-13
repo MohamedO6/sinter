@@ -42,10 +42,13 @@ from harness.cases import Case
 from harness.checks import rule_b
 from harness.compare import Limits, within
 from harness.gpu import held
-from harness.gpu.arm import Arm
-from harness.gpu.evaluate import (DEFAULTS, Stored, difference, loop_check, original_key, read_ahead, run_case,
-                                  state_key, step_checks)
+from harness.gpu.arm import Arm, Status
+from harness.gpu.job import DEFAULTS, difference
+from harness import keys
 from harness.gpu.session import drop_modules
+from harness.gpu.steps import Stored, loop_check, step_checks
+from harness.gpu.timing import run_case
+from harness.gpu.weights import read_ahead
 from harness.gpu.worker import handle
 from harness.store import LocalStore
 
@@ -85,7 +88,7 @@ class InProcess:
     """One version of the code in this process, with the interface of an ``Arm``."""
 
     def __init__(self, name: str, code: Path):
-        self.name, self.code, self.status, self.error, self.ended = name, code, "ok", None, False
+        self.name, self.code, self.status, self.error, self.ended = name, code, Status.OK, None, False
         self.target, self.out = load_target(target(), option()), WORK / name
         self.out.mkdir(parents=True)
 
@@ -145,13 +148,13 @@ def limits() -> Limits:
 
 def original(case: Case) -> np.ndarray:
     """The original output of a practice case."""
-    return np.load(store().root / original_key(job()["originals"], case))
+    return np.load(store().root / keys.original(job()["originals"], case))
 
 
 def state(case: Case, index: int) -> np.ndarray:
     """The original's state before step ``index`` of a practice case. The index that equals the number of steps is
     the final state."""
-    return np.load(store().root / state_key(job()["originals"], case, index))
+    return np.load(store().root / keys.original_state(job()["originals"], case, index))
 
 
 def warm(arm, case: Case) -> float:

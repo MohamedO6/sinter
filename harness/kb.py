@@ -13,12 +13,12 @@
 
 import json
 import re
-import tempfile
 from pathlib import Path
 
-from harness import records, strategy as strategies
+from harness import keys, records
 from harness.profiler import comparison, read_test_profiles
 from harness.config import ROOT
+from harness.texts import handoff_text
 from harness.workload import DEFAULT
 
 PAGES = ROOT / "knowledge"
@@ -87,26 +87,26 @@ def row(record: dict) -> dict:
 
 
 def attempts(store, target: str, sql: str | None = None) -> str:
+    """The agent's query runs with no access to files and with the settings locked."""
     import duckdb
 
     rows = [row(record) for record in records.attempts(store, target)]
     if not rows:
         return "No attempts yet."
-    with tempfile.NamedTemporaryFile("w", suffix=".json") as file:
-        json.dump(rows, file)
-        file.flush()
-        connection = duckdb.connect()
-        connection.execute(f"create table attempts as select * from read_json_auto('{file.name}')")
-        try:
-            result = connection.execute(sql or LISTING)
-        except duckdb.Error as error:
-            return f"The query failed: {error}\nColumns: {', '.join(COLUMNS)}"
-        names = [item[0] for item in result.description]
-        return "\n".join(["\t".join(names)] + ["\t".join(str(value) for value in line) for line in result.fetchall()])
+    connection = duckdb.connect()
+    connection.execute("create table attempts as select unnest($rows, recursive := true)", {"rows": rows})
+    connection.execute("set enable_external_access = false")
+    connection.execute("set lock_configuration = true")
+    try:
+        result = connection.execute(sql or LISTING)
+    except duckdb.Error as error:
+        return f"The query failed: {error}\nColumns: {', '.join(COLUMNS)}"
+    names = [item[0] for item in result.description]
+    return "\n".join(["\t".join(names)] + ["\t".join(str(value) for value in line) for line in result.fetchall()])
 
 
 def diff(store, target: str, attempt: str) -> str:
-    key = f"attempts/{target}/{attempt}/change.diff"
+    key = keys.change(keys.attempt(target, attempt))
     return store.get(key).decode() if re.fullmatch(r"[\w-]+", attempt) and store.exists(key) else f"No attempt {attempt}."
 
 
@@ -115,9 +115,9 @@ def answer_of(store, target: str, test: str) -> str:
     its record."""
     if re.fullmatch(r"[\w-]+", test):
         for what in ("attempts", "checks"):
-            if store.exists(key := f"{what}/{target}/{test}/answer.txt"):
+            if store.exists(key := keys.answer(keys.run(what, target, test))):
                 return store.get(key).decode()
-        if store.exists(key := f"attempts/{target}/{test}/record.json"):
+        if store.exists(key := keys.record(keys.attempt(target, test))):
             return f"No answer is stored for {test}. Its record:\n{json.dumps(json.loads(store.get(key)), indent=1)}"
     return f"No test {test}."
 
@@ -126,23 +126,33 @@ def profile(store, target: str, test: str) -> str:
     """A test that gave a verdict is under attempts/, and a checkpoint under checks/."""
     if re.fullmatch(r"[\w-]+", test):
         for what in ("attempts", "checks"):
-            if text := comparison(read_test_profiles(store, f"{what}/{target}/{test}")):
+            if text := comparison(read_test_profiles(store, keys.run(what, target, test))):
                 return text
     return f"No profile of a test {test}."
 
 
 def strategy(store, campaign: str, number: str | None = None) -> str:
     """One list of directions, or all of them, oldest first."""
-    keys = sorted(store.keys(f"campaigns/{campaign}/strategy/") if campaign else [],
-                  key=lambda key: int(re.sub(r"\D", "", key.rsplit("/", 1)[1]) or 0))
+    stored = sorted(store.keys(keys.strategy(campaign)) if campaign else [],
+                    key=lambda key: int(re.sub(r"\D", "", key.rsplit("/", 1)[1]) or 0))
     if number is not None:
-        key = strategies.key(campaign, int(number)) if number.isdigit() else ""
-        return store.get(key).decode() if key in keys else f"No list {number}. Run `kb strategy`."
-    lists = [f"# List {key.rsplit('/', 1)[1].removesuffix('.md')}\n\n{store.get(key).decode().strip()}" for key in keys]
+        key = keys.strategy(campaign, int(number)) if number.isdigit() else ""
+        return store.get(key).decode() if key in stored else f"No list {number}. Run `kb strategy`."
+    lists = [f"# List {key.rsplit('/', 1)[1].removesuffix('.md')}\n\n{store.get(key).decode().strip()}"
+             for key in stored]
     return "\n\n".join(lists) or "No strategy session has stored a list yet."
 
 
-def answer(arguments: list[str], store, target: str, campaign: str = "") -> str:
+def handoffs(kept: list[dict], session: list[str]) -> str:
+    """Every handoff of a campaign, newest first, or the one of the session that ``session`` names."""
+    if session:
+        found = [entry for entry in kept if [str(entry["session"])] == session]
+        return handoff_text(found[0]) if found else f"No handoff of session {' '.join(session)}."
+    return "\n\n".join(map(handoff_text, reversed(kept))) or "No handoff yet."
+
+
+def answer(arguments: list[str], store, target: str, campaign: str = "", kept: list[dict] = ()) -> str:
+    """``kept`` holds the handoffs of the campaign."""
     match arguments:
         case ["index"]:
             return index()
@@ -160,4 +170,6 @@ def answer(arguments: list[str], store, target: str, campaign: str = "") -> str:
             return profile(store, target, test)
         case ["strategy", *number] if len(number) <= 1:
             return strategy(store, campaign, *number)
+        case ["handoffs", *session]:
+            return handoffs(list(kept), session)
     return __doc__

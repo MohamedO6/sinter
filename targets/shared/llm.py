@@ -38,7 +38,6 @@ import io
 import json
 import os
 import struct
-import sys
 import time
 from functools import cache
 from importlib import import_module
@@ -48,6 +47,7 @@ import numpy as np
 
 from harness.adapter import Target
 from harness.cases import Case
+from harness.errors import HarnessError
 
 WEIGHTS_ENV = "WEIGHTS_DIR"  # the folder that holds the weight folders
 PROMPT_SAMPLE = 256  # the prompt positions of a case, besides the last of each request, in its output
@@ -149,7 +149,6 @@ class LanguageModel(Target):
     rest_bytes_per_layer: int  # what a layer may hold at rest
     peak_bytes: int  # the peak of one output
 
-    stages = ("prefill", "decode")
     output = "output"
     kind = "one batch size with one prompt length and one number of new tokens"
     limits_text = ("For each position of the workload, the relative error of the hidden states that leave the last "
@@ -172,9 +171,9 @@ class LanguageModel(Target):
         except ValueError:
             chosen = ()
         if not chosen or chosen != tuple(range(chosen[0], chosen[-1] + 1)):
-            raise SystemExit(f"layers={value}: give consecutive layers as <first>-<last>, as a list, or all")
+            raise HarnessError(f"layers={value}: give consecutive layers as <first>-<last>, as a list, or all")
         if chosen[0] < 0 or chosen[-1] >= self.num_layers:
-            raise SystemExit(f"layers={value}: the model has layers 0 to {self.num_layers - 1}")
+            raise HarnessError(f"layers={value}: the model has layers 0 to {self.num_layers - 1}")
         return chosen
 
     @staticmethod
@@ -193,7 +192,6 @@ class LanguageModel(Target):
         return spec if self.layers == type(self).layers else spec | {"files": [*spec["files"], "*.safetensors"]}
 
     def load(self, code_dir: Path) -> None:
-        sys.path.insert(0, str(code_dir))
         import torch
 
         code, frozen = import_module(self.package), import_module(self.frozen)

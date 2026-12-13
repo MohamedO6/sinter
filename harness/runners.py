@@ -26,12 +26,14 @@ import tempfile
 import time
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Protocol
 
-from harness import machine, practice
+from harness import machine, practice, runtime
 from harness.adapter import TARGETS, load_target
 from harness.config import AWS_KEYS, MODAL_APP, ROOT, WEIGHTS_VOLUME, dollars_per_second, gpu_type, modal_name
+from harness.errors import ERROR_TAIL, LOG_TAIL, HarnessError
 from harness.gpu import scratch
-from harness.gpu.arm import unreadable, unreadable_message
+from harness.gpu.arm import machine_root, unreadable, unreadable_message
 from harness.gpu.place import latest, sync
 from harness.gpu.processes import SCRATCH_USER
 from harness.gpu.warm import WarmSession, end_abandoned, new_folder
@@ -47,22 +49,60 @@ class Run:
     log: str
 
 
+class Runner(Protocol):
+    """What the harness needs of a place where GPU runs and the agent's scripts run: ``LocalRunner``, ``ModalRunner``
+    and ``StoreReader``."""
+
+    warm: bool  # whether a script can run in a warm session of its campaign, which lasts between scripts
+    shared: bool  # whether the GPU runs take turns on the GPUs of one machine
+    store: str  # the store that the jobs write to
+    gpu: str  # the GPU name of the runs, or "cpu"
+
+    @property
+    def price(self) -> float:
+        """Dollars per second of a run."""
+
+    def run(self, jobs: list[dict], turn: machine.Turn = machine.Turn()) -> Run:
+        """Runs jobs of ``harness.gpu.evaluate``."""
+
+    def scratch(self, request: dict, turn: machine.Turn = machine.Turn()) -> tuple[dict, Run]:
+        """Runs a script of the agent (``harness.gpu.scratch``). Returns its result and the paid run."""
+
+    def python(self, script: str, files: dict[str, str], *arguments: str, timeout_s: int = 900,
+               gpu: bool = False) -> str:
+        """Runs a Python script with ``files`` next to it. Returns what it printed."""
+
+    def drop_scratch(self, campaign: str) -> None:
+        """Removes what the scripts of a campaign that has ended kept."""
+
+
+def make_runner(target: str | None, store: str, gpu: str | None = None, modal: bool = False) -> Runner:
+    """The runner of ``target``: on Modal with ``modal``, else on this machine."""
+    return ModalRunner(target, store, gpu) if modal else LocalRunner(store, target, gpu)
+
+
+def ask(question: str, yes: bool, refused: str) -> None:
+    """Asks the person at the terminal ``question``, to go on. ``yes`` skips the question. With no terminal to ask on,
+    or a no, the command stops; a no says ``refused``."""
+    if yes:
+        return
+    if not sys.stdin.isatty():
+        raise SystemExit(f"{question} No terminal to ask on: pass --yes.")
+    if input(f"{question} [y/N] ").strip().lower() not in ("y", "yes"):
+        raise SystemExit(refused)
+
+
 def confirm(gpu: str | None, yes: bool, more: str | None = None) -> None:
     """Says what a paid Modal run costs, on ``gpu`` or on a CPU when it is None, and asks the person at the terminal
-    to go on. ``yes`` skips the question. With no terminal to ask on, and no ``yes``, the command stops."""
+    to go on. ``yes`` skips the question."""
     if gpu is None:
         line = "Paid Modal run on a CPU"
     else:
         name, count = gpu_type(gpu)
         line = f"Paid Modal run on {count}x {name} at ${dollars_per_second(gpu) * 3600:.2f} per hour"
     line += f"; {more}." if more else "."
-    if yes:
-        return print(line, flush=True)
-    if not sys.stdin.isatty():
-        raise SystemExit(f"{line} No terminal to ask on: pass --yes to start it.")
-    print(line)
-    if input("Continue? [y/N] ").strip().lower() not in ("y", "yes"):
-        raise SystemExit("Nothing was started.")
+    print(line, flush=True)
+    ask("Continue?", yes, "Nothing was started.")
 
 
 def scratch_volume(campaign: str) -> str:
@@ -84,12 +124,13 @@ def practice_volume(originals: str) -> str:
 
 
 PRACTICE_KEYS = "keys.json"  # in the practice volume: the keys that it holds, written after them
-
-# Downloads the weight files: the repository, the file patterns as JSON, the folder, and the revision or "".
-DOWNLOAD = ("from huggingface_hub import snapshot_download; import sys, json; "
-            "print(snapshot_download(sys.argv[1], allow_patterns=json.loads(sys.argv[2]), local_dir=sys.argv[3], "
-            "revision=sys.argv[4] or None))")
-
+WEIGHTS_WAIT_S = 900  # how long a download waits for the weights volume to show the files that it wrote
+VOLUME_POLL_S = 10  # between two looks at the weights volume
+# How long past its time limit the harness waits for a sandbox of GPU runs to end. The limit of the sandbox counts from
+# its start, which can come long after it was asked for.
+START_WAIT_S = 1800
+# The time of a script's sandbox past the script's own limit, to unpack its code and restore and save the home.
+SCRIPT_GRACE_S = 600
 
 # The folder of the campaign's scripts, with their home folder and the code that they run from (``kept`` of
 # ``harness.gpu.scratch``), is on the sandbox's own disk, and the volume keeps it as one archive. Tools such as ninja
@@ -110,61 +151,6 @@ def filled(arguments: tuple[str, ...], weights: str, job: str) -> list[str]:
     """The arguments of a script of ``python``, with the folders of the runner in place of ``{weights}`` and
     ``{job}``."""
     return [argument.replace("{weights}", weights).replace("{job}", job) for argument in arguments]
-
-
-def runtime(target: str) -> dict:
-    return json.loads((TARGETS / target / "runtime.json").read_text())
-
-
-# Fails the image build when installing the kernel tools changed the version of any package that was there before.
-SAME_PACKAGES = ("import sys; before, after = (set(open(name).read().split()) for name in sys.argv[1:]); "
-                 "sys.exit(f'the kernel tools changed {sorted(before - after)}' if before - after else 0)")
-
-
-DISTRO = "debian12"  # the system of the Modal image (debian_slim), as NVIDIA's package repositories name it
-
-
-def for_distro(commands: list[str], distro: str) -> list[str]:
-    """The commands of the kernel tools for one system: ``{distro}`` becomes its name in NVIDIA's package
-    repositories, such as debian12 or ubuntu2204."""
-    return [command.replace("{distro}", distro) for command in commands]
-
-
-def tool_commands(tools: dict, folder: str = "/opt", cuda_home: str = "/usr/local/cuda",
-                  distro: str = DISTRO) -> list[str]:
-    """The commands that install the kernel tools of a runtime next to its pinned packages, with the lists of
-    packages in ``folder``.
-
-    Every package that is installed already is a constraint, so pip installs only packages that are new. The CUDA
-    toolkit of the pip wheels (``nvidia/<cuda>``, for example ``nvidia/cu13``) becomes ``cuda_home``, where
-    ``torch.utils.cpp_extension`` looks for ``nvcc`` and the headers, and ``libcudart.so`` links to the CUDA runtime
-    that it holds, of any major version. The runtime's own ``commands`` run last, for tools that pip does not have,
-    for the system ``distro`` (``for_distro``).
-    """
-    packages = " ".join(shlex.quote(package) for package in tools["pip"])
-    cuda = f"$(python -c 'import nvidia, os; print(os.path.join(nvidia.__path__[0], \"{tools['cuda']}\"))')"
-    pinned, made = shlex.quote(f"{folder}/pinned.txt"), shlex.quote(f"{folder}/tools.txt")
-    home = shlex.quote(cuda_home)
-    return [f"pip freeze --all > {pinned}",
-            f"pip install --no-cache-dir -c {pinned} {packages}",
-            f"pip freeze --all > {made}",
-            f"python -c {shlex.quote(SAME_PACKAGES)} {pinned} {made}",
-            f"ln -s {cuda} {home}",
-            f"ln -s lib {home}/lib64 && "
-            f"ln -s \"$(cd {home}/lib && ls libcudart.so.* | head -1)\" {home}/lib/libcudart.so",
-            *for_distro(tools.get("commands", []), distro)]
-
-
-def gpu_image(target: str):
-    """The image of the GPU box of a target: its pinned packages, and its kernel tools in layers on top."""
-    import modal
-
-    settings = runtime(target)
-    image = modal.Image.debian_slim(python_version=settings["python"]).pip_install(
-        *settings["pip"], extra_index_url=settings.get("extra_index_url"))
-    if tools := settings.get("kernel_tools"):  # layers on top, so the layer of the pinned packages stays as it is
-        image = image.apt_install(*tools["apt"]).run_commands(*tool_commands(tools))
-    return image
 
 
 class LocalRunner:
@@ -191,16 +177,16 @@ class LocalRunner:
         atexit.register(self.close)
         end_abandoned()  # those of a harness that was killed, which hold GPU memory
         self.interpreter, self.gpu, self.weights = Path(sys.executable), "cpu", None
-        if target and (TARGETS / target / "runtime.json").exists():
+        if target and runtime.exists(target):
             from harness.install import gpu_python
 
             if not (python := gpu_python(target)):
-                raise SystemExit(f"This machine has no GPU Python for {target}. Run: sinter setup --target {target}")
+                raise HarnessError(f"This machine has no GPU Python for {target}. Run: sinter setup --target {target}")
             if not (found := machine.gpu_name()):
-                raise SystemExit("This machine has no NVIDIA GPU that nvidia-smi lists.")
+                raise HarnessError("This machine has no NVIDIA GPU that nvidia-smi lists.")
             self.interpreter, self.gpu, self.weights = python, found, machine.weights_dir()
         if gpu and gpu != self.gpu:
-            raise SystemExit(f"The run is for {gpu}, and this machine has {self.gpu}. --gpu picks a Modal GPU, with "
+            raise HarnessError(f"The run is for {gpu}, and this machine has {self.gpu}. --gpu picks a Modal GPU, with "
                              "--modal; CUDA_VISIBLE_DEVICES limits the GPUs of this machine.")
 
     @property
@@ -209,9 +195,9 @@ class LocalRunner:
         return 0.0 if self.weights else dollars_per_second(self.gpu)
 
     def check_readable(self, paths: list) -> None:
-        """Ends the harness when the user of the code under test cannot read the GPU Python or ``paths``."""
+        """Raises a HarnessError when the user of the code under test cannot read the GPU Python or ``paths``."""
         if path := unreadable(paths, str(self.interpreter)):
-            raise SystemExit(unreadable_message(path))
+            raise HarnessError(unreadable_message(path))
 
     def stage(self, folder: Path, target: str, arms: list[str]) -> dict[str, str]:
         """Puts the harness in ``folder/harness`` and a copy of each arm's code in ``folder/code/<n>``. Returns the
@@ -278,7 +264,7 @@ class LocalRunner:
                                    *filled(arguments, str(self.weights or ""), job)],
                                   capture_output=True, text=True, timeout=timeout_s, env=env)
         if done.returncode:
-            raise RuntimeError(done.stderr[-3000:])
+            raise RuntimeError(done.stderr[-LOG_TAIL:])
         return done.stdout
 
     def home(self, campaign: str) -> Path:
@@ -314,8 +300,8 @@ class LocalRunner:
             except (IndexError, ValueError):
                 if timed_out:
                     return {"harness_error": f"the script reached the runner's time limit of {self.timeout_s} s "
-                                             f"and was stopped: {printed[-2000:]}"}
-                return {"harness_error": f"the script runner printed no result: {printed[-2000:]}"}
+                                             f"and was stopped: {printed[-ERROR_TAIL:]}"}
+                return {"harness_error": f"the script runner printed no result: {printed[-ERROR_TAIL:]}"}
 
     def practice(self, request: dict, folder: Path) -> dict:
         """``practice``, a copy in ``folder`` of the stored originals of the practice cases, when there are any."""
@@ -362,7 +348,7 @@ class LocalRunner:
 
     def own(self, folders: list[Path]) -> None:
         """As root, makes the user of the scripts the owner of ``folders``."""
-        if os.geteuid() == 0:
+        if machine_root():
             for folder in folders:
                 scratch.own(folder, SCRATCH_USER)
 
@@ -389,6 +375,30 @@ class LocalRunner:
         shutil.rmtree(self.home(campaign).parent, ignore_errors=True)
 
 
+class StoreReader:
+    """The runner of a command that runs nothing and only reads the store. It works on a machine without the GPUs of
+    ``gpu``."""
+
+    warm = shared = False
+    price = 0.0
+
+    def __init__(self, store: str, gpu: str):
+        self.store, self.gpu = store, gpu
+
+    def run(self, jobs: list[dict], turn: machine.Turn = machine.Turn()) -> Run:
+        raise HarnessError("This command only reads the store and runs no job.")
+
+    def scratch(self, request: dict, turn: machine.Turn = machine.Turn()) -> tuple[dict, Run]:
+        raise HarnessError("This command only reads the store and runs no script.")
+
+    def python(self, script: str, files: dict[str, str], *arguments: str, timeout_s: int = 900,
+               gpu: bool = False) -> str:
+        raise HarnessError("This command only reads the store and runs no script.")
+
+    def drop_scratch(self, campaign: str) -> None:
+        raise HarnessError("This command only reads the store and removes nothing.")
+
+
 def tar_bytes(folder: Path, keep=lambda path: True) -> bytes:
     buffer = io.BytesIO()
     with tarfile.open(fileobj=buffer, mode="w") as tar:
@@ -413,7 +423,7 @@ class ModalRunner:
 
     def __init__(self, target: str, store: str, gpu: str | None = None, timeout_s: int = 1800):
         self.target, self.store, self.timeout_s = target, store, timeout_s
-        self.gpu = gpu or runtime(target)["gpu"]
+        self.gpu = gpu or runtime.read(target)["gpu"]
         self.practiced = set()  # the practice volumes that this runner has found complete
 
     @property
@@ -421,7 +431,26 @@ class ModalRunner:
         return dollars_per_second(self.gpu)
 
     def image(self):
-        return gpu_image(self.target)
+        return runtime.gpu_image(self.target)
+
+    def sandbox(self, *command: str, timeout: int, gpu: bool = False, weights: bool = False, store_keys: bool = False,
+                volumes: dict | None = None, **settings):
+        """A Modal sandbox in the app of the harness with the target's image, which runs ``command`` when given.
+        ``gpu``: the runner's GPU and the target's CPU request; without one, Modal promises a sandbox an eighth of a
+        core, and loading and the harness's own work slow down when the host is busy. ``weights``: the weights volume
+        read-only at /weights, before ``volumes``. ``store_keys``: the store's keys as a secret. ``settings`` go to
+        ``modal.Sandbox.create``."""
+        import modal
+
+        if weights:
+            volumes = {"/weights": modal.Volume.from_name(modal_name(WEIGHTS_VOLUME)).read_only()} | (volumes or {})
+        if volumes is not None:
+            settings["volumes"] = volumes
+        if gpu:
+            settings |= {"gpu": self.gpu, "cpu": runtime.read(self.target).get("cpu")}
+        if store_keys:
+            settings["secrets"] = [modal.Secret.from_dict({key: os.environ[key] for key in AWS_KEYS})]
+        return modal.Sandbox.create(*command, app=modal_app(), image=self.image(), timeout=timeout, **settings)
 
     def download_weights(self, option: str = "") -> None:
         """Puts the weight files of the target on the weights volume. It runs on a CPU.
@@ -431,14 +460,14 @@ class ModalRunner:
         when it is set, for a gated repository. The target's options can ask for other files (``Target.weights``)."""
         import modal
 
-        weights = load_target(self.target, option).weights(runtime(self.target)["weights"])
+        weights = load_target(self.target, option).weights(runtime.read(self.target)["weights"])
         token = {"HF_TOKEN": os.environ["HF_TOKEN"]} if os.environ.get("HF_TOKEN") else {}
         volume = modal.Volume.from_name(modal_name(WEIGHTS_VOLUME), create_if_missing=True)
-        sandbox = modal.Sandbox.create(app=modal_app(), image=self.image(), timeout=3600, volumes={"/weights": volume},
-                                       secrets=[modal.Secret.from_dict(token)] if token else [])
+        sandbox = self.sandbox(timeout=3600, volumes={"/weights": volume},
+                               secrets=[modal.Secret.from_dict(token)] if token else [])
         try:
             process = sandbox.exec("bash", "-c", 'python -c "$0" "$@" 2>&1 | tail -5 && sync /weights && du -sh "$3"',
-                                   DOWNLOAD, weights["repo"], json.dumps(weights["files"]),
+                                   runtime.DOWNLOAD, weights["repo"], json.dumps(weights["files"]),
                                    f"/weights/{weights['folder']}", weights.get("revision", ""))
             print("".join(process.stdout))
             process.wait()
@@ -449,12 +478,13 @@ class ModalRunner:
         # The weights volume is of Modal's first version, which commits what a sandbox wrote after the sandbox ends.
         wanted = {f"{weights['folder']}/{line.rsplit(' ', 1)[0]}": int(line.rsplit(" ", 1)[1])
                   for line in made.splitlines()}
-        for _ in range(90):
+        for _ in range(WEIGHTS_WAIT_S // VOLUME_POLL_S):
             shown = {entry.path: entry.size for entry in volume.listdir(weights["folder"], recursive=True)}
             if not (missing := [path for path, size in wanted.items() if shown.get(path) != size]):
                 return
-            time.sleep(10)
-        raise SystemExit(f"after 15 minutes the weights volume still lacks {len(missing)} files, such as {missing[0]}")
+            time.sleep(VOLUME_POLL_S)
+        raise HarnessError(f"after {WEIGHTS_WAIT_S // 60} minutes the weights volume still lacks {len(missing)} files, "
+                           f"such as {missing[0]}")
 
     def python(self, script: str, files: dict[str, str], *arguments: str, timeout_s: int = 900,
                gpu: bool = False) -> str:
@@ -464,12 +494,7 @@ class ModalRunner:
         ``files`` are written to /job/ first, so that their text is in no log. A name may hold folders. In
         ``arguments``, ``{weights}`` and ``{job}`` stand for the folders of the weights and of the files.
         """
-        import modal
-
-        on_gpu = {"gpu": self.gpu, "cpu": runtime(self.target).get("cpu")} if gpu else {}
-        sandbox = modal.Sandbox.create(
-            app=modal_app(), image=self.image(), timeout=timeout_s,
-            volumes={"/weights": modal.Volume.from_name(modal_name(WEIGHTS_VOLUME)).read_only()}, **on_gpu)
+        sandbox = self.sandbox(timeout=timeout_s, gpu=gpu, weights=True)
         try:
             sandbox.filesystem.make_directory("/job")
             for name, text in ({"script.py": script} | files).items():
@@ -477,7 +502,7 @@ class ModalRunner:
             process = sandbox.exec("python", "/job/script.py", *filled(arguments, "/weights", "/job"))
             printed = process.stdout.read()
             if process.wait():
-                raise RuntimeError(process.stderr.read()[-3000:])
+                raise RuntimeError(process.stderr.read()[-LOG_TAIL:])
             return printed
         finally:
             sandbox.terminate()
@@ -485,8 +510,6 @@ class ModalRunner:
     def run(self, jobs: list[dict], turn: machine.Turn = machine.Turn()) -> Run:
         """Runs the jobs in one sandbox. The sandbox ends when the jobs end, also when this machine is offline. It
         waits for no other run, so ``turn`` has no use."""
-        import modal
-
         folders = sorted({folder for job in jobs for folder in job["arms"].values()})
         remote = {folder: f"/job/code/{index}" for index, folder in enumerate(folders)}
         jobs = [job | {"store": self.store, "arms": {name: remote[folder] for name, folder in job["arms"].items()}}
@@ -495,16 +518,9 @@ class ModalRunner:
                  "tar -xf /job/harness.tar -C /job/harness"]
         steps += [f"mkdir -p {path} && tar -xf {path}.tar -C {path}" for path in remote.values()]
         steps += ["cd /job/harness", "python -m harness.gpu.evaluate /job/jobs.json 2>&1"]
-        app = modal_app()
-        secret = modal.Secret.from_dict({key: os.environ[key] for key in AWS_KEYS})
-        volume = modal.Volume.from_name(modal_name(WEIGHTS_VOLUME)).read_only()
         start = time.time()
-        # Without a CPU request, Modal promises a sandbox an eighth of a core, and loading and the harness's own work
-        # slow down when the host is busy.
-        sandbox = modal.Sandbox.create("bash", "-c", " && ".join(steps), app=app, image=self.image(), gpu=self.gpu,
-                                       cpu=runtime(self.target).get("cpu"),
-                                       volumes={"/weights": volume}, secrets=[secret], timeout=self.timeout_s,
-                                       env={"WEIGHTS_DIR": "/weights"})
+        sandbox = self.sandbox("bash", "-c", " && ".join(steps), timeout=self.timeout_s, gpu=True, weights=True,
+                               store_keys=True, env={"WEIGHTS_DIR": "/weights"})
         log = ""
         try:
             files = sandbox.filesystem
@@ -514,8 +530,7 @@ class ModalRunner:
                 files.write_bytes(tar_bytes(Path(folder)), f"{path}.tar")
             files.write_text(json.dumps(jobs), "/job/jobs.json")
             files.write_text("", "/job/ready")
-            # The limit of the sandbox counts from its start, which can come long after it was asked for.
-            while time.time() - start < self.timeout_s + 1800:
+            while time.time() - start < self.timeout_s + START_WAIT_S:
                 try:  # a lost connection is not the end of the run: the results go to the store
                     if (code := sandbox.poll()) is not None:
                         log = sandbox.stdout.read()
@@ -596,14 +611,10 @@ class ModalRunner:
     def fill_practice(self, volume, originals: str, wanted: list[str]) -> None:
         """Copies the practice keys from the store to the volume, in a CPU sandbox with the store's keys. The
         scratch sandbox, which runs the agent's script, never gets them."""
-        import modal
-
         command = (f"mkdir -p /job/harness && tar -xf /job/harness.tar -C /job/harness && cd /job/harness && "
                    f"python -m harness.practice {shlex.quote(self.store)} {self.target} {shlex.quote(originals)} "
                    f"/practice && cp /job/{PRACTICE_KEYS} /practice/{PRACTICE_KEYS} && sync /practice")
-        secret = modal.Secret.from_dict({key: os.environ[key] for key in AWS_KEYS})
-        sandbox = modal.Sandbox.create(app=modal_app(), image=self.image(),
-                                       timeout=1800, volumes={"/practice": volume}, secrets=[secret])
+        sandbox = self.sandbox(timeout=1800, volumes={"/practice": volume}, store_keys=True)
         try:
             sandbox.filesystem.make_directory("/job")
             sandbox.filesystem.write_bytes(harness_tar(self.target), "/job/harness.tar")
@@ -611,7 +622,7 @@ class ModalRunner:
             process = sandbox.exec("bash", "-c", command)
             process.stdout.read()
             if process.wait():
-                raise RuntimeError(f"could not copy the practice originals: {process.stderr.read()[-2000:]}")
+                raise RuntimeError(f"could not copy the practice originals: {process.stderr.read()[-ERROR_TAIL:]}")
         finally:
             sandbox.terminate()
 
@@ -621,12 +632,10 @@ class ModalRunner:
         import modal
 
         kept = modal.Volume.from_name(scratch_volume(campaign), create_if_missing=True, version=2)
-        volumes = {"/weights": modal.Volume.from_name(modal_name(WEIGHTS_VOLUME)).read_only(), "/scratch/kept": kept}
-        volumes |= {"/practice": volume.read_only()} if volume is not None else {}
-        box = modal.Sandbox.create(app=modal_app(), image=self.image(),
-                                   gpu=self.gpu, cpu=runtime(self.target).get("cpu"), timeout=3600,
-                                   idle_timeout=60,  # in case the harness is gone
-                                   volumes=volumes, env={"WEIGHTS_DIR": "/weights"}, block_network=True)
+        volumes = {"/scratch/kept": kept} | ({"/practice": volume.read_only()} if volume is not None else {})
+        box = self.sandbox(timeout=3600, gpu=True, weights=True, volumes=volumes,
+                           idle_timeout=60,  # in case the harness is gone
+                           env={"WEIGHTS_DIR": "/weights"}, block_network=True)
         box.filesystem.make_directory("/scratch/run")
         box.filesystem.write_bytes(harness_tar(self.target), "/scratch/harness.tar")
         return box
@@ -642,9 +651,9 @@ class ModalRunner:
         box.filesystem.write_text(json.dumps(remote), f"{path}/request.json")
         process = box.exec("bash", "-c", " && ".join([*unpack, RESTORE_HOME]) + " && cd /scratch/harness && "
                            f"python -m harness.gpu.scratch {path}/request.json; {SAVE_HOME}",
-                           timeout=int(request["seconds"]) + 600)
+                           timeout=int(request["seconds"]) + SCRIPT_GRACE_S)
         lines = process.stdout.read().strip().splitlines()
         process.wait()
         if not lines:
-            raise RuntimeError(f"the script runner printed nothing: {process.stderr.read()[-2000:]}")
+            raise RuntimeError(f"the script runner printed nothing: {process.stderr.read()[-ERROR_TAIL:]}")
         return json.loads(lines[-1])

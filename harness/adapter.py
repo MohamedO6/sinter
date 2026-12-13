@@ -16,6 +16,7 @@ keys and limits. A run with options has originals and limits of its own (``harne
 """
 
 import importlib
+import sys
 import time
 from pathlib import Path
 
@@ -23,13 +24,12 @@ import numpy as np
 
 from harness.cases import Case
 from harness.compare import difference, png
+from harness.errors import HarnessError
 
 TARGETS = Path(__file__).resolve().parent.parent / "targets"
 
 
 class Target:
-    name: str
-    stages: tuple[str, ...] = ()  # the named stages that stage_seconds reports
     # The words of the target in the text that the agent reads. The defaults are those of an image model.
     output = "image"  # one output of generate; the text puts no "a" or "an" before it
     kind = "one image size with one prompt length"  # what the cases of one kind share
@@ -53,7 +53,8 @@ class Target:
         return spec
 
     def load(self, code_dir: Path) -> None:
-        """Loads the weights with the inference code in ``code_dir``."""
+        """Loads the weights with the inference code in ``code_dir``, whose import paths (``import_paths``) the
+        harness has put first on ``sys.path`` (``load_code``)."""
         raise NotImplementedError
 
     def import_paths(self, code_dir: Path) -> list[Path]:
@@ -153,6 +154,12 @@ def load_target(name: str, option: str = "") -> Target:
     return target
 
 
+def load_code(target: Target, code_dir: Path) -> None:
+    """Loads ``target`` with the code in ``code_dir``, with the import paths of the code first on ``sys.path``."""
+    sys.path[:0] = [str(path) for path in target.import_paths(code_dir)]
+    target.load(code_dir)
+
+
 def option_text(name: str, given: list[str]) -> str:
     """The options of a run as one text, from ``name=value`` items: each value in its canonical form, the options
     that differ from their default sorted by name and joined with "&". Empty for the default run."""
@@ -162,7 +169,7 @@ def option_text(name: str, given: list[str]) -> str:
         key, _, value = item.partition("=")
         if key not in target.options:
             known = ", ".join(target.options) or "none"
-            raise SystemExit(f"{name} has no option {key!r}. Its options: {known}.")
+            raise HarnessError(f"{name} has no option {key!r}. Its options: {known}.")
         chosen[key] = target.canonical(key, value)
     return "&".join(f"{key}={value}" for key, value in sorted(chosen.items())
                     if value != target.canonical(key, target.options[key]))

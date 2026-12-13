@@ -7,7 +7,7 @@ from pathlib import Path
 
 import numpy as np
 
-from harness.adapter import TARGETS, load_target, starting_code
+from harness.adapter import TARGETS, load_code, load_target, starting_code
 from harness.workload import practice_cases
 from harness.briefing import briefing
 from harness.calibration import report, run, table
@@ -30,13 +30,13 @@ CAPS = {"gpu_dollars": 10.0, "agent_dollars": 10.0, "hours": 1.0, "max_failures_
 AGENT = '''
 import json, pathlib, subprocess, sys
 if "--resume" in sys.argv:
-    print("{{}}")
+    print('{{"type": "result"}}')
     raise SystemExit
 source = pathlib.Path("fakellm.py")
 for old, new in {edits!r}:
     source.write_text(source.read_text().replace(old, new))
 tested = subprocess.run([".harness/bin/test", "2", {subject!r}], capture_output=True, text=True).stdout
-print(json.dumps({{"total_cost_usd": 0.25, "tested": tested}}))
+print(json.dumps({{"type": "result", "total_cost_usd": 0.25, "tested": tested}}))
 '''
 
 
@@ -60,7 +60,7 @@ def edited(tmp_path: Path, name: str, *edits: tuple[str, str]) -> Path:
 
 def test_the_output_is_float_scores_and_the_chain_of_its_layers():
     target = load_target("fake_llm")
-    target.load(starting_code("fake_llm"))
+    load_code(target, starting_code("fake_llm"))
     for case in practice_cases("fake_llm"):
         made = target.generate(case)
         assert made.dtype == np.float32 and made.shape == (case.params["batch"], case.params["new_tokens"], 64)
@@ -74,6 +74,7 @@ def test_the_output_is_float_scores_and_the_chain_of_its_layers():
 
 def test_the_text_for_the_agent_has_no_words_of_an_image():
     state = {"id": "c", "target": "fake_llm", "gpu": "cpu", "sessions": 0, "streak": 0, "gpu_dollars": 0.0,
+             "quick_repeats": 3, "timed_passes": 3,
              "baseline_s": 0.1, "best_s": 0.1, "kept": 0,
              "caps": {"max_failures_in_a_row": 3, "gpu_dollars": 1.0, "hours": 1.0}}
     page = briefing(state, [], "", limits("fake_llm", "cpu")).split("# Knowledge base pages")[0]

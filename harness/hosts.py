@@ -5,7 +5,7 @@
 
 The CPU sandbox runs the image of the target's GPU box, without the GPU. On every host an evaluation runs where the
 runner puts it: on the host itself, or with ``--modal`` in a fresh Modal GPU sandbox. The CPU sandbox has no GPU, so
-there a target with a GPU runtime runs on Modal. A new host is one more function in ``HOSTS``.
+there a target with a GPU runtime runs on Modal. A new host is one more ``Host`` in ``HOSTS``.
 
 In the CPU sandbox the harness runs as root and holds the keys. The agent runs as the user ``agent``, which owns only
 its workspace. ``harness/agent.py`` makes that separation.
@@ -15,11 +15,13 @@ import os
 import re
 import shlex
 import tomllib
+from dataclasses import dataclass
+from typing import Callable
 
-from harness.adapter import TARGETS
+from harness import runtime
 from harness.config import AWS_KEYS, MODAL_APP, MODAL_PREFIX, ROOT, modal_name
 from harness.gpu.arm import CUDA_BIN
-from harness.runners import gpu_image, modal_app, tar_bytes
+from harness.runners import modal_app, tar_bytes
 
 CLAUDE_CODE = "2.1.310"  # the flags in harness/backends/claude.py are those of this version
 LOGIN_SECRET = "claude-code"  # the Modal secret that holds CLAUDE_CODE_OAUTH_TOKEN
@@ -27,8 +29,7 @@ AGENT_USER = "agent"
 MAX_SANDBOX_S = 24 * 3600  # Modal ends a sandbox after this long
 # What the harness in the sandbox needs from this machine's environment: the store's keys, the Modal token and prefix.
 # The store itself comes as --store.
-PASSED = (*AWS_KEYS, "MODAL_TOKEN_ID", "MODAL_TOKEN_SECRET", MODAL_PREFIX, "HARNESS_QUICK_REPEATS",
-          "HARNESS_TIMED_PASSES")
+PASSED = (*AWS_KEYS, "MODAL_TOKEN_ID", "MODAL_TOKEN_SECRET", MODAL_PREFIX)
 UPLOADED = ("harness", "targets", "knowledge")
 VENV = "/opt/harness-python"  # the harness's own Python; plain `python` is the one of the image
 PATH = f"{CUDA_BIN}:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"  # with the CUDA tools of the image
@@ -54,7 +55,7 @@ def image(target: str):
     import modal
 
     packages = harness_packages()
-    base = gpu_image(target) if (TARGETS / target / "runtime.json").exists() else \
+    base = runtime.gpu_image(target) if runtime.exists(target) else \
         modal.Image.debian_slim(python_version="3.12")
     return (base.apt_install("git", "nodejs", "npm", "bubblewrap", "socat", "ripgrep")
             .run_commands(f"python -m venv {VENV}", f"{VENV}/bin/pip install --no-cache-dir {shlex.join(packages)}",
@@ -108,4 +109,27 @@ def stop(campaign_id: str) -> bool:
     return True
 
 
-HOSTS = {"laptop": None, "modal-cpu": modal_cpu}  # the laptop needs no start: the command itself is the loop
+@dataclass(frozen=True)
+class Host:
+    """A place where the campaign loop and the agent run, by the name that the command line and the state use.
+
+    ``start`` starts the Modal sandbox that continues a campaign from the store, as ``modal_cpu`` does; None for this
+    machine, where the command itself is the loop. ``without_gpu``: the host runs the image of the target's GPU box
+    without the GPU, so that a target with a GPU runtime runs its GPU runs on Modal."""
+
+    name: str
+    start: Callable[[str, list[str], float, str], str] | None = None
+    without_gpu: bool = False
+
+    @property
+    def sandbox(self) -> bool:
+        """Whether the loop runs in a Modal sandbox, which ``find`` finds and ``stop`` ends. Its clock is UTC."""
+        return self.start is not None
+
+
+HOSTS = {host.name: host for host in (Host("laptop"), Host("modal-cpu", modal_cpu, without_gpu=True))}
+
+
+def of(state: dict) -> Host:
+    """The host of a campaign. A state with no host is of this machine."""
+    return HOSTS[state.get("host", "laptop")]
