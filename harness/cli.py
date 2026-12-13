@@ -27,7 +27,7 @@ from harness.evaluation import (alternated, evaluation_job, limits, limits_file,
 from harness.profiler import (kinds_table, load_profile_job, load_summary, profile_job, read_profile, read_profiles,
                               summary)
 from harness.records import attempts, load_state, new_id
-from harness.runners import ModalRunner, Run, Runner, StoreReader, confirm, make_runner
+from harness.runners import ModalRunner, Run, Runner, StoreReader, ask, confirm, make_runner
 from harness.store import open_store
 from harness.verdict import decide, hidden_report, kind_table
 from harness.workload import DEFAULT, check
@@ -311,7 +311,7 @@ def cleanup_command(args) -> None:
         return print("No Modal volume of the harness is left to delete.")
     for name, why in found.items():
         print(f"{name}: {why}")
-    cleanup.ask("Delete the volumes above?", args.yes)
+    ask("Delete the volumes above?", args.yes, "Nothing was deleted.")
     cleanup.remove(list(found))
     print("The volumes are deleted.")
 

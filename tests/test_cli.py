@@ -225,9 +225,9 @@ def test_a_paid_run_starts_on_yes_or_with_yes_and_stops_with_no_terminal(tmp_pat
     with pytest.raises(Started):
         main(command)
     monkeypatch.setattr("sys.stdin", io.StringIO())  # no terminal, as in a script
-    with pytest.raises(SystemExit, match=r"Paid Modal run on 1x H100 at \$3.95 per hour. No terminal to ask on: "
-                                         r"pass --yes to start it."):
+    with pytest.raises(SystemExit, match=r"Continue\? No terminal to ask on: pass --yes."):
         main(command)
+    assert capsys.readouterr().out.endswith("Paid Modal run on 1x H100 at $3.95 per hour.\n")
     with pytest.raises(Started):
         main([*command, "-y"])
     assert capsys.readouterr().out.endswith("Paid Modal run on 1x H100 at $3.95 per hour.\n")
@@ -244,8 +244,9 @@ def test_a_target_script_asks_before_its_paid_modal_run(script, arguments, capsy
     monkeypatch.setattr("sys.stdin", io.StringIO())
     command = [script, "--modal", "--gpu", "L40S", *arguments]
     monkeypatch.setattr("sys.argv", command)
-    with pytest.raises(SystemExit, match=r"1x L40S at \$1.95 per hour. No terminal to ask on: pass --yes"):
+    with pytest.raises(SystemExit, match=r"Continue\? No terminal to ask on: pass --yes"):
         runpy.run_path(str(TARGETS / script), run_name="__main__")
+    assert "1x L40S at $1.95 per hour." in capsys.readouterr().out
     monkeypatch.setattr("sys.argv", [*command, "--yes"])
     with pytest.raises(Started):
         runpy.run_path(str(TARGETS / script), run_name="__main__")
@@ -261,11 +262,12 @@ def test_each_command_shows_only_the_flags_it_reads(capsys):
     assert "--store" in out and "--gpu" not in out and "--modal" not in out
 
 
-def test_smoke_in_a_modal_sandbox_asks_first(monkeypatch):
+def test_smoke_in_a_modal_sandbox_asks_first(monkeypatch, capsys):
     monkeypatch.setattr("harness.smoke.run", lambda *arguments: pytest.fail("the smoke check started"))
     monkeypatch.setattr("sys.stdin", io.StringIO())
-    with pytest.raises(SystemExit, match="Paid Modal run on a CPU; the loop and the agent run in it. No terminal"):
+    with pytest.raises(SystemExit, match="Continue\\? No terminal to ask on"):
         main(["smoke", "--host", "modal-cpu"])
+    assert "Paid Modal run on a CPU; the loop and the agent run in it." in capsys.readouterr().out
 
 
 def test_smoke_with_projects_asks_for_a_strategy_session_and_a_project_step(monkeypatch, capsys):

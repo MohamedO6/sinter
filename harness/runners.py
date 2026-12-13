@@ -81,22 +81,28 @@ def make_runner(target: str | None, store: str, gpu: str | None = None, modal: b
     return ModalRunner(target, store, gpu) if modal else LocalRunner(store, target, gpu)
 
 
+def ask(question: str, yes: bool, refused: str) -> None:
+    """Asks the person at the terminal ``question``, to go on. ``yes`` skips the question. With no terminal to ask on,
+    or a no, the command stops; a no says ``refused``."""
+    if yes:
+        return
+    if not sys.stdin.isatty():
+        raise SystemExit(f"{question} No terminal to ask on: pass --yes.")
+    if input(f"{question} [y/N] ").strip().lower() not in ("y", "yes"):
+        raise SystemExit(refused)
+
+
 def confirm(gpu: str | None, yes: bool, more: str | None = None) -> None:
     """Says what a paid Modal run costs, on ``gpu`` or on a CPU when it is None, and asks the person at the terminal
-    to go on. ``yes`` skips the question. With no terminal to ask on, and no ``yes``, the command stops."""
+    to go on. ``yes`` skips the question."""
     if gpu is None:
         line = "Paid Modal run on a CPU"
     else:
         name, count = gpu_type(gpu)
         line = f"Paid Modal run on {count}x {name} at ${dollars_per_second(gpu) * 3600:.2f} per hour"
     line += f"; {more}." if more else "."
-    if yes:
-        return print(line, flush=True)
-    if not sys.stdin.isatty():
-        raise SystemExit(f"{line} No terminal to ask on: pass --yes to start it.")
-    print(line)
-    if input("Continue? [y/N] ").strip().lower() not in ("y", "yes"):
-        raise SystemExit("Nothing was started.")
+    print(line, flush=True)
+    ask("Continue?", yes, "Nothing was started.")
 
 
 def scratch_volume(campaign: str) -> str:

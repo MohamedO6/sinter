@@ -12,7 +12,6 @@ weights volume and every other volume stay.
 
 import json
 import re
-import sys
 import time
 
 from harness import hosts, keys
@@ -60,13 +59,3 @@ def remove(volumes: list[str]) -> None:
 
     for name in volumes:
         modal.Volume.objects.delete(name, allow_missing=True)
-
-
-def ask(question: str, yes: bool) -> None:
-    """Asks the person at the terminal to go on. ``yes`` skips the question; with no terminal the command stops."""
-    if yes:
-        return
-    if not sys.stdin.isatty():
-        raise SystemExit(f"{question} No terminal to ask on: pass --yes.")
-    if input(f"{question} [y/N] ").strip().lower() not in ("y", "yes"):
-        raise SystemExit("Nothing was deleted.")
