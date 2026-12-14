@@ -23,8 +23,9 @@ When the owner changes a high-level goal, update this section, the opening of `R
 
 ## Writing
 
-This applies to code, comments, docstrings, `README.md`, `AGENTS.md`, and skill files.
+This applies to code, comments, docstrings, `README.md`, `AGENTS.md`, skill files, and what you write to the owner.
 
+- State each point directly, in the plainest words. No roundabout or riddle-like phrasing. Keep text short by cutting ideas, not by dropping words from sentences.
 - Keep text concise and readable. Add only what a reader needs to use or change the current code.
 - Describe the current state only. Never record history: no "previously A, now B", "changed from", "no longer", "renamed to", "new:", or "updated:" notes. Git keeps the history.
 - When something changes, rewrite the affected text as if it was always that way. Delete text that no longer applies.
